@@ -1,0 +1,8 @@
+{
+  "name": "Remix Remix MedFlow HMS",
+  "description": "Hospital Management System with Admin and Hospital Dashboards, Appointment Booking, Patient Management, and Status Workflows.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,425 @@
+export type HospitalStatus = 'active' | 'inactive' | 'suspended';
+
+export interface HospitalTreatment {
+  id: string;
+  hospitalId: string;
+  name: string;
+  department: string;
+  description?: string;
+  price?: number;
+}
+
+export interface Hospital {
+  id: string;
+  name: string;
+  code: string;
+  address: string;
+  phone: string;
+  email: string;
+  contactPerson: string;
+  status: HospitalStatus;
+  treatments?: HospitalTreatment[];
+  createdAt?: string;
+}
+
+export const WEEK_DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as const;
+export type WeekDay = (typeof WEEK_DAYS)[number];
+
+export type DoctorAvailabilityStatus = 'Available' | 'On Leave';
+
+export interface DoctorScheduleSlot {
+  id: string;
+  day: WeekDay;
+  startTime: string;
+  endTime: string;
+}
+
+export interface DoctorLongLeave {
+  id: string;
+  startDate: string;
+  endDate: string;
+  reason: string;
+}
+
+export interface Doctor {
+  id: string;
+  hospitalId: string;
+  name: string;
+  department: string;
+  specialization: string;
+  phone: string;
+  availabilityStatus?: DoctorAvailabilityStatus;
+  availability?: DoctorScheduleSlot[];
+  longLeaves?: DoctorLongLeave[];
+  availabilityUpdatedBy?: string;
+  availabilityUpdatedAt?: string;
+}
+
+export interface Department {
+  id: string;
+  name: string;
+}
+
+export type LeadStatus = 'Open' | 'Closed';
+
+export type VisitType = 'New' | 'Revisit';
+
+export type DateRangePreset =
+  | 'all'
+  | 'today'
+  | 'yesterday'
+  | 'last_7_days'
+  | 'last_30_days'
+  | 'this_month'
+  | 'custom';
+
+export interface Patient {
+  id: string;
+  patientId: string;
+  caseNumber?: string;
+  name: string;
+  mobile: string;
+  age: number | null;
+  gender: string;
+  address: string;
+  email: string;
+  bloodGroup: string;
+  medicalHistory: string;
+  condition?: string;
+  occupation?: string;
+  assignedDoctor?: string;
+  howDidYouHearAboutUs?: string;
+  hasInsurance?: 'Yes' | 'No' | boolean | string;
+  insuranceCompany?: string;
+  sourceDetails?: string;
+  registrationCompleted?: boolean;
+  registeredAt?: string;
+  registeredBy?: string;
+  hospitalId?: string;
+  appointmentId?: string;
+  registeredAppointmentIds?: string[];
+  leadStatus?: LeadStatus;
+  leadClosedAt?: string;
+  leadClosedBy?: string;
+  packageAmount?: number | null;
+  packageRemarks?: string;
+  packageUpdatedAt?: string;
+  cancellationReason?: string;
+  surgeryCancelledAt?: string;
+  surgeryCancelledBy?: string;
+  bookedBy?: string;
+  bookedByUserId?: string;
+  bookedByRole?: string;
+  originalBookedBy?: string;
+  originalBookedByUserId?: string;
+  createdAt?: string;
+}
+
+export interface PatientRegistrationFormValues {
+  age: string;
+  gender: string;
+  mobile: string;
+  condition: string;
+  occupation: string;
+  assignedDoctor: string;
+  howDidYouHearAboutUs: string;
+  hasInsurance: 'Yes' | 'No';
+  insuranceCompany: string;
+  sourceDetails: string;
+}
+
+export const CONFIRMATION_STATUS_LIST = [
+  'Pending Confirmation',
+  'Confirmed',
+  'Not Confirmed',
+  'RNR',
+  'Call',
+  'Rescheduled',
+] as const;
+
+export type ConfirmationStatus = (typeof CONFIRMATION_STATUS_LIST)[number];
+
+export interface StatusHistoryItem {
+  status: string;
+  confirmationStatus?: string;
+  leadStatus?: LeadStatus;
+  cancellationReason?: string;
+  packageAmount?: number | null;
+  actionType?: string;
+  timestamp: string;
+  updatedBy: string;
+  remarks: string;
+}
+
+export interface RescheduleOrigin {
+  date: string;
+  time: string;
+  rescheduledAt: string;
+  rescheduledBy: string;
+  reason?: string;
+}
+
+export interface Appointment {
+  id: string;
+  hospitalId: string;
+  patientId: string;
+  patientName: string;
+  patientMobile: string;
+  age: number | null;
+  gender: string;
+  department: string;
+  doctorName: string;
+  appointmentDate: string;
+  appointmentTime: string;
+  bookingSource: string;
+  sourceDetails?: string;
+  status: string;
+  confirmationStatus?: ConfirmationStatus;
+  confirmationTimestamp?: string;
+  confirmedBy?: string;
+  confirmationNotes?: string;
+  notArrivedReason?: string;
+  notArrivedUpdatedBy?: string;
+  notArrivedAt?: string;
+  rescheduledFrom?: RescheduleOrigin | null;
+  rescheduleHistory?: RescheduleOrigin[];
+  chiefComplaint: string;
+  remarks: string;
+  followUpDate: string;
+  surgeryDate: string;
+  surgeryName: string;
+  surgeonName: string;
+  surgeryBudget?: number | null;
+  packageAmount?: number | null;
+  packageRemarks?: string;
+  packageUpdatedAt?: string;
+  finalSurgeryAmount?: number | null;
+  cancellationReason?: string;
+  surgeryCancelledAt?: string;
+  surgeryCancelledBy?: string;
+  leadStatus?: LeadStatus;
+  leadClosedAt?: string;
+  leadClosedBy?: string;
+  isRevisit?: boolean;
+  previousAppointmentId?: string;
+  revenue?: number;
+  occupation?: string;
+  hasInsurance?: 'Yes' | 'No' | boolean | string;
+  insuranceCompany?: string;
+  registrationCompleted?: boolean;
+  registeredAt?: string;
+  registeredBy?: string;
+  arrivalDate?: string;
+  arrivedAt?: string;
+  bookedBy?: string;
+  bookedByUserId?: string;
+  bookedByRole?: string;
+  originalBookedBy?: string;
+  originalBookedByUserId?: string;
+  bookingDate?: string;
+  salespersonName?: string;
+  salesPersonName?: string;
+  acquireOpdMemberName?: string;
+  staffName?: string;
+  createdBy?: string;
+  statusHistory: StatusHistoryItem[];
+  createdAt: string;
+}
+
+export type UserRole = 'admin' | 'sales' | 'front_desk' | 'hospital_admin';
+
+export type UserStatus = 'active' | 'inactive';
+
+export interface UserAccount {
+  id: string;
+  name: string;
+  phone: string;
+  email?: string;
+  role: UserRole;
+  hospitalId: string | null;
+  status: UserStatus;
+  createdAt: string;
+  createdBy?: string;
+  updatedAt?: string;
+}
+
+export interface DemoAccountSummary {
+  role: UserRole;
+  label: string;
+  phone: string;
+  countryCode: string;
+  localPhone: string;
+  scope: string;
+  hospitalName?: string;
+}
+
+export interface Stats {
+  totalHospitals?: number;
+  totalAppointments?: number;
+  todaysAppointments?: number;
+  scheduled?: number;
+  arrived?: number;
+  notArrived?: number;
+  pendingConfirmation?: number;
+  consultationInProgress?: number;
+  medicationDone?: number;
+  packageProposal?: number;
+  followUp?: number;
+  surgeryRecommended?: number;
+  surgeryScheduled?: number;
+  followUpSurgery?: number;
+  surgeryLost?: number;
+  surgeryCancelled?: number;
+  surgeryCompleted?: number;
+  revisit?: number;
+  discharged?: number;
+  cancelled?: number;
+  closedLeads?: number;
+  openLeads?: number;
+}
+
+export type RoleMode = 'login' | 'admin' | 'hospital';
+
+export type AdminTab =
+  | 'overview'
+  | 'hospitals'
+  | 'appointments'
+  | 'arrived-patients'
+  | 'global-patient-registry'
+  | 'patients'
+  | 'doctors'
+  | 'reports'
+  | 'users';
+
+export type HospitalTab =
+  | 'overview'
+  | 'pending-followup'
+  | 'appointments'
+  | 'arrived-patients'
+  | 'global-patient-registry'
+  | 'opd-registry'
+  | 'global-search'
+  | 'registration'
+  | 'doctors'
+  | 'patients'
+  | 'reports'
+  | 'users';
+
+export interface ToastMessage {
+  id: string;
+  type: 'success' | 'error' | 'info';
+  title: string;
+  message?: string;
+}
+
+export const SOURCE_LIST = [
+  'Google / YouTube / Website',
+  'FB / Insta / WhatsApp',
+  'Self / Old Patient / Relative',
+  'Friend + Online',
+  'Hospital Billboards',
+  'Doctor Recommended',
+  'Others',
+] as const;
+
+export const DEMO_PRIMARY_COMPLAINTS = [
+  'Piles',
+  'Fissure',
+  'Fistula',
+  'Hernia',
+  'Gallstones',
+  'Kidney Stones',
+  'Appendix',
+  'Uterine Fibroids',
+  'Endometriosis',
+  'Other',
+] as const;
+
+export const COUNTRY_CODES = [
+  { code: '+91', label: 'India (+91)' },
+  { code: '+1', label: 'USA / Canada (+1)' },
+  { code: '+44', label: 'UK (+44)' },
+  { code: '+971', label: 'UAE (+971)' },
+  { code: '+65', label: 'Singapore (+65)' },
+  { code: '+61', label: 'Australia (+61)' },
+] as const;
+
+export const STATUS_LIST = [
+  'Arrived',
+  'Medication Done',
+  'Package Proposal',
+  'Surgery Scheduled',
+  'Follow-Up Surgery',
+  'Surgery Lost',
+  'Surgery Cancelled',
+  'Surgery Completed',
+  'Scheduled',
+  'Follow Up',
+] as const;
+
+export const SURGERY_CANCELLATION_REASONS = [
+  'Patient Declined / Changed Mind',
+  'Cost / Financial Constraint',
+  'Insurance Not Approved',
+  'Medical Unfitness / Comorbidities',
+  'Sought Treatment Elsewhere',
+  'Postponed Indefinitely by Patient',
+  'Surgeon / OT Unavailability',
+  'Other Reason',
+] as const;
+
+export const DEPARTMENTS = [
+  'Cardiology',
+  'Orthopedics',
+  'Neurology',
+  'General Surgery',
+  'Pediatrics',
+  'Ophthalmology',
+  'Dermatology',
+  'Oncology',
+] as const;
+
+export const TIME_SLOTS = [
+  '09:00 AM',
+  '09:30 AM',
+  '10:00 AM',
+  '10:45 AM',
+  '11:30 AM',
+  '12:15 PM',
+  '02:15 PM',
+  '03:00 PM',
+  '04:00 PM',
+  '04:30 PM',
+] as const;
+
+export const DOCTOR_SHIFT_TIMES = [
+  '07:00 AM',
+  '07:30 AM',
+  '08:00 AM',
+  '08:30 AM',
+  '09:00 AM',
+  '09:30 AM',
+  '10:00 AM',
+  '10:30 AM',
+  '11:00 AM',
+  '11:30 AM',
+  '12:00 PM',
+  '12:30 PM',
+  '01:00 PM',
+  '01:30 PM',
+  '02:00 PM',
+  '02:30 PM',
+  '03:00 PM',
+  '03:30 PM',
+  '04:00 PM',
+  '04:30 PM',
+  '05:00 PM',
+  '05:30 PM',
+  '06:00 PM',
+  '06:30 PM',
+  '07:00 PM',
+  '07:30 PM',
+  '08:00 PM',
+  '08:30 PM',
+  '09:00 PM',
+] as const;

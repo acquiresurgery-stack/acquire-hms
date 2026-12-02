@@ -1,0 +1,681 @@
+{
+  "hospitals": [
+    {
+      "id": "hosp-1",
+      "name": "City General Hospital",
+      "code": "CGH",
+      "address": "123 Healthcare Ave, Downtown",
+      "phone": "+1 (555) 019-2834",
+      "email": "admin@citygeneral.hms",
+      "contactPerson": "Dr. Robert Chen",
+      "status": "active",
+      "createdAt": "2026-11-30T05:45:33.201Z"
+    },
+    {
+      "id": "hosp-2",
+      "name": "St. Jude Medical Center",
+      "code": "SJM",
+      "address": "456 Wellness Blvd, Northside",
+      "phone": "+1 (555) 048-9123",
+      "email": "contact@stjude.hms",
+      "contactPerson": "Sarah Jenkins",
+      "status": "active",
+      "createdAt": "2026-11-30T05:45:33.201Z"
+    },
+    {
+      "id": "hosp-3",
+      "name": "Metro Care & Surgery Hub",
+      "code": "MCS",
+      "address": "789 Recovery Road, West End",
+      "phone": "+1 (555) 092-3411",
+      "email": "info@metrocare.hms",
+      "contactPerson": "Mark Vance",
+      "status": "active",
+      "createdAt": "2026-11-30T05:45:33.201Z"
+    }
+  ],
+  "doctors": [
+    {
+      "id": "doc-1",
+      "hospitalId": "hosp-1",
+      "name": "Dr. Elizabeth Warren",
+      "department": "Cardiology",
+      "specialization": "Interventional Cardiology",
+      "phone": "+1 555-1111",
+      "availabilityStatus": "Available",
+      "availability": [
+        {
+          "id": "default-doc-1-mon",
+          "day": "Mon",
+          "startTime": "09:00 AM",
+          "endTime": "01:00 PM"
+        },
+        {
+          "id": "slot-1796031978898-pu3o",
+          "day": "Mon",
+          "startTime": "05:30 PM",
+          "endTime": "07:30 PM"
+        },
+        {
+          "id": "default-doc-1-tue",
+          "day": "Tue",
+          "startTime": "09:00 AM",
+          "endTime": "05:00 PM"
+        },
+        {
+          "id": "default-doc-1-wed",
+          "day": "Wed",
+          "startTime": "09:00 AM",
+          "endTime": "05:00 PM"
+        },
+        {
+          "id": "default-doc-1-thu",
+          "day": "Thu",
+          "startTime": "09:00 AM",
+          "endTime": "05:00 PM"
+        },
+        {
+          "id": "default-doc-1-fri",
+          "day": "Fri",
+          "startTime": "09:00 AM",
+          "endTime": "05:00 PM"
+        },
+        {
+          "id": "default-doc-1-sat",
+          "day": "Sat",
+          "startTime": "09:00 AM",
+          "endTime": "05:00 PM"
+        }
+      ],
+      "availabilityUpdatedBy": "City General Hospital Staff",
+      "availabilityUpdatedAt": "2026-11-30T09:46:20.698Z",
+      "longLeaves": [
+        {
+          "id": "leave-1796031980410-by0s",
+          "startDate": "2026-12-07",
+          "endDate": "2026-12-09",
+          "reason": "Cardiology Summit"
+        }
+      ]
+    },
+    {
+      "id": "doc-2",
+      "hospitalId": "hosp-1",
+      "name": "Dr. Marcus Vance",
+      "department": "Orthopedics",
+      "specialization": "Joint Replacement",
+      "phone": "+1 555-2222"
+    },
+    {
+      "id": "doc-3",
+      "hospitalId": "hosp-1",
+      "name": "Dr. Sophia Martinez",
+      "department": "Neurology",
+      "specialization": "Stroke Specialist",
+      "phone": "+1 555-3333"
+    },
+    {
+      "id": "doc-4",
+      "hospitalId": "hosp-2",
+      "name": "Dr. James Wilson",
+      "department": "General Surgery",
+      "specialization": "Laparoscopic Surgery",
+      "phone": "+1 555-4444"
+    },
+    {
+      "id": "doc-5",
+      "hospitalId": "hosp-2",
+      "name": "Dr. Emily Blunt",
+      "department": "Pediatrics",
+      "specialization": "Neonatology",
+      "phone": "+1 555-5555"
+    },
+    {
+      "id": "doc-6",
+      "hospitalId": "hosp-3",
+      "name": "Dr. David Kim",
+      "department": "Ophthalmology",
+      "specialization": "Retina Specialist",
+      "phone": "+1 555-6666"
+    }
+  ],
+  "departments": [
+    {
+      "id": "dept-1",
+      "name": "Cardiology"
+    },
+    {
+      "id": "dept-2",
+      "name": "Orthopedics"
+    },
+    {
+      "id": "dept-3",
+      "name": "Neurology"
+    },
+    {
+      "id": "dept-4",
+      "name": "General Surgery"
+    },
+    {
+      "id": "dept-5",
+      "name": "Pediatrics"
+    },
+    {
+      "id": "dept-6",
+      "name": "Ophthalmology"
+    },
+    {
+      "id": "dept-7",
+      "name": "Dermatology"
+    },
+    {
+      "id": "dept-8",
+      "name": "Oncology"
+    }
+  ],
+  "patients": [
+    {
+      "id": "pat-1",
+      "patientId": "PID-1001",
+      "name": "Alice Johnson",
+      "mobile": "+1 555-9011",
+      "age": 45,
+      "gender": "Female",
+      "address": "742 Evergreen Terrace",
+      "email": "alice.j@example.com",
+      "bloodGroup": "A+",
+      "medicalHistory": "Mild hypertension, allergic to penicillin.",
+      "createdAt": "2026-11-30T05:45:33.201Z"
+    },
+    {
+      "id": "pat-2",
+      "patientId": "PID-1002",
+      "name": "Michael Smith",
+      "mobile": "+1 555-9022",
+      "age": 58,
+      "gender": "Male",
+      "address": "1042 Maple Street",
+      "email": "msmith@example.com",
+      "bloodGroup": "O+",
+      "medicalHistory": "Type 2 Diabetes, previous knee surgery.",
+      "createdAt": "2026-11-30T05:45:33.201Z"
+    },
+    {
+      "id": "pat-3",
+      "patientId": "PID-1003",
+      "name": "Emily Davis",
+      "mobile": "+1 555-9033",
+      "age": 32,
+      "gender": "Female",
+      "address": "331 Oak Lane",
+      "email": "emily.d@example.com",
+      "bloodGroup": "B-",
+      "medicalHistory": "None reported.",
+      "createdAt": "2026-11-30T05:45:33.201Z"
+    },
+    {
+      "id": "pat-1796029593027",
+      "patientId": "PID-8321",
+      "name": "Robert Miller",
+      "mobile": "+1 555-9044",
+      "age": 52,
+      "gender": "Male",
+      "address": "",
+      "email": "",
+      "bloodGroup": "O+",
+      "medicalHistory": "",
+      "createdAt": "2026-11-30T09:06:33.027Z"
+    },
+    {
+      "id": "pat-1796029593048",
+      "patientId": "PID-1435",
+      "name": "Sophia Patel",
+      "mobile": "+1 555-9055",
+      "age": 39,
+      "gender": "Female",
+      "address": "",
+      "email": "",
+      "bloodGroup": "O+",
+      "medicalHistory": "",
+      "createdAt": "2026-11-30T09:06:33.048Z"
+    }
+  ],
+  "appointments": [
+    {
+      "id": "apt-1796029593048",
+      "hospitalId": "hosp-1",
+      "patientId": "PID-1435",
+      "patientName": "Sophia Patel",
+      "patientMobile": "+1 555-9055",
+      "age": 39,
+      "gender": "Female",
+      "department": "Orthopedics",
+      "doctorName": "Dr. Marcus Vance",
+      "appointmentDate": "2026-11-30",
+      "appointmentTime": "04:15 PM",
+      "bookingSource": "Doctor Recommended",
+      "status": "Scheduled",
+      "confirmationStatus": "Not Confirmed",
+      "confirmationTimestamp": "2026-11-30T09:06:33.055Z",
+      "confirmedBy": "CGH Staff",
+      "confirmationNotes": "No answer on first ring",
+      "notArrivedReason": "",
+      "notArrivedUpdatedBy": "",
+      "notArrivedAt": "",
+      "rescheduledFrom": null,
+      "chiefComplaint": "Shoulder follow-up",
+      "remarks": "Need confirmation",
+      "followUpDate": "",
+      "surgeryDate": "",
+      "surgeryName": "",
+      "surgeonName": "",
+      "surgeryBudget": null,
+      "finalSurgeryAmount": null,
+      "statusHistory": [
+        {
+          "status": "Scheduled",
+          "confirmationStatus": "Pending Confirmation",
+          "actionType": "booking",
+          "timestamp": "2026-11-30T09:06:33.048Z",
+          "updatedBy": "Hospital Staff",
+          "remarks": "Need confirmation"
+        },
+        {
+          "status": "Scheduled",
+          "confirmationStatus": "Not Confirmed",
+          "actionType": "confirmation",
+          "timestamp": "2026-11-30T09:06:33.055Z",
+          "updatedBy": "CGH Staff",
+          "remarks": "No answer on first ring"
+        }
+      ],
+      "createdAt": "2026-11-30T09:06:33.048Z"
+    },
+    {
+      "id": "apt-1796029593027",
+      "hospitalId": "hosp-1",
+      "patientId": "PID-8321",
+      "patientName": "Robert Miller",
+      "patientMobile": "+1 555-9044",
+      "age": 52,
+      "gender": "Male",
+      "department": "Cardiology",
+      "doctorName": "Dr. Elizabeth Warren",
+      "appointmentDate": "2026-11-30",
+      "appointmentTime": "03:30 PM",
+      "bookingSource": "Google / YouTube / Website",
+      "status": "Scheduled",
+      "confirmationStatus": "Confirmed",
+      "confirmationTimestamp": "2026-11-30T09:07:52.197Z",
+      "confirmedBy": "City General Hospital Staff",
+      "confirmationNotes": "Confirmed attendance via morning phone check-in.",
+      "notArrivedReason": "",
+      "notArrivedUpdatedBy": "",
+      "notArrivedAt": "",
+      "rescheduledFrom": null,
+      "chiefComplaint": "Routine ECG checkup",
+      "remarks": "Pending morning call",
+      "followUpDate": "",
+      "surgeryDate": "",
+      "surgeryName": "",
+      "surgeonName": "",
+      "surgeryBudget": null,
+      "finalSurgeryAmount": null,
+      "statusHistory": [
+        {
+          "status": "Scheduled",
+          "confirmationStatus": "Pending Confirmation",
+          "actionType": "booking",
+          "timestamp": "2026-11-30T09:06:33.027Z",
+          "updatedBy": "Hospital Staff",
+          "remarks": "Pending morning call"
+        },
+        {
+          "status": "Scheduled",
+          "confirmationStatus": "Confirmed",
+          "actionType": "confirmation",
+          "timestamp": "2026-11-30T09:07:52.197Z",
+          "updatedBy": "City General Hospital Staff",
+          "remarks": "Confirmed attendance via morning phone check-in."
+        }
+      ],
+      "createdAt": "2026-11-30T09:06:33.027Z"
+    },
+    {
+      "id": "apt-1",
+      "hospitalId": "hosp-1",
+      "patientId": "PID-1001",
+      "patientName": "Alice Johnson",
+      "patientMobile": "+1 555-9011",
+      "age": 45,
+      "gender": "Female",
+      "department": "Cardiology",
+      "doctorName": "Dr. Elizabeth Warren",
+      "appointmentDate": "2026-11-30",
+      "appointmentTime": "09:30 AM",
+      "bookingSource": "Google / YouTube / Website",
+      "status": "Surgery Completed",
+      "chiefComplaint": "Chest discomfort and shortness of breath upon exertion.",
+      "remarks": "Surgery completed smoothly",
+      "followUpDate": "",
+      "surgeryDate": "2026-11-30",
+      "surgeryName": "Cardiac Ablation",
+      "surgeonName": "Dr. Elizabeth Warren",
+      "statusHistory": [
+        {
+          "status": "Scheduled",
+          "timestamp": "2026-11-30T05:45:33.201Z",
+          "updatedBy": "Front Desk Staff",
+          "remarks": "Booked via Google / YouTube / Website inquiry."
+        },
+        {
+          "status": "Package Proposal",
+          "timestamp": "2026-11-30T08:09:39.258Z",
+          "updatedBy": "City General Hospital Staff",
+          "remarks": "Surgical package quote agreed"
+        },
+        {
+          "status": "Surgery Completed",
+          "timestamp": "2026-11-30T08:09:56.744Z",
+          "updatedBy": "City General Hospital Staff",
+          "remarks": "Surgery completed smoothly"
+        }
+      ],
+      "createdAt": "2026-11-30T05:45:33.201Z",
+      "updatedBy": "City General Hospital Staff",
+      "surgeryBudget": 2500,
+      "finalSurgeryAmount": 3200,
+      "forceHistory": true
+    },
+    {
+      "id": "apt-2",
+      "hospitalId": "hosp-1",
+      "patientId": "PID-1002",
+      "patientName": "Michael Smith",
+      "patientMobile": "+1 555-9022",
+      "age": 58,
+      "gender": "Male",
+      "department": "Orthopedics",
+      "doctorName": "Dr. Marcus Vance",
+      "appointmentDate": "2026-11-30",
+      "appointmentTime": "10:45 AM",
+      "bookingSource": "FB / Insta / WhatsApp",
+      "status": "Arrived",
+      "chiefComplaint": "Severe right knee pain after fall.",
+      "remarks": "Patient checked in at reception.",
+      "followUpDate": "",
+      "surgeryDate": "",
+      "surgeryName": "",
+      "surgeonName": "",
+      "statusHistory": [
+        {
+          "status": "Scheduled",
+          "timestamp": "2026-11-30T04:45:33.201Z",
+          "updatedBy": "Hospital Frontdesk",
+          "remarks": "Booked via social campaign."
+        },
+        {
+          "status": "Arrived",
+          "timestamp": "2026-11-30T05:45:33.201Z",
+          "updatedBy": "Front Desk Reception",
+          "remarks": "Patient arrived and verified."
+        }
+      ],
+      "createdAt": "2026-11-30T05:45:33.201Z"
+    },
+    {
+      "id": "apt-3",
+      "hospitalId": "hosp-2",
+      "patientId": "PID-1003",
+      "patientName": "Emily Davis",
+      "patientMobile": "+1 555-9033",
+      "age": 32,
+      "gender": "Female",
+      "department": "General Surgery",
+      "doctorName": "Dr. James Wilson",
+      "appointmentDate": "2026-11-30",
+      "appointmentTime": "02:15 PM",
+      "bookingSource": "Doctor Recommended",
+      "status": "Package Proposal",
+      "chiefComplaint": "Lower right abdominal pain.",
+      "remarks": "Surgery package estimate shared after evaluation.",
+      "followUpDate": "",
+      "surgeryDate": "",
+      "surgeryName": "",
+      "surgeonName": "",
+      "statusHistory": [
+        {
+          "status": "Scheduled",
+          "timestamp": "2026-11-30T03:45:33.201Z",
+          "updatedBy": "Front Desk",
+          "remarks": "Referral consultation booked."
+        },
+        {
+          "status": "Arrived",
+          "timestamp": "2026-11-30T04:45:33.201Z",
+          "updatedBy": "Staff",
+          "remarks": "Arrived on time."
+        },
+        {
+          "status": "Package Proposal",
+          "timestamp": "2026-11-30T05:45:33.201Z",
+          "updatedBy": "Dr. James Wilson",
+          "remarks": "Recommended laparoscopic package proposal."
+        }
+      ],
+      "createdAt": "2026-11-30T05:45:33.201Z"
+    },
+    {
+      "id": "apt-verify-1",
+      "hospitalId": "hosp-1",
+      "patientId": "PID-1001",
+      "patientName": "Alice Johnson",
+      "patientMobile": "+1 555-9011",
+      "age": 45,
+      "gender": "Female",
+      "department": "Cardiology",
+      "doctorName": "Dr. Elizabeth Warren",
+      "appointmentDate": "2026-12-01",
+      "appointmentTime": "11:30 AM",
+      "bookingSource": "Google / YouTube / Website",
+      "status": "Scheduled",
+      "confirmationStatus": "Rescheduled",
+      "chiefComplaint": "Routine follow-up ECG",
+      "remarks": "Rescheduled from 2026-11-30 10:00 AM to 2026-12-01 11:30 AM — Patient requested tomorrow morning",
+      "followUpDate": "",
+      "surgeryDate": "",
+      "surgeryName": "",
+      "surgeonName": "",
+      "statusHistory": [
+        {
+          "status": "Scheduled",
+          "confirmationStatus": "Pending Confirmation",
+          "actionType": "booking",
+          "timestamp": "2026-11-30T00:05:00.000Z",
+          "updatedBy": "Front Desk Staff",
+          "remarks": "Morning slot booked"
+        },
+        {
+          "status": "Scheduled",
+          "confirmationStatus": "Not Confirmed",
+          "actionType": "confirmation",
+          "timestamp": "2026-11-30T08:22:50.454Z",
+          "updatedBy": "City General Hospital Staff",
+          "remarks": "Phone unanswered at morning desk"
+        },
+        {
+          "status": "Scheduled",
+          "confirmationStatus": "Confirmed",
+          "actionType": "confirmation",
+          "timestamp": "2026-11-30T08:23:01.952Z",
+          "updatedBy": "City General Hospital Staff",
+          "remarks": "Confirmed attendance via morning phone check-in."
+        },
+        {
+          "status": "Scheduled",
+          "confirmationStatus": "Rescheduled",
+          "actionType": "reschedule",
+          "timestamp": "2026-11-30T08:24:57.617Z",
+          "updatedBy": "City General Hospital Staff",
+          "remarks": "Rescheduled from 2026-11-30 10:00 AM to 2026-12-01 11:30 AM — Patient requested tomorrow morning"
+        }
+      ],
+      "createdAt": "2026-11-30T00:05:00.000Z",
+      "confirmationTimestamp": "2026-11-30T08:24:57.617Z",
+      "confirmedBy": "City General Hospital Staff",
+      "confirmationNotes": "Patient requested tomorrow morning",
+      "rescheduledFrom": {
+        "date": "2026-11-30",
+        "time": "10:00 AM",
+        "rescheduledAt": "2026-11-30T08:24:57.617Z",
+        "rescheduledBy": "City General Hospital Staff",
+        "reason": "Patient requested tomorrow morning"
+      }
+    },
+    {
+      "id": "apt-verify-2",
+      "hospitalId": "hosp-1",
+      "patientId": "PID-1003",
+      "patientName": "Emily Davis",
+      "patientMobile": "+1 555-9033",
+      "age": 32,
+      "gender": "Female",
+      "department": "Neurology",
+      "doctorName": "Dr. Sophia Martinez",
+      "appointmentDate": "2026-11-30",
+      "appointmentTime": "12:05 AM",
+      "bookingSource": "Doctor Recommended",
+      "status": "Scheduled",
+      "confirmationStatus": "Confirmed",
+      "confirmedBy": "Front Desk Staff",
+      "confirmationTimestamp": "2026-11-30T00:01:00.000Z",
+      "chiefComplaint": "Migraine evaluation",
+      "remarks": "Patient missed morning slot due to transit delay",
+      "followUpDate": "",
+      "surgeryDate": "",
+      "surgeryName": "",
+      "surgeonName": "",
+      "statusHistory": [
+        {
+          "status": "Scheduled",
+          "confirmationStatus": "Confirmed",
+          "actionType": "confirmation",
+          "timestamp": "2026-11-30T00:01:00.000Z",
+          "updatedBy": "Front Desk Staff",
+          "remarks": "Confirmed early morning slot"
+        },
+        {
+          "status": "Not Arrived",
+          "confirmationStatus": "Confirmed",
+          "actionType": "arrival",
+          "timestamp": "2026-11-30T08:23:56.875Z",
+          "updatedBy": "City General Hospital Staff",
+          "remarks": "Patient missed morning slot due to transit delay"
+        }
+      ],
+      "createdAt": "2026-11-30T00:00:00.000Z",
+      "notArrivedReason": "Patient missed morning slot due to transit delay",
+      "notArrivedUpdatedBy": "City General Hospital Staff",
+      "notArrivedAt": "2026-11-30T08:23:56.875Z"
+    },
+    {
+      "id": "apt-pulse-1",
+      "hospitalId": "hosp-1",
+      "patientId": "PID-1001",
+      "patientName": "Alice Johnson",
+      "patientMobile": "+1 555-9011",
+      "age": 45,
+      "gender": "Female",
+      "department": "Cardiology",
+      "doctorName": "Dr. Elizabeth Warren",
+      "appointmentDate": "2026-11-30",
+      "appointmentTime": "02:15 PM",
+      "bookingSource": "Google / YouTube / Website",
+      "status": "Scheduled",
+      "confirmationStatus": "Confirmed",
+      "chiefComplaint": "Checkup",
+      "remarks": "Afternoon checkup",
+      "followUpDate": "",
+      "surgeryDate": "",
+      "surgeryName": "",
+      "surgeonName": "",
+      "statusHistory": [
+        {
+          "status": "Scheduled",
+          "confirmationStatus": "Confirmed",
+          "actionType": "confirmation",
+          "timestamp": "2026-11-30T08:34:37.420Z",
+          "updatedBy": "City General Hospital Staff",
+          "remarks": "Confirmed attendance via Pending Follow-Up desk."
+        }
+      ],
+      "createdAt": "2026-11-30T08:30:00.000Z",
+      "confirmationTimestamp": "2026-11-30T08:34:37.420Z",
+      "confirmedBy": "City General Hospital Staff",
+      "confirmationNotes": "Confirmed attendance via Pending Follow-Up desk."
+    },
+    {
+      "id": "apt-ux-1",
+      "hospitalId": "hosp-1",
+      "patientId": "PID-1001",
+      "patientName": "Alice Johnson",
+      "patientMobile": "+1 555-9011",
+      "age": 45,
+      "gender": "Female",
+      "department": "Cardiology",
+      "doctorName": "Dr. Elizabeth Warren",
+      "appointmentDate": "2026-11-30",
+      "appointmentTime": "02:15 PM",
+      "bookingSource": "Google / YouTube / Website",
+      "status": "Scheduled",
+      "confirmationStatus": "Confirmed",
+      "chiefComplaint": "ECG Review",
+      "remarks": "Afternoon slot",
+      "followUpDate": "",
+      "surgeryDate": "",
+      "surgeryName": "",
+      "surgeonName": "",
+      "statusHistory": [
+        {
+          "status": "Scheduled",
+          "confirmationStatus": "Confirmed",
+          "actionType": "confirmation",
+          "timestamp": "2026-11-30T08:53:38.680Z",
+          "updatedBy": "City General Hospital Staff",
+          "remarks": "Confirmed attendance via Pending Follow-Up desk."
+        }
+      ],
+      "createdAt": "2026-11-30T08:40:00.000Z",
+      "confirmationTimestamp": "2026-11-30T08:53:38.680Z",
+      "confirmedBy": "City General Hospital Staff",
+      "confirmationNotes": "Confirmed attendance via Pending Follow-Up desk."
+    },
+    {
+      "id": "apt-ux-2",
+      "hospitalId": "hosp-1",
+      "patientId": "PID-1003",
+      "patientName": "Emily Davis",
+      "patientMobile": "+1 555-9033",
+      "age": 32,
+      "gender": "Female",
+      "department": "Neurology",
+      "doctorName": "Dr. Sophia Martinez",
+      "appointmentDate": "2026-12-01",
+      "appointmentTime": "10:45 AM",
+      "bookingSource": "Doctor Recommended",
+      "status": "Scheduled",
+      "confirmationStatus": "Not Confirmed",
+      "confirmationNotes": "Line busy during morning call",
+      "confirmedBy": "City General Hospital Staff",
+      "confirmationTimestamp": "2026-11-30T08:45:00.000Z",
+      "chiefComplaint": "Migraine follow-up",
+      "remarks": "Retry tomorrow morning",
+      "followUpDate": "",
+      "surgeryDate": "",
+      "surgeryName": "",
+      "surgeonName": "",
+      "statusHistory": [],
+      "createdAt": "2026-11-30T08:45:00.000Z"
+    }
+  ]
+}

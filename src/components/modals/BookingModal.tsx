@@ -1,0 +1,635 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import { X } from 'lucide-react';
+import type {
+  Appointment,
+  Doctor,
+  Hospital,
+  HospitalTreatment,
+  Patient,
+  RoleMode,
+} from '../../types/hms';
+import { SOURCE_LIST, TIME_SLOTS } from '../../types/hms';
+import {
+  buildPrimaryComplaintOptions,
+  formatDoctorAvailabilitySummary,
+  getActiveLongLeaveForDate,
+  getAvailableTimeSlotsForDoctor,
+  getDoctorAvailabilityStatus,
+  getLocalIsoDate,
+  getWeekdayFromIsoDate,
+  isSourceDetailsRequired,
+  validateBookingForm,
+  type BookingFormValues,
+} from '../../utils/hmsLogic';
+import { apiFetch } from '../../utils/api';
+import { SearchableSelect } from '../SearchableSelect';
+
+interface BookingModalProps {
+  open: boolean;
+  role: RoleMode;
+  selectedHospital: Hospital | null;
+  hospitals: Hospital[];
+  doctors: Doctor[];
+  patients: Patient[];
+  existingAppointments: Appointment[];
+  initialMobile?: string;
+  onClose: () => void;
+  onSuccess: () => Promise<void> | void;
+  onNotify: (type: 'success' | 'error', title: string, message?: string) => void;
+}
+
+const makeInitialForm = (
+  role: RoleMode,
+  selectedHospital: Hospital | null,
+  initialMobile = ''
+): BookingFormValues => ({
+  hospitalId: role === 'hospital' && selectedHospital ? selectedHospital.id : '',
+  bookingSource: SOURCE_LIST[0],
+  sourceDetails: '',
+  patientMobile: initialMobile,
+  patientName: '',
+  department: '',
+  doctorName: '',
+  appointmentDate: getLocalIsoDate(),
+  appointmentTime: '10:00 AM',
+  chiefComplaint: '',
+  remarks: '',
+});
+
+export const BookingModal: React.FC<BookingModalProps> = ({
+  open,
+  role,
+  selectedHospital,
+  hospitals,
+  doctors,
+  patients,
+  existingAppointments,
+  initialMobile = '',
+  onClose,
+  onSuccess,
+  onNotify,
+}) => {
+  const [form, setForm] = useState<BookingFormValues>(() =>
+    makeInitialForm(role, selectedHospital, initialMobile)
+  );
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [submitting, setSubmitting] = useState(false);
+  const [hospitalTreatments, setHospitalTreatments] = useState<HospitalTreatment[]>([]);
+  const [loadingTreatments, setLoadingTreatments] = useState(false);
+  const [treatmentsError, setTreatmentsError] = useState('');
+
+  useEffect(() => {
+    if (open) {
+      setForm(makeInitialForm(role, selectedHospital, initialMobile));
+      setErrors({});
+      setSubmitting(false);
+    }
+  }, [open, role, selectedHospital, initialMobile]);
+
+  const activeHospitalId =
+    role === 'hospital' && selectedHospital ? selectedHospital.id : form.hospitalId;
+
+  useEffect(() => {
+    if (!open || !activeHospitalId) {
+      setHospitalTreatments([]);
+      setLoadingTreatments(false);
+      setTreatmentsError('');
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingTreatments(true);
+    setTreatmentsError('');
+    setHospitalTreatments([]);
+
+    apiFetch(`/api/hospitals/${encodeURIComponent(activeHospitalId)}/treatments`)
+      .then(async (res) => {
+        if (!res.ok) {
+          throw new Error('Unable to load hospital treatments.');
+        }
+        return (await res.json()) as HospitalTreatment[];
+      })
+      .then((data) => {
+        if (cancelled) return;
+        const scoped = Array.isArray(data)
+          ? data.filter((t) => !t.hospitalId || t.hospitalId === activeHospitalId)
+          : [];
+        setHospitalTreatments(scoped);
+
+        const validValues = new Set(
+          buildPrimaryComplaintOptions(scoped, activeHospitalId).map((opt) => opt.value)
+        );
+        setForm((prev) =>
+          prev.chiefComplaint && !validValues.has(prev.chiefComplaint)
+            ? { ...prev, chiefComplaint: '' }
+            : prev
+        );
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setHospitalTreatments([]);
+        setTreatmentsError('Unable to load hospital-specific treatments. Demo complaints remain available.');
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingTreatments(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open, activeHospitalId]);
+
+  const availableDoctors = useMemo(() => {
+    return doctors.filter((d) =>
+      activeHospitalId ? d.hospitalId === activeHospitalId : true
+    );
+  }, [doctors, activeHospitalId]);
+
+  const treatmentOptions = useMemo(
+    () => buildPrimaryComplaintOptions(hospitalTreatments, activeHospitalId),
+    [hospitalTreatments, activeHospitalId]
+  );
+
+  if (!open) return null;
+
+  const selectedDoctorObj = availableDoctors.find((d) => d.name === form.doctorName);
+  const selectedDoctorStatus = selectedDoctorObj
+    ? getDoctorAvailabilityStatus(selectedDoctorObj)
+    : null;
+  const activeLongLeave = getActiveLongLeaveForDate(
+    selectedDoctorObj,
+    form.appointmentDate
+  );
+  const availableTimeSlots = getAvailableTimeSlotsForDoctor(
+    selectedDoctorObj,
+    form.appointmentDate,
+    TIME_SLOTS
+  );
+
+  const doctorOptions = availableDoctors.map((d) => {
+    const hosp = hospitals.find((h) => h.id === d.hospitalId);
+    return {
+      value: d.name,
+      label: d.name,
+      sublabel: `${d.department}${hosp && !activeHospitalId ? ` · ${hosp.name}` : ''} · ${formatDoctorAvailabilitySummary(d)}`,
+    };
+  });
+
+  const showSourceDetails = isSourceDetailsRequired(form.bookingSource);
+
+  const handleMobileChange = (mobile: string) => {
+    const existing = patients.find((p) => p.mobile.trim() === mobile.trim());
+    if (existing) {
+      setForm((prev) => ({
+        ...prev,
+        patientMobile: mobile,
+        patientName: existing.name || prev.patientName,
+      }));
+    } else {
+      setForm((prev) => ({ ...prev, patientMobile: mobile }));
+    }
+    setErrors((prev) => ({ ...prev, patientMobile: '' }));
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (submitting) return;
+
+    const validationErrors = validateBookingForm(
+      form,
+      role,
+      existingAppointments,
+      selectedHospital?.id,
+      doctors,
+      hospitalTreatments
+    );
+    if (Object.keys(validationErrors).length > 0) {
+      setErrors(validationErrors);
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const matchedDoc = doctors.find((d) => d.name === form.doctorName);
+      const effectiveDepartment = matchedDoc?.department || form.department || 'General Medicine';
+      const effectiveHospitalId = activeHospitalId || matchedDoc?.hospitalId || hospitals[0]?.id || '';
+      const finalSourceDetails = showSourceDetails
+        ? (form.sourceDetails || form.remarks || '').trim()
+        : '';
+
+      const res = await apiFetch('/api/appointments', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...form,
+          hospitalId: effectiveHospitalId,
+          department: effectiveDepartment,
+          bookingSource: form.bookingSource || SOURCE_LIST[0],
+          sourceDetails: finalSourceDetails,
+          remarks: finalSourceDetails,
+          chiefComplaint: form.chiefComplaint || '',
+          bookedBy:
+            role === 'hospital'
+              ? selectedHospital?.contactPerson || `${selectedHospital?.name || 'Hospital'} Staff`
+              : 'Admin User',
+          bookedByRole: role === 'hospital' ? 'Front Office' : 'Admin',
+          updatedBy: role === 'admin' ? 'Admin User' : 'Hospital Staff',
+        }),
+      });
+
+      if (!res.ok) {
+        let msg = 'Unable to save appointment. Please try again.';
+        try {
+          const errData = await res.json();
+          if (errData?.error) msg = errData.error;
+        } catch {
+          // ignore
+        }
+        throw new Error(msg);
+      }
+
+      onNotify(
+        'success',
+        'Appointment Booked',
+        `Scheduled for ${form.patientName} on ${form.appointmentDate} at ${form.appointmentTime}.`
+      );
+      await onSuccess();
+      onClose();
+    } catch (err) {
+      onNotify(
+        'error',
+        'Booking Failed',
+        err instanceof Error ? err.message : 'Unable to save appointment. Please try again.'
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-[85] flex items-center justify-center bg-slate-900/50 p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="booking-modal-title"
+    >
+      <div className="bg-white border border-slate-200 rounded-xl shadow-2xl max-w-2xl w-full max-h-[90vh] flex flex-col">
+        {/* Header */}
+        <div className="flex items-center justify-between gap-3 px-4 sm:px-6 py-4 border-b border-slate-200 shrink-0">
+          <div className="min-w-0">
+            <h2 id="booking-modal-title" className="text-lg font-semibold text-slate-900">
+              Book Appointment
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Enter patient details and appointment schedule.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close booking dialog"
+            className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 shrink-0"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Form Body - Exactly 9 Fields in Requested Order */}
+        <form onSubmit={handleSubmit} className="overflow-y-auto p-4 sm:p-6 space-y-4" noValidate>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            {/* 1. Full Name */}
+            <div>
+              <label
+                htmlFor="booking-fullname"
+                className="block text-xs font-semibold text-slate-700 mb-1.5"
+              >
+                Full Name <span className="text-rose-600">*</span>
+              </label>
+              <input
+                id="booking-fullname"
+                type="text"
+                placeholder="Patient full name"
+                value={form.patientName}
+                onChange={(e) => {
+                  setForm((prev) => ({ ...prev, patientName: e.target.value }));
+                  setErrors((prev) => ({ ...prev, patientName: '' }));
+                }}
+                className={`w-full h-10 px-3.5 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/25 focus:border-blue-600 transition-colors ${
+                  errors.patientName ? 'border-rose-400 bg-rose-50/20' : 'border-slate-300'
+                }`}
+              />
+              {errors.patientName && (
+                <p className="text-xs text-rose-600 mt-1">{errors.patientName}</p>
+              )}
+            </div>
+
+            {/* 2. Mobile Number */}
+            <div>
+              <label
+                htmlFor="booking-mobile"
+                className="block text-xs font-semibold text-slate-700 mb-1.5"
+              >
+                Mobile Number <span className="text-rose-600">*</span>
+              </label>
+              <input
+                id="booking-mobile"
+                type="tel"
+                placeholder="+1 555-0192"
+                value={form.patientMobile}
+                onChange={(e) => handleMobileChange(e.target.value)}
+                className={`w-full h-10 px-3.5 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/25 focus:border-blue-600 tabular-nums transition-colors ${
+                  errors.patientMobile ? 'border-rose-400 bg-rose-50/20' : 'border-slate-300'
+                }`}
+              />
+              {errors.patientMobile && (
+                <p className="text-xs text-rose-600 mt-1">{errors.patientMobile}</p>
+              )}
+            </div>
+
+            {/* 3. Primary Complaint */}
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                Primary Complaint <span className="text-rose-600">*</span>
+              </label>
+              <SearchableSelect
+                ariaLabel="Select primary complaint"
+                placeholder={
+                  loadingTreatments
+                    ? 'Loading primary complaints...'
+                    : 'Select primary complaint (e.g. Piles, Hernia, Gallstones...)'
+                }
+                searchPlaceholder="Search primary complaints or treatments..."
+                disabled={loadingTreatments}
+                error={Boolean(errors.chiefComplaint)}
+                value={
+                  treatmentOptions.some((opt) => opt.value === form.chiefComplaint)
+                    ? form.chiefComplaint || ''
+                    : ''
+                }
+                onChange={(val) => {
+                  setForm((prev) => ({ ...prev, chiefComplaint: val }));
+                  setErrors((prev) => ({ ...prev, chiefComplaint: '' }));
+                }}
+                options={treatmentOptions}
+              />
+              {treatmentsError && (
+                <p className="text-xs text-amber-700 mt-1">{treatmentsError}</p>
+              )}
+              {errors.chiefComplaint && (
+                <p className="text-xs text-rose-600 mt-1">{errors.chiefComplaint}</p>
+              )}
+            </div>
+
+            {/* 4. Appt Date */}
+            <div>
+              <label
+                htmlFor="booking-date"
+                className="block text-xs font-semibold text-slate-700 mb-1.5"
+              >
+                Appt Date <span className="text-rose-600">*</span>
+              </label>
+              <input
+                id="booking-date"
+                type="date"
+                value={form.appointmentDate}
+                onChange={(e) => {
+                  const nextDate = e.target.value;
+                  const nextSlots = getAvailableTimeSlotsForDoctor(
+                    selectedDoctorObj,
+                    nextDate,
+                    TIME_SLOTS
+                  );
+                  setForm((prev) => ({
+                    ...prev,
+                    appointmentDate: nextDate,
+                    appointmentTime:
+                      nextSlots.length > 0 && !nextSlots.includes(prev.appointmentTime)
+                        ? nextSlots[0]
+                        : prev.appointmentTime,
+                  }));
+                  setErrors((prev) => ({
+                    ...prev,
+                    appointmentDate: '',
+                    appointmentTime: '',
+                  }));
+                }}
+                className={`w-full h-10 px-3.5 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/25 focus:border-blue-600 tabular-nums transition-colors ${
+                  errors.appointmentDate ? 'border-rose-400 bg-rose-50/20' : 'border-slate-300'
+                }`}
+              />
+              {activeLongLeave && !errors.appointmentDate && (
+                <p className="text-[11px] font-medium text-rose-600 mt-1">
+                  On Long Leave ({activeLongLeave.startDate} to {activeLongLeave.endDate})
+                  {activeLongLeave.reason ? ` — ${activeLongLeave.reason}` : ''}
+                </p>
+              )}
+              {errors.appointmentDate && (
+                <p className="text-xs text-rose-600 mt-1">{errors.appointmentDate}</p>
+              )}
+            </div>
+
+            {/* 5. Preferred Doctor */}
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                Preferred Doctor <span className="text-rose-600">*</span>
+              </label>
+              <SearchableSelect
+                ariaLabel="Select preferred doctor"
+                placeholder="Choose preferred doctor"
+                error={Boolean(errors.doctorName)}
+                value={form.doctorName}
+                onChange={(val) => {
+                  const doc = availableDoctors.find((d) => d.name === val);
+                  const nextSlots = getAvailableTimeSlotsForDoctor(
+                    doc,
+                    form.appointmentDate,
+                    TIME_SLOTS
+                  );
+                  setForm((prev) => ({
+                    ...prev,
+                    doctorName: val,
+                    department: doc?.department || prev.department,
+                    hospitalId: prev.hospitalId || doc?.hospitalId || '',
+                    appointmentTime:
+                      nextSlots.length > 0 && !nextSlots.includes(prev.appointmentTime)
+                        ? nextSlots[0]
+                        : prev.appointmentTime,
+                  }));
+                  setErrors((prev) => ({
+                    ...prev,
+                    doctorName: '',
+                    hospitalId: '',
+                    appointmentDate: '',
+                    appointmentTime: '',
+                  }));
+                }}
+                options={doctorOptions}
+              />
+              {selectedDoctorObj && (
+                <p
+                  className={`text-[11px] mt-1 ${
+                    selectedDoctorStatus === 'On Leave'
+                      ? 'text-rose-600 font-medium'
+                      : 'text-teal-700'
+                  }`}
+                >
+                  {selectedDoctorStatus === 'On Leave'
+                    ? `${selectedDoctorObj.name} is currently On Leave.`
+                    : `${selectedDoctorObj.department} · Schedule: ${formatDoctorAvailabilitySummary(selectedDoctorObj)}`}
+                </p>
+              )}
+              {errors.doctorName && (
+                <p className="text-xs text-rose-600 mt-1">{errors.doctorName}</p>
+              )}
+            </div>
+
+            {/* 6. Appt Time Slot */}
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                Appt Time Slot <span className="text-rose-600">*</span>
+              </label>
+              <SearchableSelect
+                ariaLabel="Select appt time slot"
+                placeholder={
+                  activeLongLeave
+                    ? 'Doctor on Long Leave for selected date'
+                    : selectedDoctorObj && availableTimeSlots.length === 0
+                      ? 'No slots available for selected day'
+                      : 'Select time slot'
+                }
+                value={
+                  availableTimeSlots.includes(form.appointmentTime)
+                    ? form.appointmentTime
+                    : ''
+                }
+                error={Boolean(errors.appointmentTime)}
+                onChange={(val) => {
+                  setForm((prev) => ({ ...prev, appointmentTime: val }));
+                  setErrors((prev) => ({ ...prev, appointmentTime: '' }));
+                }}
+                options={availableTimeSlots.map((t) => ({ value: t, label: t }))}
+              />
+              {selectedDoctorObj &&
+                selectedDoctorStatus === 'Available' &&
+                !activeLongLeave &&
+                availableTimeSlots.length === 0 &&
+                form.appointmentDate && (
+                  <p className="text-[11px] text-amber-700 mt-1">
+                    Not scheduled on {getWeekdayFromIsoDate(form.appointmentDate) || 'selected date'}.
+                  </p>
+                )}
+              {errors.appointmentTime && (
+                <p className="text-xs text-rose-600 mt-1">{errors.appointmentTime}</p>
+              )}
+            </div>
+
+            {/* 7. Hospital */}
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                Hospital <span className="text-rose-600">*</span>
+              </label>
+              <SearchableSelect
+                ariaLabel="Select hospital"
+                placeholder="Choose registered hospital"
+                error={Boolean(errors.hospitalId)}
+                value={activeHospitalId}
+                onChange={(val) => {
+                  setForm((prev) => {
+                    const docStillValid = doctors.some(
+                      (d) => d.name === prev.doctorName && d.hospitalId === val
+                    );
+                    return {
+                      ...prev,
+                      hospitalId: val,
+                      doctorName: docStillValid ? prev.doctorName : '',
+                      chiefComplaint: prev.hospitalId === val ? prev.chiefComplaint : '',
+                    };
+                  });
+                  setErrors((prev) => ({ ...prev, hospitalId: '', chiefComplaint: '' }));
+                }}
+                options={hospitals
+                  .filter((h) => h.status === 'active')
+                  .map((h) => ({
+                    value: h.id,
+                    label: h.name,
+                    sublabel: `${h.code} · ${h.address}`,
+                  }))}
+              />
+              {errors.hospitalId && (
+                <p className="text-xs text-rose-600 mt-1">{errors.hospitalId}</p>
+              )}
+            </div>
+
+            {/* 8. Lead Source */}
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                Lead Source <span className="text-rose-600">*</span>
+              </label>
+              <SearchableSelect
+                ariaLabel="Select lead source"
+                value={form.bookingSource || SOURCE_LIST[0]}
+                onChange={(val) => {
+                  setForm((prev) => ({ ...prev, bookingSource: val }));
+                  setErrors((prev) => ({ ...prev, bookingSource: '', sourceDetails: '' }));
+                }}
+                options={SOURCE_LIST.map((src) => ({ value: src, label: src }))}
+              />
+            </div>
+
+            {/* 9. Source Name / Details (Conditionally visible when Lead Source is 'Doctor Recommended' or 'Others') */}
+            {showSourceDetails && (
+              <div className="sm:col-span-2">
+                <label
+                  htmlFor="booking-source-details"
+                  className="block text-xs font-semibold text-slate-700 mb-1.5"
+                >
+                  Source Name / Details <span className="text-rose-600">*</span>
+                </label>
+                <input
+                  id="booking-source-details"
+                  type="text"
+                  placeholder={
+                    form.bookingSource === 'Doctor Recommended'
+                      ? 'Referring doctor name, hospital, or clinic'
+                      : 'Specify referral, billboard location, or source notes'
+                  }
+                  value={form.sourceDetails ?? form.remarks ?? ''}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setForm((prev) => ({ ...prev, sourceDetails: val, remarks: val }));
+                    setErrors((prev) => ({ ...prev, sourceDetails: '' }));
+                  }}
+                  className={`w-full h-10 px-3.5 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/25 focus:border-blue-600 transition-colors ${
+                    errors.sourceDetails ? 'border-rose-400 bg-rose-50/20' : 'border-slate-300'
+                  }`}
+                />
+                {errors.sourceDetails && (
+                  <p className="text-xs text-rose-600 mt-1">{errors.sourceDetails}</p>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Footer */}
+          <div className="flex flex-wrap items-center justify-end gap-2.5 sm:gap-3 pt-4 border-t border-slate-200">
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={onClose}
+              className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={submitting}
+              className="px-5 py-2 text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors shadow-sm disabled:opacity-50"
+            >
+              {submitting ? 'Booking...' : 'Confirm Booking'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};

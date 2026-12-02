@@ -1,0 +1,2495 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  computeAppointmentTrend,
+  computeClinicalWorkflowReport,
+  computeDepartmentVolumeReport,
+  computeDoctorVolumeReport,
+  computeLeadStatusSummary,
+  computeStatusBreakdown,
+  computeSurgeryFinancialSummary,
+  filterAppointments,
+  filterHospitalQueue,
+  formatCurrency,
+  getAppointmentRevenue,
+  getHospitalCardCounts,
+  getLeadStatus,
+  getPatientInitials,
+  paginateItems,
+  parseCurrencyInput,
+  isSourceDetailsRequired,
+  validateBookingForm,
+  validateHospitalForm,
+  validateStatusUpdateForm,
+  formatAppointmentsCSV,
+  getPatientAppointments,
+  getConfirmationStatus,
+  parseAppointmentDateTimeMs,
+  formatElapsedSince,
+  computeTodayConfirmationSummary,
+  getTodayConfirmationQueue,
+  getTodayPendingConfirmations,
+  getPendingFollowUpAppointments,
+  getPendingConfirmationBadgeCount,
+  getPendingArrivalAlerts,
+  validateRescheduleForm,
+  validateActionNote,
+  getDoctorAvailabilityStatus,
+  getDoctorAvailabilitySchedule,
+  getWeekdayFromIsoDate,
+  validateDoctorScheduleEntry,
+  validateDoctorAvailabilityUpdate,
+  getAvailableTimeSlotsForDoctor,
+  formatDoctorAvailabilityLines,
+  formatDoctorAvailabilitySummary,
+  getDoctorLongLeaves,
+  getActiveLongLeaveForDate,
+  validateLongLeaveEntry,
+  buildHospitalTreatmentOptions,
+  buildRegistrationFormFromAppointment,
+  validatePatientRegistrationForm,
+  getActualAppointmentStatus,
+  getAppointmentVisitType,
+  getPatientVisitType,
+  filterOpdRegistryAppointments,
+  buildGlobalPatientAuditRecords,
+  searchGlobalPatients,
+  getRegisteredPatientId,
+  resolveAppointmentBookedBy,
+  buildMasterAdminArrivedRows,
+  buildGlobalPatientRegistryRows,
+  filterAndSortMasterAdminRows,
+  buildPrimaryComplaintOptions,
+  validatePatientAppointmentEditForm,
+  resolveDateRangeBounds,
+  matchesDateRange,
+} from './hmsLogic';
+import {
+  DEMO_PRIMARY_COMPLAINTS,
+  SOURCE_LIST,
+  STATUS_LIST,
+  type Appointment,
+  type Doctor,
+  type Hospital,
+  type HospitalTreatment,
+  type Patient,
+} from '../types/hms';
+
+const sampleHospitals: Hospital[] = [
+  {
+    id: 'hosp-1',
+    name: 'City General Hospital',
+    code: 'CGH',
+    address: '123 Healthcare Ave',
+    phone: '+1 555-0192',
+    email: 'admin@cgh.hms',
+    contactPerson: 'Dr. Chen',
+    status: 'active',
+  },
+  {
+    id: 'hosp-2',
+    name: 'St. Jude Medical Center',
+    code: 'SJM',
+    address: '456 Wellness Blvd',
+    phone: '+1 555-0489',
+    email: 'info@sjm.hms',
+    contactPerson: 'Sarah',
+    status: 'active',
+  },
+];
+
+const sampleAppointments: Appointment[] = [
+  {
+    id: 'apt-1',
+    hospitalId: 'hosp-1',
+    patientId: 'PID-1001',
+    patientName: 'Alice Johnson',
+    patientMobile: '+1 555-9011',
+    age: 45,
+    gender: 'Female',
+    department: 'Cardiology',
+    doctorName: 'Dr. Elizabeth Warren',
+    appointmentDate: '2026-11-27',
+    appointmentTime: '09:30 AM',
+    bookingSource: 'Google / YouTube / Website',
+    status: 'Scheduled',
+    chiefComplaint: 'Chest pain',
+    remarks: 'Initial ECG',
+    followUpDate: '',
+    surgeryDate: '',
+    surgeryName: '',
+    surgeonName: '',
+    statusHistory: [],
+    createdAt: '2026-11-27T08:00:00Z',
+  },
+  {
+    id: 'apt-2',
+    hospitalId: 'hosp-2',
+    patientId: 'PID-1002',
+    patientName: 'Michael Smith',
+    patientMobile: '+1 555-9022',
+    age: 58,
+    gender: 'Male',
+    department: 'Orthopedics',
+    doctorName: 'Dr. James Wilson',
+    appointmentDate: '2026-11-28',
+    appointmentTime: '11:00 AM',
+    bookingSource: 'FB / Insta / WhatsApp',
+    status: 'Arrived',
+    chiefComplaint: 'Knee pain',
+    remarks: 'Checked in',
+    followUpDate: '',
+    surgeryDate: '',
+    surgeryName: '',
+    surgeonName: '',
+    statusHistory: [],
+    createdAt: '2026-11-27T09:00:00Z',
+  },
+];
+
+test('SOURCE_LIST and STATUS_LIST match exact requested dropdown options without duplicates', () => {
+  assert.deepEqual([...SOURCE_LIST], [
+    'Google / YouTube / Website',
+    'FB / Insta / WhatsApp',
+    'Self / Old Patient / Relative',
+    'Friend + Online',
+    'Hospital Billboards',
+    'Doctor Recommended',
+    'Others',
+  ]);
+  assert.deepEqual([...STATUS_LIST], [
+    'Arrived',
+    'Medication Done',
+    'Package Proposal',
+    'Surgery Scheduled',
+    'Follow-Up Surgery',
+    'Surgery Lost',
+    'Surgery Cancelled',
+    'Surgery Completed',
+    'Scheduled',
+    'Follow Up',
+  ]);
+  assert.equal(new Set(SOURCE_LIST).size, SOURCE_LIST.length);
+  assert.equal(new Set(STATUS_LIST).size, STATUS_LIST.length);
+});
+
+test('filterAppointments filters by hospital, status, source, date, and search term', () => {
+  const bySearch = filterAppointments(sampleAppointments, {
+    searchTerm: 'alice',
+    statusFilter: 'All',
+    sourceFilter: 'All Sources',
+    dateFilter: '',
+    hospitalFilter: 'All',
+  });
+  assert.equal(bySearch.length, 1);
+  assert.equal(bySearch[0].id, 'apt-1');
+
+  const bySource = filterAppointments(sampleAppointments, {
+    searchTerm: '',
+    statusFilter: 'All',
+    sourceFilter: 'FB / Insta / WhatsApp',
+    dateFilter: '',
+    hospitalFilter: 'All',
+  });
+  assert.equal(bySource.length, 1);
+  assert.equal(bySource[0].id, 'apt-2');
+
+  const byHospitalAndStatus = filterAppointments(sampleAppointments, {
+    searchTerm: '',
+    statusFilter: 'Arrived',
+    dateFilter: '',
+    hospitalFilter: 'hosp-2',
+  });
+  assert.equal(byHospitalAndStatus.length, 1);
+  assert.equal(byHospitalAndStatus[0].patientId, 'PID-1002');
+
+  const byScopedHospital = filterAppointments(sampleAppointments, {
+    searchTerm: '',
+    statusFilter: 'All',
+    dateFilter: '',
+    hospitalFilter: 'All',
+    scopedHospitalId: 'hosp-1',
+  });
+  assert.equal(byScopedHospital.length, 1);
+  assert.equal(byScopedHospital[0].hospitalId, 'hosp-1');
+});
+
+test('paginateItems handles boundaries and empty lists safely', () => {
+  const items = Array.from({ length: 23 }, (_, i) => i + 1);
+  const p1 = paginateItems(items, 1, 10);
+  assert.equal(p1.items.length, 10);
+  assert.equal(p1.totalPages, 3);
+  assert.equal(p1.startIndex, 1);
+  assert.equal(p1.endIndex, 10);
+
+  const p3 = paginateItems(items, 3, 10);
+  assert.equal(p3.items.length, 3);
+  assert.equal(p3.startIndex, 21);
+  assert.equal(p3.endIndex, 23);
+
+  const empty = paginateItems([], 2, 10);
+  assert.equal(empty.items.length, 0);
+  assert.equal(empty.totalPages, 1);
+  assert.equal(empty.currentPage, 1);
+  assert.equal(empty.startIndex, 0);
+});
+
+test('validateBookingForm catches missing fields and duplicate appointments', () => {
+  const invalidErrors = validateBookingForm(
+    {
+      hospitalId: '',
+      patientMobile: '123',
+      patientName: '',
+      age: '-5',
+      gender: 'Male',
+      address: '',
+      department: 'Cardiology',
+      doctorName: '',
+      appointmentDate: '',
+      appointmentTime: '',
+      chiefComplaint: '',
+      remarks: '',
+    },
+    'admin',
+    sampleAppointments
+  );
+  assert.ok(invalidErrors.hospitalId);
+  assert.ok(invalidErrors.patientMobile);
+  assert.ok(invalidErrors.patientName);
+  assert.ok(invalidErrors.chiefComplaint);
+  assert.ok(invalidErrors.age);
+  assert.ok(invalidErrors.doctorName);
+
+  const duplicateForm = {
+    hospitalId: 'hosp-1',
+    patientMobile: '+1 555-9011',
+    patientName: 'Alice Johnson',
+    age: '45',
+    gender: 'Female',
+    address: '',
+    department: 'Cardiology',
+    doctorName: 'Dr. Elizabeth Warren',
+    appointmentDate: '2026-11-27',
+    appointmentTime: '09:30 AM',
+    chiefComplaint: 'Follow up',
+    remarks: '',
+  };
+  const duplicateErrors = validateBookingForm(duplicateForm, 'admin', sampleAppointments);
+  assert.ok(duplicateErrors.appointmentTime);
+
+  // Conditional visibility & required validation for Source Name / Details
+  assert.equal(isSourceDetailsRequired('Doctor Recommended'), true);
+  assert.equal(isSourceDetailsRequired('Others'), true);
+  assert.equal(isSourceDetailsRequired('Google / YouTube / Website'), false);
+  assert.equal(isSourceDetailsRequired('FB / Insta / WhatsApp'), false);
+
+  // Missing sourceDetails when Lead Source is 'Doctor Recommended'
+  const docRecErr = validateBookingForm(
+    { ...duplicateForm, bookingSource: 'Doctor Recommended', sourceDetails: '', remarks: '' },
+    'admin',
+    []
+  );
+  assert.ok(docRecErr.sourceDetails);
+
+  // Missing sourceDetails when Lead Source is 'Others'
+  const othersErr = validateBookingForm(
+    { ...duplicateForm, bookingSource: 'Others', sourceDetails: '', remarks: '' },
+    'admin',
+    []
+  );
+  assert.ok(othersErr.sourceDetails);
+
+  // Valid sourceDetails provided for 'Doctor Recommended'
+  const docRecValid = validateBookingForm(
+    { ...duplicateForm, bookingSource: 'Doctor Recommended', sourceDetails: 'Dr. Smith Referral' },
+    'admin',
+    []
+  );
+  assert.equal(docRecValid.sourceDetails, undefined);
+
+  // Hidden when Lead Source is another source; no validation required
+  const standardSource = validateBookingForm(
+    { ...duplicateForm, bookingSource: 'Google / YouTube / Website', sourceDetails: '' },
+    'admin',
+    []
+  );
+  assert.equal(standardSource.sourceDetails, undefined);
+});
+
+test('validateHospitalForm and validateStatusUpdateForm enforce required fields', () => {
+  const hospErrs = validateHospitalForm({
+    name: '',
+    code: '',
+    address: '',
+    phone: '',
+    email: 'not-an-email',
+    contactPerson: '',
+    status: 'active',
+  });
+  assert.ok(hospErrs.name);
+  assert.ok(hospErrs.email);
+
+  const statusErrs = validateStatusUpdateForm({
+    status: 'Surgery Scheduled',
+    remarks: '',
+    followUpDate: '',
+    surgeryDate: '',
+    surgeryName: '',
+  });
+  assert.ok(statusErrs.remarks);
+  assert.ok(statusErrs.surgeryDate);
+  assert.ok(statusErrs.surgeryName);
+});
+
+test('formatAppointmentsCSV escapes quotes and maps hospital names', () => {
+  const csv = formatAppointmentsCSV(sampleAppointments, sampleHospitals);
+  const lines = csv.split('\n');
+  assert.equal(lines.length, 3);
+  assert.ok(lines[1].includes('"City General Hospital"'));
+  assert.ok(lines[1].includes('"Alice Johnson"'));
+});
+
+test('getPatientAppointments matches by patientId or mobile', () => {
+  const pat: Patient = {
+    id: 'pat-1',
+    patientId: 'PID-1001',
+    name: 'Alice Johnson',
+    mobile: '+1 555-9011',
+    age: 45,
+    gender: 'Female',
+    address: '',
+    email: '',
+    bloodGroup: 'A+',
+    medicalHistory: '',
+  };
+  const history = getPatientAppointments(pat, sampleAppointments);
+  assert.equal(history.length, 1);
+  assert.equal(history[0].id, 'apt-1');
+});
+
+test('getHospitalCardCounts and filterHospitalQueue match 100% across all 8 card filters', () => {
+  const todayDate = '2026-11-27';
+  const makeApt = (
+    id: string,
+    status: Appointment['status'],
+    appointmentDate: string,
+    followUpDate = '',
+    bookingSource = 'Google / YouTube / Website'
+  ): Appointment => ({
+    id,
+    hospitalId: 'hosp-1',
+    patientId: `PID-${id}`,
+    patientName: `Patient ${id}`,
+    patientMobile: `+1 555-000${id}`,
+    age: 35,
+    gender: 'Female',
+    department: 'Cardiology',
+    doctorName: 'Dr. Test',
+    appointmentDate,
+    appointmentTime: '10:00 AM',
+    bookingSource,
+    status,
+    chiefComplaint: 'Checkup',
+    remarks: '',
+    followUpDate,
+    surgeryDate: '',
+    surgeryName: '',
+    surgeonName: '',
+    statusHistory: [],
+    createdAt: '2026-11-27T08:00:00Z',
+  });
+
+  const queueAppointments: Appointment[] = [
+    makeApt('1', 'Scheduled', todayDate, '', 'Google / YouTube / Website'),
+    makeApt('2', 'Arrived', todayDate, '', 'Doctor Recommended'),
+    makeApt('3', 'Medication Done', '2026-11-26', '2026-12-01', 'FB / Insta / WhatsApp'),
+    makeApt('4', 'Follow Up', '2026-11-26', '2026-12-05', 'Self / Old Patient / Relative'),
+    makeApt('5', 'Surgery Scheduled', '2026-11-28', '', 'Hospital Billboards'),
+    makeApt('6', 'Surgery Completed', '2026-11-25', '', 'Friend + Online'),
+    makeApt('7', 'Cancelled', '2026-11-25', '', 'Others'),
+    makeApt('8', 'Package Proposal', '2026-11-24', '', 'Doctor Recommended'),
+  ];
+
+  const counts = getHospitalCardCounts(queueAppointments, todayDate);
+  assert.deepEqual(counts, {
+    today: 2,
+    Scheduled: 1,
+    Arrived: 1,
+    'Medication Done': 1,
+    'Follow Up': 1,
+    'Surgery Scheduled': 1,
+    'Surgery Completed': 1,
+    Cancelled: 1,
+  });
+
+  // Verify every card filter matches its exact card count
+  assert.equal(filterHospitalQueue(queueAppointments, 'today', todayDate).length, counts.today);
+  assert.equal(filterHospitalQueue(queueAppointments, 'Scheduled', todayDate).length, counts.Scheduled);
+  assert.equal(filterHospitalQueue(queueAppointments, 'Arrived', todayDate).length, counts.Arrived);
+  assert.equal(
+    filterHospitalQueue(queueAppointments, 'Medication Done', todayDate).length,
+    counts['Medication Done']
+  );
+  assert.equal(
+    filterHospitalQueue(queueAppointments, 'Follow Up', todayDate).length,
+    counts['Follow Up']
+  );
+  assert.equal(
+    filterHospitalQueue(queueAppointments, 'Surgery Scheduled', todayDate).length,
+    counts['Surgery Scheduled']
+  );
+  assert.equal(
+    filterHospitalQueue(queueAppointments, 'Surgery Completed', todayDate).length,
+    counts['Surgery Completed']
+  );
+  assert.equal(
+    filterHospitalQueue(queueAppointments, 'Cancelled', todayDate).length,
+    counts.Cancelled
+  );
+
+  // 'all' restores active queue (excluding Cancelled)
+  const allActive = filterHospitalQueue(queueAppointments, 'all', todayDate);
+  assert.equal(allActive.length, 7);
+  assert.ok(!allActive.some((a) => a.status === 'Cancelled'));
+
+  // Search, department, source, stage, and date filters compose cleanly with active card filter
+  const arrivedFilteredBySearch = filterHospitalQueue(queueAppointments, 'Arrived', todayDate, {
+    searchTerm: 'Patient 2',
+    dateFilter: todayDate,
+    departmentFilter: 'Cardiology',
+    sourceFilter: 'Doctor Recommended',
+    stageFilter: 'Arrived',
+  });
+  assert.equal(arrivedFilteredBySearch.length, 1);
+  assert.equal(arrivedFilteredBySearch[0].id, '2');
+
+  const byStageAndSource = filterHospitalQueue(queueAppointments, 'all', todayDate, {
+    sourceFilter: 'Doctor Recommended',
+    stageFilter: 'Package Proposal',
+  });
+  assert.equal(byStageAndSource.length, 1);
+  assert.equal(byStageAndSource[0].id, '8');
+
+  const mismatchedDept = filterHospitalQueue(queueAppointments, 'Arrived', todayDate, {
+    departmentFilter: 'Orthopedics',
+  });
+  assert.equal(mismatchedDept.length, 0);
+});
+
+test('computeAppointmentTrend, computeStatusBreakdown, and getPatientInitials compute accurately', () => {
+  const todayDate = '2026-11-27';
+  const trend = computeAppointmentTrend(sampleAppointments, todayDate, 7);
+  assert.equal(trend.length, 7);
+  assert.equal(trend[6].date, todayDate);
+  assert.equal(trend[6].isToday, true);
+  assert.equal(trend[6].count, 1); // apt-1 is 2026-11-27
+
+  const breakdown = computeStatusBreakdown(sampleAppointments);
+  assert.equal(breakdown.total, 2);
+  assert.equal(breakdown.arrivedCount, 1);
+  assert.equal(breakdown.scheduledCount, 1);
+  assert.equal(breakdown.arrivedPct, 50);
+  assert.equal(breakdown.scheduledPct, 50);
+  assert.equal(breakdown.othersPct, 0);
+
+  const emptyBreakdown = computeStatusBreakdown([]);
+  assert.equal(emptyBreakdown.total, 0);
+  assert.equal(emptyBreakdown.primaryPct, 0);
+
+  assert.equal(getPatientInitials('Alice Johnson'), 'AJ');
+  assert.equal(getPatientInitials('Ramesh'), 'RA');
+  assert.equal(getPatientInitials(''), 'PT');
+});
+
+test('Hospital Reports compute Clinical Workflow Breakdown with revenue, Department-Wise Volume, and Doctor-Wise Volume', () => {
+  const makeReportApt = (
+    id: string,
+    status: string,
+    department: string,
+    doctorName: string,
+    revenue?: number
+  ): Appointment => ({
+    id,
+    hospitalId: 'hosp-1',
+    patientId: `PID-${id}`,
+    patientName: `Patient ${id}`,
+    patientMobile: `+1 555-100${id}`,
+    age: 40,
+    gender: 'Female',
+    department,
+    doctorName,
+    appointmentDate: '2026-11-30',
+    appointmentTime: '10:00 AM',
+    bookingSource: 'Google / YouTube / Website',
+    status,
+    chiefComplaint: 'Checkup',
+    remarks: '',
+    followUpDate: '',
+    surgeryDate: '',
+    surgeryName: '',
+    surgeonName: '',
+    revenue,
+    statusHistory: [],
+    createdAt: '2026-11-30T08:00:00Z',
+  });
+
+  const reportDoctors: Doctor[] = [
+    {
+      id: 'doc-1',
+      hospitalId: 'hosp-1',
+      name: 'Dr. Elizabeth Warren',
+      department: 'Cardiology',
+      specialization: 'Interventional Cardiology',
+      phone: '+1 555-1111',
+    },
+    {
+      id: 'doc-2',
+      hospitalId: 'hosp-1',
+      name: 'Dr. Marcus Vance',
+      department: 'Orthopedics',
+      specialization: 'Joint Replacement',
+      phone: '+1 555-2222',
+    },
+    {
+      id: 'doc-3',
+      hospitalId: 'hosp-1',
+      name: 'Dr. Sophia Martinez',
+      department: 'Neurology',
+      specialization: 'Stroke Specialist',
+      phone: '+1 555-3333',
+    },
+    {
+      id: 'doc-4',
+      hospitalId: 'hosp-2',
+      name: 'Dr. Other Hospital',
+      department: 'Pediatrics',
+      specialization: 'General',
+      phone: '+1 555-4444',
+    },
+  ];
+
+  const reportAppointments: Appointment[] = [
+    makeReportApt('1', 'Scheduled', 'Cardiology', 'Dr. Elizabeth Warren'), // $0
+    makeReportApt('2', 'Arrived', 'Cardiology', 'Dr. Elizabeth Warren'), // $50
+    makeReportApt('3', 'Medication Done', 'Orthopedics', 'Dr. Marcus Vance'), // $220
+    makeReportApt('4', 'Surgery Completed', 'Orthopedics', 'Dr. Marcus Vance', 4000), // custom $4000
+    makeReportApt('5', 'Surgery Lost', 'Cardiology', 'Dr. Elizabeth Warren', 999), // Surgery Lost always $0
+    makeReportApt('6', 'Package Proposal', 'Cardiology', 'Dr. Elizabeth Warren'), // $350
+    makeReportApt('7', 'Follow Up', 'Orthopedics', 'Dr. Marcus Vance'), // $100
+  ];
+
+  const workflow = computeClinicalWorkflowReport(reportAppointments);
+  assert.equal(workflow.totalPatients, 7);
+  assert.equal(workflow.totalRevenue, 4720); // 0 + 50 + 220 + 4000 + 0 + 350 + 100
+  assert.equal(workflow.stages.length, STATUS_LIST.length);
+
+  const scheduledStage = workflow.stages.find((s) => s.status === 'Scheduled');
+  assert.equal(scheduledStage?.count, 1);
+  assert.equal(scheduledStage?.isRevenueStage, false);
+  assert.equal(scheduledStage?.revenue, 0);
+
+  const arrivedStage = workflow.stages.find((s) => s.status === 'Arrived');
+  assert.equal(arrivedStage?.count, 1);
+  assert.equal(arrivedStage?.isRevenueStage, true);
+  assert.equal(arrivedStage?.revenue, 50);
+
+  const pkgProposalStage = workflow.stages.find((s) => s.status === 'Package Proposal');
+  assert.equal(pkgProposalStage?.count, 1);
+  assert.equal(pkgProposalStage?.isRevenueStage, true);
+  assert.equal(pkgProposalStage?.revenue, 350);
+
+  const surgCompletedStage = workflow.stages.find((s) => s.status === 'Surgery Completed');
+  assert.equal(surgCompletedStage?.count, 1);
+  assert.equal(surgCompletedStage?.revenue, 4000);
+
+  const surgLostStage = workflow.stages.find((s) => s.status === 'Surgery Lost');
+  assert.equal(surgLostStage?.count, 1);
+  assert.equal(surgLostStage?.isRevenueStage, false);
+  assert.equal(surgLostStage?.revenue, 0);
+
+  assert.equal(formatCurrency(workflow.totalRevenue), '$4,720');
+
+  const deptVolume = computeDepartmentVolumeReport(reportAppointments);
+  assert.deepEqual(deptVolume, [
+    { department: 'Cardiology', totalPatients: 4, pct: 57 },
+    { department: 'Orthopedics', totalPatients: 3, pct: 43 },
+  ]);
+
+  const docVolume = computeDoctorVolumeReport(reportAppointments, reportDoctors, 'hosp-1');
+  assert.equal(docVolume.length, 3); // Excludes doc-4 from hosp-2, includes Dr. Sophia Martinez with 0
+  assert.deepEqual(docVolume[0], {
+    doctorName: 'Dr. Elizabeth Warren',
+    department: 'Cardiology',
+    totalPatients: 4,
+    pct: 57,
+  });
+  assert.deepEqual(docVolume[1], {
+    doctorName: 'Dr. Marcus Vance',
+    department: 'Orthopedics',
+    totalPatients: 3,
+    pct: 43,
+  });
+  assert.deepEqual(docVolume[2], {
+    doctorName: 'Dr. Sophia Martinez',
+    department: 'Neurology',
+    totalPatients: 0,
+    pct: 0,
+  });
+});
+
+test('Surgery Budget and Final Surgery Amount currency parsing, validation, independence, and reporting', () => {
+  assert.deepEqual(parseCurrencyInput(''), { valid: true, isEmpty: true, amount: null });
+  assert.deepEqual(parseCurrencyInput('2,500.50'), { valid: true, isEmpty: false, amount: 2500.5 });
+  assert.equal(parseCurrencyInput('-100').valid, false);
+  assert.equal(parseCurrencyInput('abc').valid, false);
+  assert.equal(parseCurrencyInput('100.123').valid, false);
+
+  const invalidBudgetErrs = validateStatusUpdateForm({
+    status: 'Package Proposal',
+    remarks: 'Shared surgical package quote',
+    followUpDate: '',
+    surgeryDate: '',
+    surgeryName: '',
+    surgeryBudget: '-50',
+  });
+  assert.ok(invalidBudgetErrs.surgeryBudget);
+
+  const validBudgetErrs = validateStatusUpdateForm({
+    status: 'Package Proposal',
+    remarks: 'Agreed surgical package budget',
+    followUpDate: '',
+    surgeryDate: '',
+    surgeryName: '',
+    surgeryBudget: '2500',
+  });
+  assert.equal(Object.keys(validBudgetErrs).length, 0);
+
+  const missingFinalErrs = validateStatusUpdateForm({
+    status: 'Surgery Completed',
+    remarks: 'Procedure completed successfully',
+    followUpDate: '',
+    surgeryDate: '2026-11-30',
+    surgeryName: 'Appendectomy',
+    surgeryBudget: '2500',
+    finalSurgeryAmount: '',
+  });
+  assert.ok(missingFinalErrs.finalSurgeryAmount);
+
+  const invalidFinalErrs = validateStatusUpdateForm({
+    status: 'Surgery Completed',
+    remarks: 'Procedure completed successfully',
+    followUpDate: '',
+    surgeryDate: '2026-11-30',
+    surgeryName: 'Appendectomy',
+    surgeryBudget: '2500',
+    finalSurgeryAmount: 'invalid',
+  });
+  assert.ok(invalidFinalErrs.finalSurgeryAmount);
+
+  const validCompletedErrs = validateStatusUpdateForm({
+    status: 'Surgery Completed',
+    remarks: 'Procedure completed successfully',
+    followUpDate: '',
+    surgeryDate: '2026-11-30',
+    surgeryName: 'Appendectomy',
+    surgeryBudget: '2500',
+    finalSurgeryAmount: '3200.75',
+  });
+  assert.equal(Object.keys(validCompletedErrs).length, 0);
+
+  const completedApt: Appointment = {
+    ...sampleAppointments[0],
+    status: 'Surgery Completed',
+    surgeryBudget: 2500,
+    finalSurgeryAmount: 3200.75,
+  };
+  const proposalApt: Appointment = {
+    ...sampleAppointments[1],
+    status: 'Package Proposal',
+    surgeryBudget: 1800,
+    finalSurgeryAmount: null,
+  };
+
+  assert.equal(getAppointmentRevenue(completedApt), 3200.75);
+  assert.equal(completedApt.surgeryBudget, 2500);
+  assert.equal(formatCurrency(completedApt.surgeryBudget), '$2,500');
+  assert.equal(formatCurrency(completedApt.finalSurgeryAmount!), '$3,200.75');
+
+  const summary = computeSurgeryFinancialSummary([completedApt, proposalApt]);
+  assert.deepEqual(summary, {
+    budgetedCount: 2,
+    totalSurgeryBudget: 4300,
+    completedCount: 1,
+    totalFinalSurgeryAmount: 3200.75,
+  });
+
+  const report = computeClinicalWorkflowReport([completedApt, proposalApt]);
+  const completedStage = report.stages.find((s) => s.status === 'Surgery Completed');
+  assert.equal(completedStage?.revenue, 3200.75);
+  assert.equal(report.totalRevenue, 3200.75 + 350);
+
+  const csv = formatAppointmentsCSV([completedApt], sampleHospitals);
+  assert.ok(csv.includes('Surgery Budget,Final Surgery Amount'));
+  assert.ok(csv.includes('"2500","3200.75"'));
+});
+
+test('Confirmation status, Today Confirmation summary/queue, Pending Follow-Up queue, and badge counts work independently of clinical status', () => {
+  const todayDate = '2026-11-30';
+  const makeFollowUpApt = (
+    id: string,
+    appointmentDate: string,
+    appointmentTime: string,
+    status: Appointment['status'],
+    confirmationStatus?: Appointment['confirmationStatus'],
+    rescheduledFrom?: Appointment['rescheduledFrom']
+  ): Appointment => ({
+    ...sampleAppointments[0],
+    id,
+    patientId: `PID-${id}`,
+    patientName: `Patient ${id}`,
+    patientMobile: `+1 555-700${id}`,
+    appointmentDate,
+    appointmentTime,
+    status,
+    confirmationStatus,
+    rescheduledFrom: rescheduledFrom ?? null,
+  });
+
+  const apts: Appointment[] = [
+    // Today pending confirmation
+    makeFollowUpApt('1', todayDate, '11:30 AM', 'Scheduled', undefined),
+    // Today confirmed, still Scheduled (must NOT auto-mark Arrived)
+    makeFollowUpApt('2', todayDate, '09:30 AM', 'Scheduled', 'Confirmed'),
+    // Today Not Confirmed
+    makeFollowUpApt('3', todayDate, '10:00 AM', 'Scheduled', 'Not Confirmed'),
+    // Today already Arrived & Confirmed (counted in Today summary, NOT in pending follow-up queue)
+    makeFollowUpApt('4', todayDate, '09:00 AM', 'Arrived', 'Confirmed'),
+    // Rescheduled away from today to tomorrow
+    makeFollowUpApt('5', '2026-12-01', '02:15 PM', 'Scheduled', 'Rescheduled', {
+      date: todayDate,
+      time: '03:00 PM',
+      rescheduledAt: '2026-11-30T08:15:00Z',
+      rescheduledBy: 'CGH Staff',
+    }),
+    // Future pending confirmation
+    makeFollowUpApt('6', '2026-12-02', '09:00 AM', 'Scheduled', 'Pending Confirmation'),
+    // Today Not Arrived (excluded from active today confirmation summary and earns $0 revenue)
+    makeFollowUpApt('7', todayDate, '08:30 AM', 'Not Arrived', 'Confirmed'),
+  ];
+
+  assert.equal(getConfirmationStatus(apts[0]), 'Pending Confirmation');
+  assert.equal(getConfirmationStatus(apts[1]), 'Confirmed');
+  assert.equal(getAppointmentRevenue(apts[6]), 0);
+
+  const summary = computeTodayConfirmationSummary(apts, todayDate);
+  assert.deepEqual(summary, {
+    totalToday: 4, // ids 1, 2, 3, 4 (excludes 5 moved to Dec 1, 6 on Dec 2, 7 Not Arrived)
+    confirmed: 2, // ids 2 and 4
+    pending: 2, // ids 1 (Pending Confirmation) and 3 (Not Confirmed)
+    notConfirmed: 1, // id 3
+    rescheduled: 1, // id 5 (rescheduledFrom todayDate)
+  });
+
+  const todayQueue = getTodayConfirmationQueue(apts, todayDate);
+  assert.deepEqual(
+    todayQueue.map((a) => a.id),
+    ['1', '3', '2'] // Pending Confirmation -> Not Confirmed -> Confirmed, excludes Arrived & Not Arrived
+  );
+
+  // Today's Appointment Confirmation popup queue: ONLY appointments requiring confirmation
+  const todayPendingOnly = getTodayPendingConfirmations(apts, todayDate);
+  assert.deepEqual(
+    todayPendingOnly.map((a) => a.id),
+    ['1', '3'] // Excludes Confirmed (2, 4), Rescheduled (5), Future (6), and Not Arrived (7)
+  );
+
+  const followUpQueue = getPendingFollowUpAppointments(apts, todayDate);
+  assert.deepEqual(
+    followUpQueue.map((a) => a.id),
+    ['1', '3', '6'] // Strictly pending follow-up leads only (excludes Confirmed '2' and Rescheduled '5')
+  );
+
+  // Badge counts Pending Confirmation + Not Confirmed + RNR + Call scheduled today or upcoming: ids 1, 3, 6
+  assert.equal(getPendingConfirmationBadgeCount(apts, todayDate), 3);
+});
+
+test('Pending Arrival Alerts detect overdue appointments and compute elapsed time cleanly', () => {
+  const todayDate = '2026-11-30';
+  const now = new Date(2026, 10, 30, 11, 45, 0, 0); // Nov 30, 2026 11:45 AM local time
+
+  const ms = parseAppointmentDateTimeMs(todayDate, '09:30 AM');
+  assert.ok(ms !== null && ms < now.getTime());
+
+  assert.deepEqual(formatElapsedSince(todayDate, '09:30 AM', now), {
+    isPast: true,
+    elapsedMinutes: 135,
+    label: '2h 15m overdue',
+  });
+  assert.deepEqual(formatElapsedSince(todayDate, '11:00 AM', now), {
+    isPast: true,
+    elapsedMinutes: 45,
+    label: '45 min overdue',
+  });
+  assert.deepEqual(formatElapsedSince(todayDate, '12:15 PM', now), {
+    isPast: false,
+    elapsedMinutes: 0,
+    label: 'Upcoming',
+  });
+
+  const candidates: Appointment[] = [
+    {
+      ...sampleAppointments[0],
+      id: 'overdue-1',
+      appointmentDate: todayDate,
+      appointmentTime: '09:30 AM',
+      status: 'Scheduled',
+      confirmationStatus: 'Confirmed',
+    },
+    {
+      ...sampleAppointments[0],
+      id: 'overdue-2',
+      appointmentDate: todayDate,
+      appointmentTime: '11:00 AM',
+      status: 'Scheduled',
+      confirmationStatus: 'Pending Confirmation',
+    },
+    {
+      ...sampleAppointments[0],
+      id: 'already-arrived',
+      appointmentDate: todayDate,
+      appointmentTime: '09:00 AM',
+      status: 'Arrived',
+      confirmationStatus: 'Confirmed',
+    },
+    {
+      ...sampleAppointments[0],
+      id: 'already-not-arrived',
+      appointmentDate: todayDate,
+      appointmentTime: '09:00 AM',
+      status: 'Not Arrived',
+      confirmationStatus: 'Pending Confirmation',
+    },
+    {
+      ...sampleAppointments[0],
+      id: 'future-today',
+      appointmentDate: todayDate,
+      appointmentTime: '03:00 PM',
+      status: 'Scheduled',
+    },
+  ];
+
+  const alerts = getPendingArrivalAlerts(candidates, todayDate, now);
+  assert.deepEqual(
+    alerts.map((a) => [a.appointment.id, a.confirmationStatus, a.elapsedLabel]),
+    [
+      ['overdue-1', 'Confirmed', '2h 15m overdue'],
+      ['overdue-2', 'Pending Confirmation', '45 min overdue'],
+    ]
+  );
+});
+
+test('validateRescheduleForm and validateActionNote enforce duplicate protection and required notes', () => {
+  const existing: Appointment[] = [
+    {
+      ...sampleAppointments[0],
+      id: 'apt-a',
+      hospitalId: 'hosp-1',
+      patientMobile: '+1 555-9011',
+      appointmentDate: '2026-11-30',
+      appointmentTime: '09:30 AM',
+      status: 'Scheduled',
+    },
+    {
+      ...sampleAppointments[0],
+      id: 'apt-b',
+      hospitalId: 'hosp-1',
+      patientMobile: '+1 555-9011',
+      appointmentDate: '2026-12-01',
+      appointmentTime: '10:45 AM',
+      status: 'Scheduled',
+    },
+  ];
+
+  // Same date and time rejected
+  const sameSlotErrs = validateRescheduleForm(existing[0], '2026-11-30', '09:30 AM', existing);
+  assert.ok(sameSlotErrs.appointmentTime);
+
+  // Colliding with another active appointment for same patient rejected
+  const duplicateSlotErrs = validateRescheduleForm(existing[0], '2026-12-01', '10:45 AM', existing);
+  assert.ok(duplicateSlotErrs.appointmentTime);
+
+  // Valid new slot passes
+  const validSlotErrs = validateRescheduleForm(existing[0], '2026-12-01', '11:30 AM', existing);
+  assert.equal(Object.keys(validSlotErrs).length, 0);
+
+  // Note validation
+  assert.ok(validateActionNote('   ', 'Note is required.').length > 0);
+  assert.equal(validateActionNote('Patient requested afternoon slot', 'Note is required.'), '');
+});
+
+test('Doctor availability defaults, duplicate/overlap prevention, and booking slot filtering work accurately', () => {
+  const legacyDoc: Doctor = {
+    id: 'doc-1',
+    hospitalId: 'hosp-1',
+    name: 'Dr. Elizabeth Warren',
+    department: 'Cardiology',
+    specialization: 'Interventional Cardiology',
+    phone: '+1 555-1111',
+  };
+
+  assert.equal(getDoctorAvailabilityStatus(legacyDoc), 'Available');
+  assert.equal(getDoctorAvailabilitySchedule(legacyDoc).length, 6);
+  assert.deepEqual(formatDoctorAvailabilityLines(legacyDoc), ['Mon – Sat · 09:00 AM – 05:00 PM']);
+
+  assert.equal(getWeekdayFromIsoDate('2026-11-30'), 'Mon');
+  assert.equal(getWeekdayFromIsoDate('2026-12-01'), 'Tue');
+  assert.equal(getWeekdayFromIsoDate('2026-12-06'), 'Sun');
+
+  const customSchedule = [
+    { id: 'slot-1', day: 'Mon' as const, startTime: '09:00 AM', endTime: '12:30 PM' },
+    { id: 'slot-2', day: 'Wed' as const, startTime: '02:00 PM', endTime: '05:00 PM' },
+  ];
+
+  // Exact duplicate rejected
+  assert.ok(
+    validateDoctorScheduleEntry(
+      { day: 'Mon', startTime: '09:00 AM', endTime: '12:30 PM' },
+      customSchedule
+    ).includes('Duplicate availability entry')
+  );
+
+  // Overlapping slot on same day rejected
+  assert.ok(
+    validateDoctorScheduleEntry(
+      { day: 'Mon', startTime: '11:00 AM', endTime: '02:00 PM' },
+      customSchedule
+    ).includes('overlaps')
+  );
+
+  // Editing existing slot excludes itself from duplicate/overlap check
+  assert.equal(
+    validateDoctorScheduleEntry(
+      { day: 'Mon', startTime: '09:30 AM', endTime: '01:00 PM' },
+      customSchedule,
+      'slot-1'
+    ),
+    ''
+  );
+
+  // Non-overlapping second shift on same day allowed
+  assert.equal(
+    validateDoctorScheduleEntry(
+      { day: 'Mon', startTime: '02:00 PM', endTime: '05:00 PM' },
+      customSchedule
+    ),
+    ''
+  );
+
+  // Overall update validation rejects empty schedules when Available, allows when On Leave
+  assert.ok(validateDoctorAvailabilityUpdate('Available', []).length > 0);
+  assert.equal(validateDoctorAvailabilityUpdate('On Leave', []), '');
+  assert.equal(validateDoctorAvailabilityUpdate('Available', customSchedule), '');
+
+  const updatedDoc: Doctor = {
+    ...legacyDoc,
+    availabilityStatus: 'Available',
+    availability: customSchedule,
+  };
+
+  // On Monday 2026-11-30 (09:00 AM - 12:30 PM), only morning slots should be returned
+  const monSlots = getAvailableTimeSlotsForDoctor(updatedDoc, '2026-11-30');
+  assert.deepEqual(monSlots, [
+    '09:00 AM',
+    '09:30 AM',
+    '10:00 AM',
+    '10:45 AM',
+    '11:30 AM',
+    '12:15 PM',
+  ]);
+
+  // On Tuesday 2026-12-01, doctor has no schedule -> 0 slots
+  assert.deepEqual(getAvailableTimeSlotsForDoctor(updatedDoc, '2026-12-01'), []);
+
+  // Booking validation rejects out-of-window time slot and unavailable weekday
+  const invalidTimeBooking = validateBookingForm(
+    {
+      hospitalId: 'hosp-1',
+      patientMobile: '+1 555-9099',
+      patientName: 'Test Patient',
+      age: '40',
+      gender: 'Female',
+      department: 'Cardiology',
+      doctorName: 'Dr. Elizabeth Warren',
+      appointmentDate: '2026-11-30',
+      appointmentTime: '03:00 PM',
+      address: '',
+      chiefComplaint: '',
+      remarks: '',
+    },
+    'hospital',
+    [],
+    'hosp-1',
+    [updatedDoc]
+  );
+  assert.ok(invalidTimeBooking.appointmentTime);
+
+  const onLeaveDoc: Doctor = {
+    ...updatedDoc,
+    availabilityStatus: 'On Leave',
+  };
+  assert.equal(formatDoctorAvailabilitySummary(onLeaveDoc), 'On Leave');
+  assert.deepEqual(getAvailableTimeSlotsForDoctor(onLeaveDoc, '2026-11-30'), []);
+
+  const onLeaveBooking = validateBookingForm(
+    {
+      hospitalId: 'hosp-1',
+      patientMobile: '+1 555-9099',
+      patientName: 'Test Patient',
+      age: '40',
+      gender: 'Female',
+      department: 'Cardiology',
+      doctorName: 'Dr. Elizabeth Warren',
+      appointmentDate: '2026-11-30',
+      appointmentTime: '10:00 AM',
+      address: '',
+      chiefComplaint: '',
+      remarks: '',
+    },
+    'hospital',
+    [],
+    'hosp-1',
+    [onLeaveDoc]
+  );
+  assert.ok(onLeaveBooking.doctorName);
+});
+
+test('Multiple time slots per weekday and Long Leave dates are respected in booking and validation', () => {
+  const docWithMultiAndLeave: Doctor = {
+    id: 'doc-multi',
+    hospitalId: 'hosp-1',
+    name: 'Dr. Elizabeth Warren',
+    department: 'Cardiology',
+    specialization: 'Interventional Cardiology',
+    phone: '+1 555-1111',
+    availabilityStatus: 'Available',
+    availability: [
+      { id: 's1', day: 'Mon', startTime: '09:00 AM', endTime: '12:00 PM' },
+      { id: 's2', day: 'Mon', startTime: '05:30 PM', endTime: '07:00 PM' },
+    ],
+    longLeaves: [
+      {
+        id: 'lv-1',
+        startDate: '2026-12-07',
+        endDate: '2026-12-10',
+        reason: 'International Medical Conference',
+      },
+    ],
+  };
+
+  assert.equal(getDoctorLongLeaves(docWithMultiAndLeave).length, 1);
+
+  // Monday Nov 30 (not on long leave) returns both morning TIME_SLOTS and evening DOCTOR_SHIFT_TIMES
+  const monMultiSlots = getAvailableTimeSlotsForDoctor(docWithMultiAndLeave, '2026-11-30');
+  assert.deepEqual(monMultiSlots, [
+    '09:00 AM',
+    '09:30 AM',
+    '10:00 AM',
+    '10:45 AM',
+    '11:30 AM',
+    '05:30 PM',
+    '06:00 PM',
+    '06:30 PM',
+    '07:00 PM',
+  ]);
+
+  // Monday Dec 7 falls inside longLeaves (2026-12-07 to 2026-12-10) -> 0 available slots!
+  const activeLeave = getActiveLongLeaveForDate(docWithMultiAndLeave, '2026-12-07');
+  assert.equal(activeLeave?.reason, 'International Medical Conference');
+  assert.deepEqual(getAvailableTimeSlotsForDoctor(docWithMultiAndLeave, '2026-12-07'), []);
+
+  // Booking on Dec 7 fails with long-leave date & reason message
+  const leaveErrs = validateBookingForm(
+    {
+      hospitalId: 'hosp-1',
+      patientMobile: '+1 555-9099',
+      patientName: 'Test Patient',
+      age: '40',
+      gender: 'Female',
+      department: 'Cardiology',
+      doctorName: 'Dr. Elizabeth Warren',
+      appointmentDate: '2026-12-07',
+      appointmentTime: '10:00 AM',
+      address: '',
+      chiefComplaint: '',
+      remarks: '',
+    },
+    'hospital',
+    [],
+    'hosp-1',
+    [docWithMultiAndLeave]
+  );
+  assert.ok(leaveErrs.appointmentDate?.includes('Long Leave'));
+  assert.ok(leaveErrs.appointmentDate?.includes('International Medical Conference'));
+
+  // Long leave entry validation catches inverted dates, missing reason, and overlaps
+  assert.ok(
+    validateLongLeaveEntry({
+      startDate: '2026-12-10',
+      endDate: '2026-12-08',
+      reason: 'Vacation',
+    }).includes('earlier than start date')
+  );
+  assert.ok(
+    validateLongLeaveEntry({
+      startDate: '2026-12-12',
+      endDate: '2026-12-15',
+      reason: '   ',
+    }).includes('reason')
+  );
+  assert.ok(
+    validateLongLeaveEntry(
+      { startDate: '2026-12-09', endDate: '2026-12-12', reason: 'Overlap' },
+      docWithMultiAndLeave.longLeaves
+    ).includes('Overlaps')
+  );
+  assert.equal(
+    validateLongLeaveEntry(
+      { startDate: '2026-12-11', endDate: '2026-12-13', reason: 'Personal Leave' },
+      docWithMultiAndLeave.longLeaves
+    ),
+    ''
+  );
+});
+
+test('buildRegistrationFormFromAppointment auto-fills booking info and handles new vs returning patients', () => {
+  const newBookingApt: Appointment = {
+    ...sampleAppointments[0],
+    id: 'apt-new',
+    patientId: 'PID-2001',
+    patientName: 'Priya Nair',
+    patientMobile: '+1 555-8821',
+    age: null,
+    gender: '',
+    doctorName: 'Dr. Elizabeth Warren',
+    chiefComplaint: 'Persistent migraine',
+    bookingSource: 'Doctor Recommended',
+    sourceDetails: 'Dr. Arjun Rao',
+    remarks: '',
+  };
+
+  const prefillNew = buildRegistrationFormFromAppointment(newBookingApt, null);
+  assert.deepEqual(prefillNew, {
+    age: '',
+    gender: '',
+    mobile: '+1 555-8821',
+    condition: 'Persistent migraine',
+    occupation: '',
+    assignedDoctor: 'Dr. Elizabeth Warren',
+    howDidYouHearAboutUs: 'Doctor Recommended',
+    hasInsurance: 'No',
+    insuranceCompany: '',
+    sourceDetails: 'Dr. Arjun Rao',
+  });
+
+  // Legacy fallback: remarks populates sourceDetails when bookingSource is Doctor Recommended / Others
+  const legacyApt: Appointment = {
+    ...newBookingApt,
+    sourceDetails: '',
+    remarks: 'Referred by Dr. Kapoor Clinic',
+  };
+  assert.equal(
+    buildRegistrationFormFromAppointment(legacyApt, null).sourceDetails,
+    'Referred by Dr. Kapoor Clinic'
+  );
+
+  // Returning patient pre-fills existing profile age, gender, occupation, and insurance
+  const returningPatient: Patient = {
+    id: 'pat-ret',
+    patientId: 'PID-2001',
+    name: 'Priya Nair',
+    mobile: '+1 555-8821',
+    age: 34,
+    gender: 'Female',
+    address: '',
+    email: '',
+    bloodGroup: 'O+',
+    medicalHistory: 'Migraine',
+    occupation: 'Architect',
+    hasInsurance: 'Yes',
+    insuranceCompany: 'BlueCross',
+  };
+  const prefillReturning = buildRegistrationFormFromAppointment(newBookingApt, returningPatient);
+  assert.equal(prefillReturning.age, '34');
+  assert.equal(prefillReturning.gender, 'Female');
+  assert.equal(prefillReturning.occupation, 'Architect');
+  assert.equal(prefillReturning.hasInsurance, 'Yes');
+  assert.equal(prefillReturning.insuranceCompany, 'BlueCross');
+});
+
+test('validatePatientRegistrationForm enforces required fields and conditional Insurance Company Name', () => {
+  const missingErrs = validatePatientRegistrationForm({
+    age: '',
+    gender: '',
+    mobile: '123',
+    condition: '',
+    occupation: '',
+    assignedDoctor: '',
+    howDidYouHearAboutUs: 'Google / YouTube / Website',
+    hasInsurance: 'Yes',
+    insuranceCompany: '   ',
+    sourceDetails: '',
+  });
+  assert.ok(missingErrs.age);
+  assert.ok(missingErrs.gender);
+  assert.ok(missingErrs.mobile);
+  assert.ok(missingErrs.assignedDoctor);
+  assert.ok(missingErrs.insuranceCompany);
+
+  // When Insurance is No, empty insuranceCompany must NOT fail validation
+  const validNoInsurance = validatePatientRegistrationForm({
+    age: '0',
+    gender: 'Female',
+    mobile: '+1 555-9011',
+    condition: 'Routine pediatric check',
+    occupation: '',
+    assignedDoctor: 'Dr. Elizabeth Warren',
+    howDidYouHearAboutUs: 'Google / YouTube / Website',
+    hasInsurance: 'No',
+    insuranceCompany: '',
+    sourceDetails: '',
+  });
+  assert.equal(Object.keys(validNoInsurance).length, 0);
+
+  // When Insurance is Yes with a company name, passes validation
+  const validWithInsurance = validatePatientRegistrationForm({
+    age: '42',
+    gender: 'Male',
+    mobile: '+1 555-9011',
+    condition: 'Knee pain',
+    occupation: 'Teacher',
+    assignedDoctor: 'Dr. James Wilson',
+    howDidYouHearAboutUs: 'Doctor Recommended',
+    hasInsurance: 'Yes',
+    insuranceCompany: 'Aetna Health',
+    sourceDetails: 'Dr. Patel',
+  });
+  assert.equal(Object.keys(validWithInsurance).length, 0);
+});
+
+test('buildHospitalTreatmentOptions and validateBookingForm enforce hospital-scoped required Primary Complaint', () => {
+  const treatments: HospitalTreatment[] = [
+    {
+      id: 't1',
+      hospitalId: 'hosp-1',
+      name: 'Coronary Angioplasty',
+      department: 'Cardiology',
+      description: 'Heart artery procedure',
+      price: 2500,
+    },
+    {
+      id: 't2',
+      hospitalId: 'hosp-1',
+      name: 'Total Knee Replacement',
+      department: 'Orthopedics',
+      price: 4200,
+    },
+    {
+      id: 't3',
+      hospitalId: 'hosp-2',
+      name: 'Laparoscopic Appendectomy',
+      department: 'General Surgery',
+      price: 3100,
+    },
+  ];
+
+  // Strictly returns only hosp-1 treatments (no hosp-2 treatments, no hardcoded defaults)
+  const hosp1Opts = buildHospitalTreatmentOptions(treatments, 'hosp-1');
+  assert.deepEqual(
+    hosp1Opts.map((o) => o.value),
+    ['Coronary Angioplasty', 'Total Knee Replacement']
+  );
+
+  // Empty when no hospital selected or hospital has no treatments
+  assert.deepEqual(buildHospitalTreatmentOptions(treatments, ''), []);
+  assert.deepEqual(buildHospitalTreatmentOptions(treatments, 'hosp-3'), []);
+
+  const baseForm = {
+    hospitalId: 'hosp-1',
+    patientMobile: '+1 555-9099',
+    patientName: 'Test Patient',
+    doctorName: 'Dr. Elizabeth Warren',
+    appointmentDate: '2026-12-01',
+    appointmentTime: '10:00 AM',
+    bookingSource: 'Google / YouTube / Website',
+  };
+
+  // Missing primary complaint fails validation
+  const missingErr = validateBookingForm(
+    { ...baseForm, chiefComplaint: '' },
+    'admin',
+    [],
+    undefined,
+    undefined,
+    treatments
+  );
+  assert.ok(missingErr.chiefComplaint);
+
+  // Selecting another hospital's treatment fails validation
+  const otherHospErr = validateBookingForm(
+    { ...baseForm, chiefComplaint: 'Laparoscopic Appendectomy' },
+    'admin',
+    [],
+    undefined,
+    undefined,
+    treatments
+  );
+  assert.ok(otherHospErr.chiefComplaint);
+
+  // Selecting a valid treatment for hosp-1 passes validation
+  const validRes = validateBookingForm(
+    { ...baseForm, chiefComplaint: 'Coronary Angioplasty' },
+    'admin',
+    [],
+    undefined,
+    undefined,
+    treatments
+  );
+  assert.equal(validRes.chiefComplaint, undefined);
+});
+
+test('Status-based workflow actions: Surgery Completed closes lead, Package Proposal requires amount & remarks, Surgery Cancelled requires reason & earns $0', () => {
+  // 1. Surgery Completed automatically marks lead as Closed
+  const completedApt: Appointment = {
+    ...sampleAppointments[0],
+    id: 'wf-1',
+    status: 'Surgery Completed',
+    finalSurgeryAmount: 4200,
+  };
+  const openApt: Appointment = {
+    ...sampleAppointments[1],
+    id: 'wf-2',
+    status: 'Package Proposal',
+    packageAmount: 3100,
+    packageRemarks: 'Includes 3-day ward stay & post-op physiotherapy',
+  };
+  const cancelledSurgeryApt: Appointment = {
+    ...sampleAppointments[2],
+    id: 'wf-3',
+    status: 'Surgery Cancelled',
+    cancellationReason: 'Patient Requested Postponement',
+  };
+
+  assert.equal(getLeadStatus(completedApt), 'Closed');
+  assert.equal(getLeadStatus(openApt), 'Open');
+  assert.equal(getLeadStatus(cancelledSurgeryApt), 'Open');
+  assert.equal(getAppointmentRevenue(cancelledSurgeryApt), 0);
+
+  const leadSummary = computeLeadStatusSummary([completedApt, openApt, cancelledSurgeryApt]);
+  assert.deepEqual(leadSummary, {
+    totalLeads: 3,
+    closedLeads: 1,
+    openLeads: 2,
+    surgeryCancelledCount: 1,
+    packageProposalCount: 1,
+    totalPackageAmount: 3100,
+  });
+
+  // 2. Package Proposal requires both Package Amount and Remarks
+  const pkgMissingBoth = validateStatusUpdateForm({
+    status: 'Package Proposal',
+    remarks: '   ',
+    followUpDate: '',
+    surgeryDate: '',
+    surgeryName: '',
+    packageAmount: '',
+  });
+  assert.ok(pkgMissingBoth.packageAmount);
+  assert.ok(pkgMissingBoth.remarks);
+
+  const pkgValid = validateStatusUpdateForm({
+    status: 'Package Proposal',
+    remarks: 'All-inclusive cardiac stent package quoted to family.',
+    followUpDate: '',
+    surgeryDate: '',
+    surgeryName: '',
+    packageAmount: '3100',
+  });
+  assert.equal(Object.keys(pkgValid).length, 0);
+
+  // 3. Surgery Cancelled requires mandatory Cancellation Reason
+  const cancelMissingReason = validateStatusUpdateForm({
+    status: 'Surgery Cancelled',
+    remarks: '',
+    followUpDate: '',
+    surgeryDate: '',
+    surgeryName: '',
+    cancellationReason: '',
+  });
+  assert.ok(cancelMissingReason.cancellationReason);
+
+  const cancelValid = validateStatusUpdateForm({
+    status: 'Surgery Cancelled',
+    remarks: '',
+    followUpDate: '',
+    surgeryDate: '',
+    surgeryName: '',
+    cancellationReason: 'Medical Unfitness / Comorbidity',
+  });
+  assert.equal(Object.keys(cancelValid).length, 0);
+
+  // 4. CSV export includes Lead Status, Package Amount, Package Remarks, and Cancellation Reason
+  const csv = formatAppointmentsCSV([completedApt, openApt, cancelledSurgeryApt], sampleHospitals);
+  assert.ok(csv.includes('Lead Status'));
+  assert.ok(csv.includes('Package Amount,Package Remarks,Cancellation Reason'));
+  assert.ok(csv.includes('"Closed"'));
+  assert.ok(csv.includes('"3100","Includes 3-day ward stay & post-op physiotherapy"'));
+  assert.ok(csv.includes('"Patient Requested Postponement"'));
+});
+
+test('Appointment Management actual status, visit types, OPD registry, and global search audit requirements', () => {
+  const aptScheduled: Appointment = {
+    ...sampleAppointments[0],
+    id: 'a-1',
+    status: 'Scheduled',
+    confirmationStatus: 'Confirmed',
+    appointmentDate: '2026-11-30',
+  };
+  const aptArrivedRegistered: Appointment = {
+    ...sampleAppointments[1],
+    id: 'a-2',
+    hospitalId: 'hosp-1',
+    status: 'Arrived',
+    registrationCompleted: true,
+    arrivalDate: '2026-11-30',
+    appointmentDate: '2026-11-30',
+  };
+  const aptRescheduled: Appointment = {
+    ...sampleAppointments[0],
+    id: 'a-3',
+    status: 'Scheduled',
+    confirmationStatus: 'Rescheduled',
+    appointmentDate: '2026-12-01',
+    rescheduledFrom: { date: '2026-11-30', time: '09:00 AM', rescheduledAt: '', rescheduledBy: 'Staff' },
+  };
+
+  // 1. Actual clinical status is strictly separated from confirmation status and visit type
+  assert.equal(getActualAppointmentStatus(aptScheduled), 'Scheduled');
+  assert.equal(getActualAppointmentStatus(aptArrivedRegistered), 'Arrived');
+  assert.equal(getActualAppointmentStatus(aptRescheduled), 'Scheduled');
+  assert.equal(
+    getActualAppointmentStatus({ ...aptScheduled, status: 'Revisit', isRevisit: true }),
+    'Scheduled'
+  );
+
+  // 2. Visit types deterministically computed from history
+  const allApts = [aptScheduled, aptArrivedRegistered, aptRescheduled];
+  assert.equal(getAppointmentVisitType(aptScheduled, allApts), 'New');
+  // Second appointment for same patient is Revisit
+  const aptRevisit: Appointment = {
+    ...aptScheduled,
+    id: 'a-4',
+    patientId: 'PID-1001',
+    patientMobile: '+1 555-9011',
+    appointmentDate: '2026-12-05',
+  };
+  assert.equal(getAppointmentVisitType(aptRevisit, [...allApts, aptRevisit]), 'Revisit');
+
+  // 3. OPD Registry filters arrived + registrationCompleted appointments
+  const opdFiltered = filterOpdRegistryAppointments([aptScheduled, aptArrivedRegistered], {
+    hospitalId: 'hosp-1',
+    dateFilter: '2026-11-30',
+    searchTerm: '',
+    statusFilter: 'All',
+    doctorFilter: 'All',
+    visitTypeFilter: 'All',
+  });
+  assert.equal(opdFiltered.length, 1);
+  assert.equal(opdFiltered[0].id, 'a-2');
+
+  // 4. Global search & audit records
+  const samplePatient: Patient = {
+    id: 'p-1',
+    hospitalId: 'hosp-1',
+    patientId: 'PID-1001',
+    name: 'Alice Johnson',
+    mobile: '+1 555-9011',
+    age: 45,
+    gender: 'Female',
+    address: '',
+    email: '',
+    bloodGroup: 'A+',
+    medicalHistory: '',
+  };
+  const auditRecords = buildGlobalPatientAuditRecords([samplePatient], [aptScheduled, aptRevisit], 'hosp-1');
+  assert.equal(auditRecords.length, 1);
+  assert.equal(auditRecords[0].totalVisits, 2);
+
+  const searchResults = searchGlobalPatients(auditRecords, {
+    searchTerm: 'Alice',
+    visitTypeFilter: 'All',
+    registrationFilter: 'All',
+  });
+  assert.equal(searchResults.length, 1);
+
+  // 5. getRegisteredPatientId returns assigned Patient ID only after arrival and registration completion
+  assert.equal(getRegisteredPatientId(aptScheduled, samplePatient, allApts), '');
+  assert.equal(getRegisteredPatientId(null, samplePatient, [aptScheduled]), '');
+  const registeredPatient: Patient = {
+    ...samplePatient,
+    patientId: 'CASE-2026-009',
+    caseNumber: 'CASE-2026-009',
+    registrationCompleted: true,
+  };
+  assert.equal(
+    getRegisteredPatientId(aptArrivedRegistered, registeredPatient, allApts),
+    'CASE-2026-009'
+  );
+  assert.equal(getRegisteredPatientId(null, registeredPatient, allApts), 'CASE-2026-009');
+});
+
+test('Active Patient Queue displays only the current updated appointment after single or multiple reschedules without old duplicate entries', () => {
+  const todayDate = '2026-12-01';
+  const oldRecord: Appointment = {
+    ...sampleAppointments[0],
+    id: 'apt-old-1',
+    hospitalId: 'hosp-1',
+    patientId: 'PID-1001',
+    patientName: 'Alice Johnson',
+    patientMobile: '+1 555-9011',
+    appointmentDate: '2026-11-30',
+    appointmentTime: '10:00 AM',
+    status: 'Scheduled',
+    createdAt: '2026-11-30T08:00:00.000Z',
+  };
+
+  // First reschedule: moved from 2026-11-30 10:00 AM to 2026-12-01 11:30 AM
+  const firstReschedule: Appointment = {
+    ...oldRecord,
+    id: 'apt-resched-1',
+    appointmentDate: '2026-12-01',
+    appointmentTime: '11:30 AM',
+    confirmationStatus: 'Rescheduled',
+    rescheduledFrom: {
+      date: '2026-11-30',
+      time: '10:00 AM',
+      rescheduledAt: '2026-11-30T09:00:00.000Z',
+      rescheduledBy: 'Staff',
+    },
+    rescheduleHistory: [
+      {
+        date: '2026-11-30',
+        time: '10:00 AM',
+        rescheduledAt: '2026-11-30T09:00:00.000Z',
+        rescheduledBy: 'Staff',
+      },
+    ],
+  };
+
+  const queueAfterFirst = filterHospitalQueue([oldRecord, firstReschedule], 'all', todayDate);
+  assert.equal(queueAfterFirst.length, 1);
+  assert.equal(queueAfterFirst[0].id, 'apt-resched-1');
+  assert.equal(queueAfterFirst[0].appointmentDate, '2026-12-01');
+  assert.equal(queueAfterFirst[0].appointmentTime, '11:30 AM');
+
+  // Second and third reschedules on the same appointment (multiple reschedules)
+  const multipleRescheduled: Appointment = {
+    ...firstReschedule,
+    appointmentDate: '2026-12-04',
+    appointmentTime: '03:15 PM',
+    rescheduledFrom: {
+      date: '2026-12-02',
+      time: '01:00 PM',
+      rescheduledAt: '2026-12-01T11:00:00.000Z',
+      rescheduledBy: 'Staff',
+    },
+    rescheduleHistory: [
+      ...(firstReschedule.rescheduleHistory || []),
+      {
+        date: '2026-12-01',
+        time: '11:30 AM',
+        rescheduledAt: '2026-12-01T10:00:00.000Z',
+        rescheduledBy: 'Staff',
+      },
+      {
+        date: '2026-12-02',
+        time: '01:00 PM',
+        rescheduledAt: '2026-12-01T11:00:00.000Z',
+        rescheduledBy: 'Staff',
+      },
+    ],
+  };
+
+  const queueAfterMultiple = filterHospitalQueue(
+    [oldRecord, firstReschedule, multipleRescheduled],
+    'all',
+    todayDate
+  );
+  assert.equal(queueAfterMultiple.length, 1);
+  assert.equal(queueAfterMultiple[0].appointmentDate, '2026-12-04');
+  assert.equal(queueAfterMultiple[0].appointmentTime, '03:15 PM');
+});
+
+test('Master Admin Arrived Patients & Global Patient Registry: creator attribution, deduplication, reschedule/revisit preservation, filtering, and sorting', () => {
+  const multiHospitals: Hospital[] = [
+    ...sampleHospitals,
+    {
+      id: 'hosp-3',
+      name: 'Metro Care Hub',
+      code: 'MCH',
+      address: '789 Recovery Road',
+      phone: '+1 555-0923',
+      email: 'info@metrocare.hms',
+      contactPerson: 'Mark Vance',
+      status: 'active',
+    },
+  ];
+
+  const multiPatients: Patient[] = [
+    {
+      id: 'p-101',
+      patientId: 'PID-2001',
+      caseNumber: 'PID-2001',
+      name: 'Aarav Mehta',
+      mobile: '+1 555-7001',
+      age: 36,
+      gender: 'Male',
+      address: '',
+      email: '',
+      bloodGroup: 'O+',
+      medicalHistory: '',
+      hospitalId: 'hosp-1',
+      registrationCompleted: true,
+      registeredAt: '2026-11-28T09:15:00.000Z',
+      createdAt: '2026-11-28T09:00:00.000Z',
+    },
+    // Duplicate patient record with same patientId/mobile (should be deduplicated in Global Registry)
+    {
+      id: 'p-101-dup',
+      patientId: 'PID-2001',
+      name: 'Aarav Mehta',
+      mobile: '+1 555-7001',
+      age: 36,
+      gender: 'Male',
+      address: '',
+      email: '',
+      bloodGroup: 'O+',
+      medicalHistory: '',
+      hospitalId: 'hosp-1',
+      registrationCompleted: false,
+      createdAt: '2026-11-27T09:00:00.000Z',
+    },
+    {
+      id: 'p-102',
+      patientId: 'PID-2002',
+      name: 'Neha Kapoor',
+      mobile: '+1 555-7002',
+      age: 42,
+      gender: 'Female',
+      address: '',
+      email: '',
+      bloodGroup: 'A+',
+      medicalHistory: '',
+      hospitalId: 'hosp-2',
+      registrationCompleted: true,
+      createdAt: '2026-11-29T10:00:00.000Z',
+    },
+    {
+      id: 'p-103',
+      patientId: 'PID-2003',
+      name: 'Vikram Singh',
+      mobile: '+1 555-7003',
+      age: 50,
+      gender: 'Male',
+      address: '',
+      email: '',
+      bloodGroup: 'B+',
+      medicalHistory: '',
+      hospitalId: 'hosp-3',
+      registrationCompleted: false,
+      createdAt: '2026-11-30T08:00:00.000Z',
+    },
+  ];
+
+  const aptFrontOfficeArrived: Appointment = {
+    id: 'apt-ma-1',
+    hospitalId: 'hosp-1',
+    patientId: 'PID-2001',
+    patientName: 'Aarav Mehta',
+    patientMobile: '+1 555-7001',
+    age: 36,
+    gender: 'Male',
+    department: 'Cardiology',
+    doctorName: 'Dr. Elizabeth Warren',
+    appointmentDate: '2026-12-01',
+    appointmentTime: '09:30 AM',
+    bookingSource: 'Hospital Billboards',
+    status: 'Arrived',
+    bookedBy: 'Priya Nair',
+    bookedByRole: 'Front Office',
+    originalBookedBy: 'Priya Nair',
+    bookingDate: '2026-11-28',
+    chiefComplaint: 'Coronary Angioplasty',
+    remarks: '',
+    followUpDate: '',
+    surgeryDate: '',
+    surgeryName: '',
+    surgeonName: '',
+    rescheduledFrom: {
+      date: '2026-11-29',
+      time: '09:00 AM',
+      rescheduledAt: '2026-11-29T08:00:00.000Z',
+      rescheduledBy: 'City General Hospital Staff',
+    },
+    statusHistory: [
+      {
+        status: 'Scheduled',
+        actionType: 'booking',
+        timestamp: '2026-11-28T09:00:00.000Z',
+        updatedBy: 'Hospital Staff',
+        remarks: 'Initial booking',
+      },
+      {
+        status: 'Arrived',
+        actionType: 'arrival',
+        timestamp: '2026-12-01T09:15:00.000Z',
+        updatedBy: 'Hospital Staff',
+        remarks: 'Checked in',
+      },
+    ],
+    createdAt: '2026-11-28T09:00:00.000Z',
+  };
+
+  // Sales Team booking with generic statusHistory label but actual salesperson name
+  const aptSalesOrigin: Appointment = {
+    id: 'apt-ma-2-orig',
+    hospitalId: 'hosp-2',
+    patientId: 'PID-2002',
+    patientName: 'Neha Kapoor',
+    patientMobile: '+1 555-7002',
+    age: 42,
+    gender: 'Female',
+    department: 'General Surgery',
+    doctorName: 'Dr. James Wilson',
+    appointmentDate: '2026-11-29',
+    appointmentTime: '11:00 AM',
+    bookingSource: 'FB / Insta / WhatsApp',
+    status: 'Medication Done',
+    bookedBy: 'Sales Team',
+    salespersonName: 'Rahul Verma',
+    bookedByRole: 'Sales Team',
+    bookingDate: '2026-11-27',
+    chiefComplaint: 'Laparoscopic Appendectomy',
+    remarks: '',
+    followUpDate: '',
+    surgeryDate: '',
+    surgeryName: '',
+    surgeonName: '',
+    statusHistory: [
+      {
+        status: 'Scheduled',
+        actionType: 'booking',
+        timestamp: '2026-11-27T10:00:00.000Z',
+        updatedBy: 'Sales Team',
+        remarks: 'Booked by sales',
+      },
+    ],
+    createdAt: '2026-11-27T10:00:00.000Z',
+  };
+
+  // Revisit linked to Sales Team original appointment -> must preserve Rahul Verma as Booked By
+  const aptSalesRevisitArrived: Appointment = {
+    id: 'apt-ma-2-revisit',
+    hospitalId: 'hosp-2',
+    patientId: 'PID-2002',
+    patientName: 'Neha Kapoor',
+    patientMobile: '+1 555-7002',
+    age: 42,
+    gender: 'Female',
+    department: 'General Surgery',
+    doctorName: 'Dr. James Wilson',
+    appointmentDate: '2026-12-02',
+    appointmentTime: '02:15 PM',
+    bookingSource: 'Self / Old Patient / Relative',
+    status: 'Arrived',
+    isRevisit: true,
+    previousAppointmentId: 'apt-ma-2-orig',
+    bookedBy: 'Front Desk Staff',
+    bookingDate: '2026-12-01',
+    chiefComplaint: 'Laparoscopic Appendectomy',
+    remarks: '',
+    followUpDate: '',
+    surgeryDate: '',
+    surgeryName: '',
+    surgeonName: '',
+    statusHistory: [
+      {
+        status: 'Scheduled',
+        actionType: 'revisit',
+        timestamp: '2026-12-01T10:00:00.000Z',
+        updatedBy: 'Front Desk Staff',
+        remarks: 'Revisit booked',
+      },
+      {
+        status: 'Arrived',
+        actionType: 'arrival',
+        timestamp: '2026-12-02T14:00:00.000Z',
+        updatedBy: 'Front Desk',
+        remarks: 'Arrived',
+      },
+    ],
+    createdAt: '2026-12-01T10:00:00.000Z',
+  };
+
+  // Acquire OPD Team booking (Scheduled, NOT Arrived -> must appear in Global Registry only, NOT Arrived Patients)
+  const aptAcquireOpdScheduled: Appointment = {
+    id: 'apt-ma-3',
+    hospitalId: 'hosp-3',
+    patientId: 'PID-2003',
+    patientName: 'Vikram Singh',
+    patientMobile: '+1 555-7003',
+    age: 50,
+    gender: 'Male',
+    department: 'Ophthalmology',
+    doctorName: 'Dr. David Kim',
+    appointmentDate: '2026-12-03',
+    appointmentTime: '10:00 AM',
+    bookingSource: 'Google / YouTube / Website',
+    status: 'Scheduled',
+    bookedBy: 'Acquire OPD Team',
+    acquireOpdMemberName: 'Karthik Rao',
+    bookedByRole: 'Acquire OPD Team',
+    bookingDate: '2026-11-30',
+    chiefComplaint: 'Laser Cataract Surgery',
+    remarks: '',
+    followUpDate: '',
+    surgeryDate: '',
+    surgeryName: '',
+    surgeonName: '',
+    statusHistory: [
+      {
+        status: 'Scheduled',
+        actionType: 'booking',
+        timestamp: '2026-11-30T08:00:00.000Z',
+        updatedBy: 'Acquire OPD Team',
+        remarks: 'Booked by Acquire OPD',
+      },
+    ],
+    createdAt: '2026-11-30T08:00:00.000Z',
+  };
+
+  const allApts = [
+    aptFrontOfficeArrived,
+    aptSalesOrigin,
+    aptSalesRevisitArrived,
+    aptAcquireOpdScheduled,
+  ];
+
+  // 1. Arrived Patients filters arrived and post-arrival statuses across all hospitals
+  const arrivedRows = buildMasterAdminArrivedRows(allApts, multiPatients, multiHospitals);
+  assert.equal(arrivedRows.length, 3);
+  assert.ok(
+    arrivedRows.every((r) =>
+      ['arrived', 'medication done'].includes(r.currentStatus.toLowerCase())
+    )
+  );
+
+  const aaravArrived = arrivedRows.find((r) => r.patientId === 'PID-2001');
+  assert.ok(aaravArrived);
+  assert.equal(aaravArrived.hospitalName, 'City General Hospital');
+  assert.equal(aaravArrived.bookedBy, 'Priya Nair'); // skips generic Hospital Staff
+  assert.equal(aaravArrived.visitType, 'New');
+  assert.equal(aaravArrived.bookingDate, '2026-11-28');
+  assert.equal(aaravArrived.appointmentDate, '2026-12-01');
+
+  const nehaArrived = arrivedRows.find((r) => r.patientId === 'PID-2002' && r.visitType === 'Revisit');
+  assert.ok(nehaArrived);
+  assert.equal(nehaArrived.hospitalName, 'St. Jude Medical Center');
+  assert.equal(nehaArrived.bookedBy, 'Rahul Verma'); // preserved original Salesperson across revisit
+  assert.equal(nehaArrived.visitType, 'Revisit');
+
+  // 2. Global Patient Registry deduplicates patients and includes all statuses across all hospitals
+  const globalRows = buildGlobalPatientRegistryRows(multiPatients, allApts, multiHospitals);
+  assert.equal(globalRows.length, 3); // 4 input patient entries deduplicated to 3 unique patients
+  const vikramGlobal = globalRows.find((r) => r.patientId === 'PID-2003');
+  assert.ok(vikramGlobal);
+  assert.equal(vikramGlobal.hospitalName, 'Metro Care Hub');
+  assert.equal(vikramGlobal.bookedBy, 'Karthik Rao'); // skips generic 'Acquire OPD Team'
+  assert.equal(vikramGlobal.currentStatus, 'Scheduled');
+  assert.equal(vikramGlobal.visitType, 'New');
+
+  const creatorResolved = resolveAppointmentBookedBy(
+    aptSalesRevisitArrived,
+    allApts,
+    multiHospitals
+  );
+  assert.equal(creatorResolved.name, 'Rahul Verma');
+  assert.equal(creatorResolved.role, 'Sales Team');
+
+  // 3. Search, Hospital filter, Date filter, and Sorting
+  const hospFiltered = filterAndSortMasterAdminRows(globalRows, {
+    hospitalFilter: 'hosp-3',
+  });
+  assert.equal(hospFiltered.length, 1);
+  assert.equal(hospFiltered[0].patientId, 'PID-2003');
+
+  const searchFiltered = filterAndSortMasterAdminRows(globalRows, {
+    searchTerm: 'Rahul Verma',
+  });
+  assert.equal(searchFiltered.length, 1);
+  assert.equal(searchFiltered[0].patientName, 'Neha Kapoor');
+
+  const dateFiltered = filterAndSortMasterAdminRows(arrivedRows, {
+    bookingDateFilter: '2026-11-28',
+  });
+  assert.equal(dateFiltered.length, 1);
+  assert.equal(dateFiltered[0].patientId, 'PID-2001');
+
+  const sortedAsc = filterAndSortMasterAdminRows(globalRows, {
+    sortBy: 'patientName',
+    sortDir: 'asc',
+  });
+  assert.deepEqual(
+    sortedAsc.map((r) => r.patientName),
+    ['Aarav Mehta', 'Neha Kapoor', 'Vikram Singh']
+  );
+
+  const sortedByApptDesc = filterAndSortMasterAdminRows(globalRows, {
+    sortBy: 'appointmentDate',
+    sortDir: 'desc',
+  });
+  assert.deepEqual(
+    sortedByApptDesc.map((r) => r.appointmentDate),
+    ['2026-12-03', '2026-12-02', '2026-12-01']
+  );
+});
+
+test('DEMO_PRIMARY_COMPLAINTS and buildPrimaryComplaintOptions keep Other strictly last and validate demo complaints cleanly', () => {
+  assert.equal(DEMO_PRIMARY_COMPLAINTS[DEMO_PRIMARY_COMPLAINTS.length - 1], 'Other');
+  assert.ok(DEMO_PRIMARY_COMPLAINTS.includes('Piles'));
+  assert.ok(DEMO_PRIMARY_COMPLAINTS.includes('Hernia'));
+  assert.ok(DEMO_PRIMARY_COMPLAINTS.includes('Endometriosis'));
+
+  const treatments: HospitalTreatment[] = [
+    {
+      id: 'trt-1',
+      hospitalId: 'hosp-1',
+      name: 'Coronary Angioplasty',
+      department: 'Cardiology',
+    },
+    {
+      id: 'trt-dup-demo',
+      hospitalId: 'hosp-1',
+      name: 'Hernia',
+      department: 'General Surgery',
+    },
+  ];
+
+  // Even when hospital has 0 treatments (hosp-3), returns all demo complaints with 'Other' last
+  const emptyHospOptions = buildPrimaryComplaintOptions(treatments, 'hosp-3');
+  assert.equal(emptyHospOptions.length, DEMO_PRIMARY_COMPLAINTS.length);
+  assert.equal(emptyHospOptions[emptyHospOptions.length - 1].value, 'Other');
+
+  // Merges hospital treatments + demo options without duplicating 'Hernia' and keeps 'Other' strictly last
+  const merged = buildPrimaryComplaintOptions(treatments, 'hosp-1');
+  const values = merged.map((o) => o.value);
+  assert.equal(values[values.length - 1], 'Other');
+  assert.equal(values.filter((v) => v.toLowerCase() === 'hernia').length, 1);
+  assert.ok(values.includes('Coronary Angioplasty'));
+  assert.ok(values.includes('Gallstones'));
+
+  // Accepts demo primary complaints even when hospitalTreatments array is empty
+  const validDemoErrs = validateBookingForm(
+    {
+      hospitalId: 'hosp-3',
+      patientMobile: '+91 9876543210',
+      patientName: 'Rohan Kulkarni',
+      doctorName: 'Dr. Test',
+      appointmentDate: '2026-12-05',
+      appointmentTime: '10:00 AM',
+      bookingSource: 'Google / YouTube / Website',
+      chiefComplaint: 'Kidney Stones',
+    },
+    'admin',
+    [],
+    undefined,
+    undefined,
+    []
+  );
+  assert.equal(validDemoErrs.chiefComplaint, undefined);
+
+  const validOtherErrs = validateBookingForm(
+    {
+      hospitalId: 'hosp-3',
+      patientMobile: '+91 9876543210',
+      patientName: 'Rohan Kulkarni',
+      doctorName: 'Dr. Test',
+      appointmentDate: '2026-12-05',
+      appointmentTime: '10:00 AM',
+      bookingSource: 'Google / YouTube / Website',
+      chiefComplaint: 'Other',
+    },
+    'admin',
+    [],
+    undefined,
+    undefined,
+    []
+  );
+  assert.equal(validOtherErrs.chiefComplaint, undefined);
+});
+
+test('validatePatientAppointmentEditForm enforces required fields, duplicate slot check, and preserves historical values', () => {
+  const baseEditForm = {
+    patientName: 'Alice Johnson',
+    patientMobile: '+1 555-9011',
+    age: '45',
+    gender: 'Female',
+    address: '123 Main St',
+    email: 'alice@example.com',
+    bloodGroup: 'A+',
+    occupation: 'Engineer',
+    medicalHistory: 'Mild hypertension',
+    hasInsurance: 'Yes' as const,
+    insuranceCompany: 'Star Health',
+    chiefComplaint: 'Hernia',
+    doctorName: 'Dr. Elizabeth Warren',
+    department: 'Cardiology',
+    appointmentDate: '2026-11-27',
+    appointmentTime: '09:30 AM',
+    bookingSource: 'Google / YouTube / Website',
+    sourceDetails: '',
+    followUpDate: '',
+    remarks: 'Initial ECG',
+  };
+
+  // Valid edit of own appointment excludes self (apt-1) from duplicate collision check
+  const selfEditErrs = validatePatientAppointmentEditForm(baseEditForm, {
+    hasAppointment: true,
+    editingAppointmentId: 'apt-1',
+    hospitalId: 'hosp-1',
+    existingAppointments: sampleAppointments,
+    hospitalTreatments: [],
+    initialComplaint: 'Chest pain',
+    scheduleChanged: false,
+  });
+  assert.equal(Object.keys(selfEditErrs).length, 0);
+
+  // Invalid email, invalid age, missing insurance company when Yes, and missing sourceDetails when Doctor Recommended
+  const invalidErrs = validatePatientAppointmentEditForm(
+    {
+      ...baseEditForm,
+      patientName: '  ',
+      patientMobile: '123',
+      age: '150',
+      email: 'not-valid',
+      hasInsurance: 'Yes',
+      insuranceCompany: '',
+      bookingSource: 'Doctor Recommended',
+      sourceDetails: '',
+    },
+    {
+      hasAppointment: true,
+      editingAppointmentId: 'apt-1',
+      hospitalId: 'hosp-1',
+    }
+  );
+  assert.ok(invalidErrs.patientName);
+  assert.ok(invalidErrs.patientMobile);
+  assert.ok(invalidErrs.age);
+  assert.ok(invalidErrs.email);
+  assert.ok(invalidErrs.insuranceCompany);
+  assert.ok(invalidErrs.sourceDetails);
+
+  // Collision with another active appointment for the same patient at same hospital/date/time is blocked
+  const collidingApts: Appointment[] = [
+    ...sampleAppointments,
+    {
+      ...sampleAppointments[0],
+      id: 'apt-other-slot',
+      appointmentDate: '2026-11-29',
+      appointmentTime: '11:30 AM',
+      status: 'Scheduled',
+    },
+  ];
+  const collisionErrs = validatePatientAppointmentEditForm(
+    {
+      ...baseEditForm,
+      appointmentDate: '2026-11-29',
+      appointmentTime: '11:30 AM',
+    },
+    {
+      hasAppointment: true,
+      editingAppointmentId: 'apt-1',
+      hospitalId: 'hosp-1',
+      existingAppointments: collidingApts,
+      scheduleChanged: false,
+    }
+  );
+  assert.ok(collisionErrs.appointmentTime);
+
+  // Schedule change checks doctor Long Leave when scheduleChanged = true
+  const doctorWithLeave: Doctor = {
+    id: 'doc-1',
+    hospitalId: 'hosp-1',
+    name: 'Dr. Elizabeth Warren',
+    department: 'Cardiology',
+    specialization: 'Cardiology',
+    phone: '+1 555-1111',
+    availabilityStatus: 'Available',
+    longLeaves: [
+      {
+        id: 'lv-1',
+        startDate: '2026-12-07',
+        endDate: '2026-12-10',
+        reason: 'Medical Conference',
+      },
+    ],
+  };
+  const leaveErrs = validatePatientAppointmentEditForm(
+    {
+      ...baseEditForm,
+      appointmentDate: '2026-12-08',
+      appointmentTime: '10:00 AM',
+    },
+    {
+      hasAppointment: true,
+      editingAppointmentId: 'apt-1',
+      hospitalId: 'hosp-1',
+      doctors: [doctorWithLeave],
+      scheduleChanged: true,
+    }
+  );
+  assert.ok(leaveErrs.appointmentDate?.includes('Long Leave'));
+
+  // Patient-only edit (no linked appointment) passes without requiring appointment slot fields
+  const patientOnlyErrs = validatePatientAppointmentEditForm(
+    {
+      ...baseEditForm,
+      chiefComplaint: '',
+      doctorName: '',
+      appointmentDate: '',
+      appointmentTime: '',
+      hasInsurance: 'No',
+      insuranceCompany: '',
+    },
+    {
+      hasAppointment: false,
+    }
+  );
+  assert.equal(Object.keys(patientOnlyErrs).length, 0);
+});
+
+test('resolveDateRangeBounds and matchesDateRange support all Front Desk presets and custom ranges', () => {
+  const today = '2026-12-15';
+
+  assert.equal(resolveDateRangeBounds('all', today), null);
+  assert.deepEqual(resolveDateRangeBounds('today', today), {
+    startDate: '2026-12-15',
+    endDate: '2026-12-15',
+  });
+  assert.deepEqual(resolveDateRangeBounds('yesterday', today), {
+    startDate: '2026-12-14',
+    endDate: '2026-12-14',
+  });
+  assert.deepEqual(resolveDateRangeBounds('last_7_days', today), {
+    startDate: '2026-12-09',
+    endDate: '2026-12-15',
+  });
+  assert.deepEqual(resolveDateRangeBounds('last_30_days', today), {
+    startDate: '2026-11-16',
+    endDate: '2026-12-15',
+  });
+  assert.deepEqual(resolveDateRangeBounds('this_month', today), {
+    startDate: '2026-12-01',
+    endDate: '2026-12-31',
+  });
+  // Reversed custom dates are normalized cleanly
+  assert.deepEqual(resolveDateRangeBounds('custom', today, '2026-12-20', '2026-12-10'), {
+    startDate: '2026-12-10',
+    endDate: '2026-12-20',
+  });
+
+  assert.equal(
+    matchesDateRange('2026-12-15', resolveDateRangeBounds('today', today)),
+    true
+  );
+  assert.equal(
+    matchesDateRange('2026-12-14', resolveDateRangeBounds('today', today)),
+    false
+  );
+  assert.equal(
+    matchesDateRange('', resolveDateRangeBounds('today', today)),
+    false
+  );
+  assert.equal(matchesDateRange('', null), true);
+});
+
+test('Front Desk multi-select filters and single-appointment arrival movement preserve revisits and active stages', () => {
+  const multiVisitPatient: Patient = {
+    id: 'pat-mv',
+    patientId: 'PID-7001',
+    name: 'Meera Nair',
+    mobile: '+91 9000011111',
+    age: 34,
+    gender: 'Female',
+    address: '',
+    email: '',
+    bloodGroup: '',
+    medicalHistory: 'Gallstones',
+    hospitalId: 'hosp-1',
+    createdAt: '2026-12-10T09:00:00.000Z',
+  };
+
+  const firstRegisteredVisit: Appointment = {
+    ...sampleAppointments[0],
+    id: 'apt-mv-1',
+    patientId: 'PID-7001',
+    patientName: 'Meera Nair',
+    patientMobile: '+91 9000011111',
+    hospitalId: 'hosp-1',
+    appointmentDate: '2026-12-15',
+    appointmentTime: '09:30 AM',
+    status: 'Arrived',
+    registrationCompleted: true,
+    salespersonName: 'Riya Sales',
+  };
+
+  const secondScheduledRevisit: Appointment = {
+    ...sampleAppointments[0],
+    id: 'apt-mv-2',
+    patientId: 'PID-7001',
+    patientName: 'Meera Nair',
+    patientMobile: '+91 9000011111',
+    hospitalId: 'hosp-1',
+    appointmentDate: '2026-12-15',
+    appointmentTime: '04:00 PM',
+    status: 'Scheduled',
+    registrationCompleted: false,
+    isRevisit: true,
+    previousAppointmentId: 'apt-mv-1',
+  };
+
+  const notArrivedApt: Appointment = {
+    ...sampleAppointments[0],
+    id: 'apt-na-1',
+    patientId: 'PID-7002',
+    patientName: 'Kiran Rao',
+    patientMobile: '+91 9000022222',
+    hospitalId: 'hosp-1',
+    appointmentDate: '2026-12-14',
+    appointmentTime: '11:00 AM',
+    status: 'Not Arrived',
+    registrationCompleted: false,
+  };
+
+  const dataset = [firstRegisteredVisit, secondScheduledRevisit, notArrivedApt];
+
+  // Active Front Desk Appointments excludes apt-mv-1 (Arrived & registered) while keeping apt-mv-2 (Scheduled revisit)
+  const todayAppointments = filterAppointments(dataset, {
+    searchTerm: '',
+    statusFilter: 'All',
+    dateFilter: '',
+    hospitalFilter: 'All',
+    scopedHospitalId: 'hosp-1',
+    dateStart: '2026-12-15',
+    dateEnd: '2026-12-15',
+    excludeOpdRegistered: true,
+    excludeArrivedOrPostArrival: true,
+    skipQueueDeduplication: true,
+    allAppointmentsForVisitType: dataset,
+    patientsForVisitType: [multiVisitPatient],
+  });
+  assert.deepEqual(
+    todayAppointments.map((a) => a.id),
+    ['apt-mv-2']
+  );
+
+  // Multi-select Status + Visit Type + Last 7 Days range works together (including Not Arrived)
+  const rangeFiltered = filterAppointments(dataset, {
+    searchTerm: '',
+    statusFilter: 'All',
+    dateFilter: '',
+    hospitalFilter: 'All',
+    scopedHospitalId: 'hosp-1',
+    dateStart: '2026-12-09',
+    dateEnd: '2026-12-15',
+    visitTypeFilters: ['New', 'Revisit'],
+    statusFilters: ['Scheduled', 'Not Arrived'],
+    excludeOpdRegistered: true,
+    excludeArrivedOrPostArrival: true,
+    skipQueueDeduplication: true,
+    allAppointmentsForVisitType: dataset,
+    patientsForVisitType: [multiVisitPatient],
+  });
+  assert.deepEqual(
+    rangeFiltered.map((a) => a.id).sort(),
+    ['apt-mv-2', 'apt-na-1']
+  );
+
+  // Arrived Patients keeps the registered visit even as stage changes through downstream clinical stages
+  const downstreamStages = [
+    'Arrived',
+    'Medication Done',
+    'Package Proposal',
+    'Surgery Scheduled',
+    'Follow Up',
+    'Surgery Completed',
+  ];
+  for (const stage of downstreamStages) {
+    const progressed: Appointment = { ...firstRegisteredVisit, status: stage };
+    const arrivedRows = buildMasterAdminArrivedRows(
+      [progressed, secondScheduledRevisit],
+      [multiVisitPatient],
+      sampleHospitals
+    );
+    assert.deepEqual(
+      arrivedRows.map((r) => r.appointmentId),
+      ['apt-mv-1'],
+      `Expected apt-mv-1 to remain in Arrived Patients when status is ${stage}`
+    );
+
+    const matchingStage = filterAndSortMasterAdminRows(arrivedRows, {
+      statusFilters: [stage],
+      visitTypeFilters: ['New'],
+      dateStart: '2026-12-15',
+      dateEnd: '2026-12-15',
+    });
+    assert.equal(matchingStage.length, 1);
+  }
+
+  // When the second revisit appointment also arrives, both appear in Arrived Patients and Revisit filter matches apt-mv-2
+  const bothArrivedRows = buildMasterAdminArrivedRows(
+    [
+      firstRegisteredVisit,
+      { ...secondScheduledRevisit, status: 'Arrived', registrationCompleted: true },
+    ],
+    [multiVisitPatient],
+    sampleHospitals
+  );
+  const revisitArrived = filterAndSortMasterAdminRows(bothArrivedRows, {
+    visitTypeFilters: ['Revisit'],
+    statusFilters: ['Arrived'],
+    dateStart: '2026-12-15',
+    dateEnd: '2026-12-15',
+  });
+  assert.deepEqual(
+    revisitArrived.map((r) => r.appointmentId),
+    ['apt-mv-2']
+  );
+
+  // Patient Registry Today filter falls back to bookingDate when appointmentDate is blank
+  const directRegRow = filterAndSortMasterAdminRows(
+    [
+      {
+        id: 'pat-direct',
+        patientId: 'PID-7099',
+        patientName: 'Direct Walkin',
+        patientMobile: '+91 9000099999',
+        hospitalId: 'hosp-1',
+        hospitalName: 'Sunrise',
+        bookedBy: 'Front Desk',
+        bookedByRole: 'Front Desk',
+        bookingDate: '2026-12-15',
+        appointmentDate: '',
+        appointmentTime: '',
+        visitType: 'New',
+        currentStatus: 'Arrived',
+        patient: null,
+        appointment: null,
+        totalVisits: 1,
+      },
+    ],
+    {
+      dateStart: '2026-12-15',
+      dateEnd: '2026-12-15',
+      dateMatchFallbackToBooking: true,
+      visitTypeFilters: ['New'],
+      statusFilters: ['Arrived'],
+    }
+  );
+  assert.equal(directRegRow.length, 1);
+});
+
+test('Sales single Appointments view retains all workflow stages, supports combined filters, and preserves patient IDs across revisits', () => {
+  const salesPatient: Patient = {
+    id: 'pat-sales-1',
+    patientId: 'PID-8101',
+    name: 'Arjun Kapoor',
+    mobile: '+91 9811122233',
+    age: 39,
+    gender: 'Male',
+    address: '',
+    email: '',
+    bloodGroup: '',
+    medicalHistory: 'Hernia',
+    hospitalId: 'hosp-1',
+    bookedByUserId: 'usr-sales-1',
+    originalBookedByUserId: 'usr-sales-1',
+  };
+
+  const stages = [
+    'Scheduled',
+    'Arrived',
+    'Medication Done',
+    'Package Proposal',
+    'Surgery Scheduled',
+    'Follow Up',
+    'Surgery Completed',
+  ];
+
+  const salesApts: Appointment[] = stages.map((stage, idx) => ({
+    ...sampleAppointments[0],
+    id: `sales-apt-${idx + 1}`,
+    hospitalId: idx % 2 === 0 ? 'hosp-1' : 'hosp-2',
+    patientId: 'PID-8101',
+    patientName: 'Arjun Kapoor',
+    patientMobile: '+91 9811122233',
+    appointmentDate: idx === 0 ? '2026-12-15' : '2026-12-14',
+    appointmentTime: `${9 + idx}:00 AM`,
+    status: stage,
+    registrationCompleted: stage !== 'Scheduled',
+    isRevisit: idx > 0,
+    previousAppointmentId: idx > 0 ? 'sales-apt-1' : undefined,
+    bookedByUserId: 'usr-sales-1',
+    originalBookedByUserId: 'usr-sales-1',
+  }));
+
+  // All stages remain visible in Sales Appointments without excluding Arrived or Surgery Completed
+  const allVisible = filterAppointments(salesApts, {
+    searchTerm: '',
+    statusFilter: 'All',
+    dateFilter: '',
+    hospitalFilter: 'All',
+    skipQueueDeduplication: true,
+    excludeArrivedOrPostArrival: false,
+    excludeOpdRegistered: false,
+    allAppointmentsForVisitType: salesApts,
+    patientsForVisitType: [salesPatient],
+  });
+  assert.equal(allVisible.length, stages.length);
+
+  // Combined Hospital + Date Range + Visit Type + multi-select Stage filter
+  const combined = filterAppointments(salesApts, {
+    searchTerm: '',
+    statusFilter: 'All',
+    statusFilters: ['Arrived', 'Surgery Completed'],
+    visitTypeFilters: ['Revisit'],
+    dateFilter: '',
+    dateStart: '2026-12-14',
+    dateEnd: '2026-12-15',
+    hospitalFilter: 'hosp-1',
+    skipQueueDeduplication: true,
+    excludeArrivedOrPostArrival: false,
+    excludeOpdRegistered: false,
+    allAppointmentsForVisitType: salesApts,
+    patientsForVisitType: [salesPatient],
+  });
+  assert.deepEqual(
+    combined.map((a) => a.status),
+    ['Surgery Completed']
+  );
+  assert.equal(getAppointmentVisitType(combined[0], salesApts, salesPatient), 'Revisit');
+  assert.equal(combined[0].patientId, 'PID-8101');
+});
+
+
+

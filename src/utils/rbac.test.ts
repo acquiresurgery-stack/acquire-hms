@@ -1,0 +1,382 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  ALL_ADMIN_TABS,
+  ALL_HOSPITAL_TABS,
+  FRONT_DESK_ALLOWED_HOSPITAL_TABS,
+  ROLE_PERMISSION_MATRIX,
+  SALES_ALLOWED_ADMIN_TABS,
+  canAccessAdminDashboard,
+  canAccessAdminTab,
+  canAccessHospitalDashboard,
+  canAccessHospitalTab,
+  canExportReports,
+  canManageDoctors,
+  canManageUsers,
+  canRegisterPatientArrival,
+  canUserEditAppointment,
+  canUserEditPatientRecord,
+  getAllowedAdminTabs,
+  getAllowedHospitalTabs,
+  getBookedByRoleLabelForUserRole,
+  getDefaultAdminTabForRole,
+  getDefaultDashboardForRole,
+  getDefaultHospitalTabForRole,
+  getDefaultPathForRole,
+  isAppointmentOwnedBySalesUser,
+  isValidPhoneNumber,
+  isValidUserRole,
+  normalizePhoneNumber,
+  resolveAuthorizedRoute,
+  splitPhoneWithCountryCode,
+} from './rbac';
+
+test('validates the 4 supported RBAC roles', () => {
+  assert.equal(isValidUserRole('admin'), true);
+  assert.equal(isValidUserRole('sales'), true);
+  assert.equal(isValidUserRole('front_desk'), true);
+  assert.equal(isValidUserRole('hospital_admin'), true);
+  assert.equal(isValidUserRole('super_admin'), false);
+  assert.equal(isValidUserRole(''), false);
+});
+
+test('maps login redirection paths and default dashboards per role', () => {
+  assert.equal(getDefaultDashboardForRole('admin'), 'admin');
+  assert.equal(getDefaultDashboardForRole('sales'), 'admin');
+  assert.equal(getDefaultDashboardForRole('front_desk'), 'hospital');
+  assert.equal(getDefaultDashboardForRole('hospital_admin'), 'hospital');
+
+  assert.equal(getDefaultPathForRole('admin'), '/admin/overview');
+  assert.equal(getDefaultPathForRole('sales'), '/admin/appointments');
+  assert.equal(getDefaultPathForRole('front_desk'), '/hospital/appointments');
+  assert.equal(getDefaultPathForRole('hospital_admin'), '/hospital/overview');
+
+  assert.equal(getDefaultAdminTabForRole('admin'), 'overview');
+  assert.equal(getDefaultAdminTabForRole('sales'), 'appointments');
+  assert.equal(getDefaultHospitalTabForRole('front_desk'), 'appointments');
+  assert.equal(getDefaultHospitalTabForRole('hospital_admin'), 'overview');
+});
+
+test('enforces Role & Permission Matrix across dashboards and tabs', () => {
+  // Admin
+  assert.equal(canAccessAdminDashboard('admin'), true);
+  assert.equal(canAccessHospitalDashboard('admin'), false);
+  assert.deepEqual(getAllowedAdminTabs('admin'), ALL_ADMIN_TABS);
+  assert.deepEqual(getAllowedHospitalTabs('admin'), []);
+
+  // Sales (Single Appointments section only)
+  assert.equal(canAccessAdminDashboard('sales'), true);
+  assert.equal(canAccessHospitalDashboard('sales'), false);
+  assert.deepEqual(getAllowedAdminTabs('sales'), ['appointments']);
+  assert.deepEqual(getAllowedAdminTabs('sales'), SALES_ALLOWED_ADMIN_TABS);
+  assert.equal(canAccessAdminTab('sales', 'appointments'), true);
+  assert.equal(canAccessAdminTab('sales', 'arrived-patients'), false);
+  assert.equal(canAccessAdminTab('sales', 'global-patient-registry'), false);
+  assert.equal(canAccessAdminTab('sales', 'overview'), false);
+  assert.equal(canAccessAdminTab('sales', 'hospitals'), false);
+  assert.equal(canAccessAdminTab('sales', 'patients'), false);
+  assert.equal(canAccessAdminTab('sales', 'doctors'), false);
+  assert.equal(canAccessAdminTab('sales', 'reports'), false);
+  assert.equal(canAccessAdminTab('sales', 'users'), false);
+
+  // Front Desk
+  assert.equal(canAccessAdminDashboard('front_desk'), false);
+  assert.equal(canAccessHospitalDashboard('front_desk'), true);
+  assert.deepEqual(getAllowedHospitalTabs('front_desk'), FRONT_DESK_ALLOWED_HOSPITAL_TABS);
+  assert.equal(canAccessHospitalTab('front_desk', 'appointments'), true);
+  assert.equal(canAccessHospitalTab('front_desk', 'arrived-patients'), true);
+  assert.equal(canAccessHospitalTab('front_desk', 'global-patient-registry'), true);
+  assert.equal(canAccessHospitalTab('front_desk', 'overview'), false);
+  assert.equal(canAccessHospitalTab('front_desk', 'pending-followup'), false);
+  assert.equal(canAccessHospitalTab('front_desk', 'opd-registry'), false);
+  assert.equal(canAccessHospitalTab('front_desk', 'registration'), false);
+  assert.equal(canAccessHospitalTab('front_desk', 'global-search'), false);
+  assert.equal(canAccessHospitalTab('front_desk', 'doctors'), false);
+  assert.equal(canAccessHospitalTab('front_desk', 'patients'), false);
+  assert.equal(canAccessHospitalTab('front_desk', 'reports'), false);
+  assert.equal(canAccessHospitalTab('front_desk', 'users'), false);
+
+  // Hospital Admin
+  assert.equal(canAccessAdminDashboard('hospital_admin'), false);
+  assert.equal(canAccessHospitalDashboard('hospital_admin'), true);
+  assert.deepEqual(getAllowedHospitalTabs('hospital_admin'), ALL_HOSPITAL_TABS);
+  assert.deepEqual(getAllowedAdminTabs('hospital_admin'), []);
+});
+
+test('checks feature capability helpers and matrix definition', () => {
+  assert.equal(canManageUsers('admin'), true);
+  assert.equal(canManageUsers('hospital_admin'), true);
+  assert.equal(canManageUsers('sales'), false);
+  assert.equal(canManageUsers('front_desk'), false);
+
+  assert.equal(canExportReports('admin'), true);
+  assert.equal(canExportReports('hospital_admin'), true);
+  assert.equal(canExportReports('sales'), false);
+  assert.equal(canExportReports('front_desk'), false);
+
+  assert.equal(canManageDoctors('admin'), true);
+  assert.equal(canManageDoctors('hospital_admin'), true);
+  assert.equal(canManageDoctors('sales'), false);
+  assert.equal(canManageDoctors('front_desk'), false);
+
+  assert.equal(canRegisterPatientArrival('admin'), true);
+  assert.equal(canRegisterPatientArrival('hospital_admin'), true);
+  assert.equal(canRegisterPatientArrival('front_desk'), true);
+  assert.equal(canRegisterPatientArrival('sales'), false);
+
+  assert.equal(getBookedByRoleLabelForUserRole('sales'), 'Sales Team');
+  assert.equal(getBookedByRoleLabelForUserRole('front_desk'), 'Front Office');
+  assert.equal(getBookedByRoleLabelForUserRole('hospital_admin'), 'Hospital Admin');
+  assert.equal(getBookedByRoleLabelForUserRole('admin'), 'Admin');
+
+  assert.equal(ROLE_PERMISSION_MATRIX.length, 7);
+});
+
+test('blocks unauthorized direct URL navigation and resolves permitted redirects', () => {
+  // Sales attempting restricted admin routes or hospital dashboard
+  const salesOverview = resolveAuthorizedRoute('sales', '/admin/overview');
+  assert.equal(salesOverview.denied, true);
+  assert.equal(salesOverview.path, '/admin/appointments');
+  assert.equal(salesOverview.adminTab, 'appointments');
+
+  const salesReports = resolveAuthorizedRoute('sales', '/admin/reports');
+  assert.equal(salesReports.denied, true);
+  assert.equal(salesReports.path, '/admin/appointments');
+
+  const salesToHospital = resolveAuthorizedRoute('sales', '/hospital/appointments');
+  assert.equal(salesToHospital.denied, true);
+  assert.equal(salesToHospital.dashboard, 'admin');
+  assert.equal(salesToHospital.path, '/admin/appointments');
+
+  const salesArrivedDenied = resolveAuthorizedRoute('sales', '/admin/arrived-patients');
+  assert.equal(salesArrivedDenied.denied, true);
+  assert.equal(salesArrivedDenied.path, '/admin/appointments');
+
+  const salesRegistryDenied = resolveAuthorizedRoute('sales', '/admin/global-patient-registry');
+  assert.equal(salesRegistryDenied.denied, true);
+  assert.equal(salesRegistryDenied.path, '/admin/appointments');
+
+  const salesAllowed = resolveAuthorizedRoute('sales', '/admin/appointments');
+  assert.equal(salesAllowed.denied, false);
+  assert.equal(salesAllowed.adminTab, 'appointments');
+
+  // Front Desk attempting restricted hospital routes or admin dashboard
+  const fdOverview = resolveAuthorizedRoute('front_desk', '/hospital/overview');
+  assert.equal(fdOverview.denied, true);
+  assert.equal(fdOverview.path, '/hospital/appointments');
+
+  const fdReports = resolveAuthorizedRoute('front_desk', '/hospital/reports');
+  assert.equal(fdReports.denied, true);
+  assert.equal(fdReports.path, '/hospital/appointments');
+
+  const fdToAdmin = resolveAuthorizedRoute('front_desk', '/admin/hospitals');
+  assert.equal(fdToAdmin.denied, true);
+  assert.equal(fdToAdmin.dashboard, 'hospital');
+  assert.equal(fdToAdmin.path, '/hospital/appointments');
+
+  const fdAllowed = resolveAuthorizedRoute('front_desk', '/hospital/arrived-patients');
+  assert.equal(fdAllowed.denied, false);
+  assert.equal(fdAllowed.hospitalTab, 'arrived-patients');
+
+  // Hospital Admin blocked from Admin Dashboard, allowed all Hospital routes
+  const haToAdmin = resolveAuthorizedRoute('hospital_admin', '/admin/overview');
+  assert.equal(haToAdmin.denied, true);
+  assert.equal(haToAdmin.path, '/hospital/overview');
+
+  const haUsers = resolveAuthorizedRoute('hospital_admin', '/hospital/users');
+  assert.equal(haUsers.denied, false);
+  assert.equal(haUsers.hospitalTab, 'users');
+
+  // Master Admin blocked from Hospital Dashboard, allowed all Admin routes
+  const adminToHospital = resolveAuthorizedRoute('admin', '/hospital/overview');
+  assert.equal(adminToHospital.denied, true);
+  assert.equal(adminToHospital.path, '/admin/overview');
+
+  const adminUsers = resolveAuthorizedRoute('admin', '/admin/users');
+  assert.equal(adminUsers.denied, false);
+  assert.equal(adminUsers.adminTab, 'users');
+});
+
+test('verifies Sales appointment ownership matching by userId and creator fields', () => {
+  const salesUser = {
+    id: 'usr-sales-1',
+    name: 'Riya Verma',
+    email: 'riya@medflow.hms',
+    role: 'sales' as const,
+  };
+
+  assert.equal(
+    isAppointmentOwnedBySalesUser(
+      { bookedByUserId: 'usr-sales-1', bookedBy: 'Riya Verma' },
+      salesUser
+    ),
+    true
+  );
+
+  assert.equal(
+    isAppointmentOwnedBySalesUser(
+      { originalBookedBy: 'Riya Verma', bookedBy: 'Front Office' },
+      salesUser
+    ),
+    true
+  );
+
+  assert.equal(
+    isAppointmentOwnedBySalesUser(
+      { bookedByUserId: 'usr-sales-2', bookedBy: 'Another Rep', salespersonName: 'Another Rep' },
+      salesUser
+    ),
+    false
+  );
+
+  // Strict user.id enforcement: even if display name matches, a different bookedByUserId is rejected
+  assert.equal(
+    isAppointmentOwnedBySalesUser(
+      {
+        bookedByUserId: 'usr-sales-2',
+        originalBookedByUserId: 'usr-sales-2',
+        bookedBy: 'Riya Verma',
+        salespersonName: 'Riya Verma',
+      },
+      salesUser
+    ),
+    false
+  );
+
+  // Original creator userId preserves ownership across Front Desk registration/revisit updates
+  assert.equal(
+    isAppointmentOwnedBySalesUser(
+      {
+        bookedByUserId: 'usr-fd-1',
+        originalBookedByUserId: 'usr-sales-1',
+        bookedBy: 'Front Desk Staff',
+      },
+      salesUser
+    ),
+    true
+  );
+});
+
+test('normalizes, validates, and splits phone numbers with +91 default country code', () => {
+  assert.equal(normalizePhoneNumber('98765 43210', '+91'), '+919876543210');
+  assert.equal(normalizePhoneNumber('09876543210', '+91'), '+919876543210');
+  assert.equal(normalizePhoneNumber('+1 (555) 234-5678', '+91'), '+15552345678');
+
+  assert.equal(isValidPhoneNumber('9000000001', '+91'), true);
+  assert.equal(isValidPhoneNumber('12345', '+91'), false);
+  assert.equal(isValidPhoneNumber('5552345678', '+1'), true);
+  assert.equal(isValidPhoneNumber('', '+91'), false);
+
+  assert.deepEqual(splitPhoneWithCountryCode('+919000000001'), {
+    countryCode: '+91',
+    localPhone: '9000000001',
+  });
+  assert.deepEqual(splitPhoneWithCountryCode('+971501234567'), {
+    countryCode: '+971',
+    localPhone: '501234567',
+  });
+});
+
+test('enforces role-based edit permissions across admin, sales, front_desk, and hospital_admin', () => {
+  const masterAdmin = {
+    id: 'usr-admin',
+    name: 'Master Admin',
+    email: 'admin@medflow.hms',
+    role: 'admin' as const,
+    hospitalId: '',
+  };
+  const salesOne = {
+    id: 'usr-sales-1',
+    name: 'Riya Verma',
+    email: 'riya@medflow.hms',
+    role: 'sales' as const,
+    hospitalId: '',
+  };
+  const salesTwo = {
+    id: 'usr-sales-2',
+    name: 'Karan Mehta',
+    email: 'karan@medflow.hms',
+    role: 'sales' as const,
+    hospitalId: '',
+  };
+  const frontDeskHosp1 = {
+    id: 'usr-fd-1',
+    name: 'Neha Front Desk',
+    email: 'fd1@cgh.hms',
+    role: 'front_desk' as const,
+    hospitalId: 'hosp-1',
+  };
+  const hospAdminHosp2 = {
+    id: 'usr-ha-2',
+    name: 'Dr. Rao Admin',
+    email: 'ha2@sjm.hms',
+    role: 'hospital_admin' as const,
+    hospitalId: 'hosp-2',
+  };
+
+  const salesOneApt = {
+    id: 'apt-s1',
+    hospitalId: 'hosp-1',
+    bookedByUserId: 'usr-sales-1',
+    bookedBy: 'Riya Verma',
+    bookedByRole: 'Sales Team',
+  };
+  const frontDeskApt = {
+    id: 'apt-fd1',
+    hospitalId: 'hosp-1',
+    bookedByUserId: 'usr-fd-1',
+    bookedBy: 'Neha Front Desk',
+    bookedByRole: 'Front Office',
+  };
+  const hosp2Apt = {
+    id: 'apt-h2',
+    hospitalId: 'hosp-2',
+    bookedByUserId: 'usr-ha-2',
+    bookedBy: 'Dr. Rao Admin',
+    bookedByRole: 'Hospital Admin',
+  };
+
+  // Admin edits everything
+  assert.equal(canUserEditAppointment(masterAdmin, salesOneApt), true);
+  assert.equal(canUserEditAppointment(masterAdmin, hosp2Apt), true);
+
+  // Sales edits only their own booked records
+  assert.equal(canUserEditAppointment(salesOne, salesOneApt), true);
+  assert.equal(canUserEditAppointment(salesOne, frontDeskApt), false);
+  assert.equal(canUserEditAppointment(salesTwo, salesOneApt), false);
+
+  // Front Desk edits all appointments in their assigned hospital, blocked for other hospitals
+  assert.equal(canUserEditAppointment(frontDeskHosp1, salesOneApt), true);
+  assert.equal(canUserEditAppointment(frontDeskHosp1, frontDeskApt), true);
+  assert.equal(canUserEditAppointment(frontDeskHosp1, hosp2Apt), false);
+
+  // Hospital Admin edits all appointments in their assigned hospital, blocked for other hospitals
+  assert.equal(canUserEditAppointment(hospAdminHosp2, hosp2Apt), true);
+  assert.equal(canUserEditAppointment(hospAdminHosp2, salesOneApt), false);
+
+  // Patient record edit checks across linked appointments and direct creator metadata
+  const patientHosp1 = {
+    id: 'pat-1',
+    hospitalId: 'hosp-1',
+    bookedByUserId: 'usr-fd-1',
+    bookedBy: 'Neha Front Desk',
+  };
+  const patientHosp2 = {
+    id: 'pat-2',
+    hospitalId: 'hosp-2',
+    bookedByUserId: 'usr-sales-1',
+    bookedBy: 'Riya Verma',
+  };
+
+  assert.equal(canUserEditPatientRecord(masterAdmin, patientHosp1, [frontDeskApt]), true);
+  assert.equal(canUserEditPatientRecord(salesOne, patientHosp1, [frontDeskApt]), false);
+  assert.equal(canUserEditPatientRecord(salesOne, patientHosp1, [frontDeskApt, salesOneApt]), true);
+  assert.equal(canUserEditPatientRecord(salesOne, patientHosp2, []), true);
+  assert.equal(canUserEditPatientRecord(salesTwo, patientHosp2, []), false);
+  assert.equal(canUserEditPatientRecord(frontDeskHosp1, patientHosp1, [frontDeskApt]), true);
+  assert.equal(canUserEditPatientRecord(frontDeskHosp1, patientHosp2, [hosp2Apt]), false);
+  assert.equal(canUserEditPatientRecord(hospAdminHosp2, patientHosp2, [hosp2Apt]), true);
+  assert.equal(canUserEditPatientRecord(hospAdminHosp2, patientHosp1, [frontDeskApt]), false);
+});
+
+
