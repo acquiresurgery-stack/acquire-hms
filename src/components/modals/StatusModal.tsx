@@ -1,11 +1,11 @@
 import React, { useState, useEffect } from 'react';
-import { X, DollarSign } from 'lucide-react';
+import { AlertCircle, X, IndianRupee } from 'lucide-react';
 import type { Appointment, Hospital, RoleMode } from '../../types/hms';
 import { STATUS_LIST, SURGERY_CANCELLATION_REASONS } from '../../types/hms';
 import {
-  formatCurrency,
   getActualAppointmentStatus,
   getLeadStatus,
+  normalizeFollowUpTime24,
   parseCurrencyInput,
   validateStatusUpdateForm,
 } from '../../utils/hmsLogic';
@@ -16,6 +16,7 @@ import { apiFetch } from '../../utils/api';
 interface StatusModalProps {
   open: boolean;
   appointment: Appointment | null;
+  targetStatus?: string | null;
   role: RoleMode;
   selectedHospital: Hospital | null;
   hideArrivedOption?: boolean;
@@ -26,9 +27,20 @@ interface StatusModalProps {
   onNotify: (type: 'success' | 'error', title: string, message?: string) => void;
 }
 
+const FOCUSED_POPUP_STATUSES = new Set([
+  'Package Proposal',
+  'Surgery Recommended',
+  'Surgery Scheduled',
+  'Surgery Cancelled',
+  'Surgery Completed',
+  'Follow Up',
+  'Follow-Up',
+]);
+
 export const StatusModal: React.FC<StatusModalProps> = ({
   open,
   appointment,
+  targetStatus = null,
   role,
   selectedHospital,
   hideArrivedOption = false,
@@ -42,55 +54,93 @@ export const StatusModal: React.FC<StatusModalProps> = ({
     status: 'Scheduled',
     remarks: '',
     followUpDate: '',
+    followUpTime: '',
     surgeryDate: '',
     surgeryName: '',
-    surgeonName: '',
     packageAmount: '',
     cancellationReason: '',
+    otherCancellationReason: '',
     finalSurgeryAmount: '',
   });
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     if (open && appointment) {
+      const rawTarget = targetStatus || getActualAppointmentStatus(appointment);
+      const initialStatus = rawTarget === 'Follow-Up' ? 'Follow Up' : rawTarget;
       const existingPkg = appointment.packageAmount ?? appointment.surgeryBudget;
-      const clinicalStatus = getActualAppointmentStatus(appointment);
+      const rawCancel = (appointment.cancellationReason || '').trim();
+      const isKnownCancel =
+        SURGERY_CANCELLATION_REASONS.includes(rawCancel as any) &&
+        rawCancel !== 'Other Reason';
+      const cleanedOtherReason = rawCancel.replace(/^Other:\s*/i, '').trim();
+
+      let initialRemarks = appointment.remarks || '';
+      if (initialStatus === 'Package Proposal' || initialStatus === 'Surgery Scheduled') {
+        initialRemarks = appointment.packageRemarks || appointment.remarks || '';
+      } else if (initialStatus === 'Surgery Recommended') {
+        initialRemarks = appointment.remarks || '';
+      } else if (initialStatus === 'Follow Up') {
+        initialRemarks =
+          appointment.followUpNotes || appointment.followUpRemarks || '';
+      }
+
       setForm({
-        status: clinicalStatus,
-        remarks:
-          clinicalStatus === 'Package Proposal'
-            ? appointment.packageRemarks || appointment.remarks || ''
-            : appointment.remarks || '',
-        followUpDate: appointment.followUpDate || '',
+        status: initialStatus,
+        remarks: initialRemarks,
+        followUpDate:
+          initialStatus === 'Follow Up'
+            ? appointment.nextFollowUpDate || appointment.followUpDate || ''
+            : appointment.followUpDate || '',
+        followUpTime: normalizeFollowUpTime24(
+          appointment.nextFollowUpTime || appointment.followUpTime || ''
+        ),
         surgeryDate: appointment.surgeryDate || '',
         surgeryName: appointment.surgeryName || '',
-        surgeonName: appointment.surgeonName || appointment.doctorName || '',
         packageAmount: existingPkg != null ? String(existingPkg) : '',
-        cancellationReason: appointment.cancellationReason || '',
+        cancellationReason: rawCancel
+          ? isKnownCancel
+            ? rawCancel
+            : 'Other Reason'
+          : '',
+        otherCancellationReason:
+          rawCancel && !isKnownCancel && cleanedOtherReason !== 'Other Reason'
+            ? cleanedOtherReason
+            : '',
         finalSurgeryAmount:
           appointment.finalSurgeryAmount != null
             ? String(appointment.finalSurgeryAmount)
             : '',
       });
       setErrors({});
+      setSubmitError(null);
       setSubmitting(false);
     }
-  }, [open, appointment]);
+  }, [open, appointment, targetStatus]);
 
   if (!open || !appointment) return null;
 
-  const isFollowUp =
-    form.status === 'Follow Up' || form.status === 'Follow-Up Surgery';
+  const isFocusedStatusPopup = Boolean(targetStatus && FOCUSED_POPUP_STATUSES.has(targetStatus));
+  const isPureFollowUp = form.status === 'Follow Up' || form.status === 'Follow-Up';
+  const isFollowUpSurgery = form.status === 'Follow-Up Surgery';
   const isPackageProposal = form.status === 'Package Proposal';
+  const isSurgeryRecommended = form.status === 'Surgery Recommended';
+  const isSurgeryScheduled = form.status === 'Surgery Scheduled';
   const isSurgeryCancelled = form.status === 'Surgery Cancelled';
   const isSurgeryCompleted = form.status === 'Surgery Completed';
   const isRevisit = form.status === 'Revisit';
-  const isSurgery =
-    form.status === 'Surgery Scheduled' ||
-    form.status === 'Follow-Up Surgery' ||
-    form.status === 'Surgery Completed' ||
-    form.status === 'Surgery Lost';
+  const isOtherCancel =
+    form.cancellationReason === 'Other Reason' || form.cancellationReason === 'Other';
+  const isGenericOtherStage =
+    !isPureFollowUp &&
+    !isPackageProposal &&
+    !isSurgeryRecommended &&
+    !isSurgeryScheduled &&
+    !isSurgeryCancelled &&
+    !isSurgeryCompleted &&
+    !isRevisit;
 
   const requiresArrivalRegistration =
     form.status === 'Arrived' &&
@@ -98,10 +148,7 @@ export const StatusModal: React.FC<StatusModalProps> = ({
     !appointment.registrationCompleted &&
     Boolean(onRequireRegistration);
 
-  const triggersRevisitFlow =
-    isRevisit && Boolean(onRequireRevisit);
-
-  const savedPackageAmount = appointment.packageAmount ?? appointment.surgeryBudget;
+  const triggersRevisitFlow = isRevisit && Boolean(onRequireRevisit);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -117,60 +164,95 @@ export const StatusModal: React.FC<StatusModalProps> = ({
       return;
     }
 
+    const finalCancellationReason = isSurgeryCancelled
+      ? isOtherCancel
+        ? `Other: ${form.otherCancellationReason.trim()}`
+        : form.cancellationReason
+      : undefined;
+
     const validationErrors = validateStatusUpdateForm({
       status: form.status,
       remarks: form.remarks,
       followUpDate: form.followUpDate,
+      followUpTime: form.followUpTime,
+      followUpNotes: isPureFollowUp ? form.remarks : undefined,
       surgeryDate: form.surgeryDate,
       surgeryName: form.surgeryName,
-      packageAmount: isPackageProposal ? form.packageAmount : undefined,
-      surgeryBudget: isPackageProposal || form.packageAmount !== '' ? form.packageAmount : undefined,
+      packageAmount: isPackageProposal || isSurgeryScheduled ? form.packageAmount : undefined,
+      surgeryBudget:
+        isPackageProposal || isSurgeryScheduled ? form.packageAmount : undefined,
       cancellationReason: isSurgeryCancelled ? form.cancellationReason : undefined,
-      finalSurgeryAmount:
-        isSurgeryCompleted || form.finalSurgeryAmount !== ''
-          ? form.finalSurgeryAmount
-          : undefined,
+      otherCancellationReason: isSurgeryCancelled ? form.otherCancellationReason : undefined,
+      finalSurgeryAmount: isSurgeryCompleted ? form.finalSurgeryAmount : undefined,
     });
     if (Object.keys(validationErrors).length > 0) {
       setErrors(validationErrors);
+      setSubmitError(null);
       return;
     }
 
     const parsedPackage = parseCurrencyInput(form.packageAmount);
     const parsedFinal = parseCurrencyInput(form.finalSurgeryAmount);
 
-    const nextPackageAmount = isPackageProposal
-      ? parsedPackage.amount
-      : (savedPackageAmount ?? null);
-    const nextFinalSurgeryAmount = isSurgeryCompleted
-      ? parsedFinal.amount
-      : (appointment.finalSurgeryAmount ?? null);
-
     setSubmitting(true);
+    setSubmitError(null);
     try {
       const updatedBy =
         role === 'admin'
           ? 'System Admin'
           : `${selectedHospital?.name || 'Hospital'} Staff`;
 
+      const payload: Record<string, unknown> = {
+        status: isPureFollowUp ? 'Follow Up' : form.status,
+        updatedBy,
+        forceHistory: true,
+      };
+
+      if (isPackageProposal) {
+        payload.packageAmount = parsedPackage.amount;
+        payload.surgeryBudget = parsedPackage.amount;
+        payload.surgeryName = form.surgeryName.trim();
+        if (form.followUpDate.trim()) {
+          payload.followUpDate = form.followUpDate.trim();
+        }
+        payload.remarks = form.remarks.trim();
+        payload.packageRemarks = form.remarks.trim();
+      } else if (isSurgeryRecommended) {
+        payload.surgeryName = form.surgeryName.trim();
+        if (form.followUpDate.trim()) {
+          payload.followUpDate = form.followUpDate.trim();
+        }
+        payload.remarks = form.remarks.trim();
+      } else if (isSurgeryScheduled) {
+        payload.packageAmount = parsedPackage.amount;
+        payload.surgeryBudget = parsedPackage.amount;
+        payload.surgeryName = form.surgeryName.trim();
+        payload.surgeryDate = form.surgeryDate;
+        payload.remarks = form.remarks.trim();
+        payload.packageRemarks = form.remarks.trim();
+      } else if (isSurgeryCancelled) {
+        payload.cancellationReason = finalCancellationReason;
+      } else if (isSurgeryCompleted) {
+        payload.finalSurgeryAmount = parsedFinal.amount;
+      } else if (isPureFollowUp) {
+        payload.followUpDate = form.followUpDate.trim();
+        payload.followUpTime = form.followUpTime.trim();
+        payload.nextFollowUpDate = form.followUpDate.trim();
+        payload.nextFollowUpTime = form.followUpTime.trim();
+        payload.followUpNotes = form.remarks.trim();
+        payload.followUpRemarks = form.remarks.trim();
+        payload.remarks = form.remarks.trim();
+      } else {
+        payload.remarks = form.remarks.trim();
+        if (isFollowUpSurgery && form.followUpDate.trim()) {
+          payload.followUpDate = form.followUpDate.trim();
+        }
+      }
+
       const res = await apiFetch(`/api/appointments/${appointment.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          status: form.status,
-          remarks: form.remarks,
-          updatedBy,
-          followUpDate: form.followUpDate,
-          surgeryDate: form.surgeryDate,
-          surgeryName: form.surgeryName,
-          surgeonName: form.surgeonName,
-          surgeryBudget: nextPackageAmount,
-          packageAmount: nextPackageAmount,
-          ...(isPackageProposal ? { packageRemarks: form.remarks.trim() } : {}),
-          ...(isSurgeryCancelled ? { cancellationReason: form.cancellationReason } : {}),
-          finalSurgeryAmount: nextFinalSurgeryAmount,
-          forceHistory: true,
-        }),
+        body: JSON.stringify(payload),
       });
 
       if (!res.ok) {
@@ -186,25 +268,46 @@ export const StatusModal: React.FC<StatusModalProps> = ({
 
       onNotify(
         'success',
-        'Status Updated',
+        isPureFollowUp ? 'Follow-Up Scheduled' : 'Status Updated',
         isSurgeryCompleted
           ? `${appointment.patientName} marked as Surgery Completed. Lead automatically closed.`
           : isSurgeryCancelled
-            ? `${appointment.patientName} marked as Surgery Cancelled (${form.cancellationReason}).`
-            : `${appointment.patientName} updated to ${form.status}.`
+            ? `${appointment.patientName} marked as Surgery Cancelled (${finalCancellationReason}).`
+            : isPureFollowUp
+              ? `${appointment.patientName} updated to Follow Up (${form.followUpDate} at ${form.followUpTime}).`
+              : `${appointment.patientName} updated to ${form.status}.`
       );
       await onSuccess();
       onClose();
     } catch (err) {
-      onNotify(
-        'error',
-        'Update Failed',
-        err instanceof Error ? err.message : 'Could not update appointment status.'
-      );
+      const msg =
+        err instanceof Error ? err.message : 'Could not update appointment status.';
+      setSubmitError(msg);
+      onNotify('error', 'Update Failed', msg);
     } finally {
       setSubmitting(false);
     }
   };
+
+  const submitButtonLabel = requiresArrivalRegistration
+    ? 'Continue to Patient Registration'
+    : triggersRevisitFlow
+      ? 'Continue to Schedule Revisit'
+      : isPureFollowUp
+        ? 'Submit Follow-Up'
+        : isSurgeryCancelled
+          ? 'Confirm Cancellation'
+          : isSurgeryCompleted
+            ? 'Save & Complete Surgery'
+            : isPackageProposal || isSurgeryRecommended || isSurgeryScheduled
+              ? 'Submit'
+              : 'Save & Update Status';
+
+  const modalTitle = isPureFollowUp
+    ? 'Schedule Follow-Up'
+    : isFocusedStatusPopup
+      ? form.status
+      : 'Update Treatment & Status';
 
   return (
     <div
@@ -213,69 +316,106 @@ export const StatusModal: React.FC<StatusModalProps> = ({
       aria-modal="true"
       aria-labelledby="status-modal-title"
     >
-      <div className="bg-white border border-slate-200 rounded-xl shadow-2xl max-w-xl w-full max-h-[90vh] flex flex-col">
-        <div className="flex items-center justify-between gap-3 px-4 sm:px-6 py-4 border-b border-slate-200 shrink-0">
+      <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl max-w-xl w-full max-h-[90vh] flex flex-col overflow-hidden">
+        <div className="flex items-start justify-between gap-3 px-5 sm:px-6 py-4 border-b border-slate-200 bg-white shrink-0">
           <div className="min-w-0">
-            <h2 id="status-modal-title" className="text-lg font-semibold text-slate-900">
-              Update Treatment & Status
+            <h2 id="status-modal-title" className="font-display text-base sm:text-lg font-bold text-slate-900">
+              {modalTitle}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5 tabular-nums break-words">
-              {appointment.patientName} · {appointment.patientId} · {appointment.department} · Lead:{' '}
-              <span
-                className={
-                  getLeadStatus(appointment) === 'Closed'
-                    ? 'font-semibold text-emerald-700'
-                    : 'font-medium text-slate-700'
-                }
-              >
-                {getLeadStatus(appointment)}
-              </span>
+              {appointment.patientName} · {appointment.patientId}
+              {appointment.department ? ` · ${appointment.department}` : ''}
+              {!isFocusedStatusPopup && (
+                <>
+                  {' '}
+                  · Lead:{' '}
+                  <span
+                    className={
+                      getLeadStatus(appointment) === 'Closed'
+                        ? 'font-semibold text-emerald-700'
+                        : 'font-medium text-slate-700'
+                    }
+                  >
+                    {getLeadStatus(appointment)}
+                  </span>
+                </>
+              )}
             </p>
           </div>
           <button
             type="button"
+            disabled={submitting}
             onClick={onClose}
             aria-label="Close status update modal"
-            className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 shrink-0"
+            className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 shrink-0 disabled:opacity-50 cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="overflow-y-auto p-4 sm:p-6 space-y-4" noValidate>
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">
-              Workflow Status <span className="text-rose-600">*</span>
-            </label>
-            <SearchableSelect
-              ariaLabel="Select appointment status"
-              value={form.status}
-              error={Boolean(errors.status)}
-              onChange={(val) => {
-                setForm((prev) => ({
-                  ...prev,
-                  status: val,
-                  remarks:
-                    val === 'Package Proposal' && appointment.packageRemarks
-                      ? appointment.packageRemarks
-                      : prev.remarks,
-                }));
-                setErrors((prev) => ({
-                  ...prev,
-                  status: '',
-                  packageAmount: '',
-                  surgeryBudget: '',
-                  cancellationReason: '',
-                  finalSurgeryAmount: '',
-                  remarks: '',
-                }));
-              }}
-              options={STATUS_LIST.filter(
-                (st) => !hideArrivedOption || st !== 'Arrived' || appointment.status === 'Arrived'
-              ).map((st) => ({ value: st, label: st }))}
-            />
-            {errors.status && <p className="text-xs text-rose-600 mt-1">{errors.status}</p>}
-          </div>
+        <form onSubmit={handleSubmit} className="flex-1 min-h-0 flex flex-col" noValidate>
+          <div className="overflow-y-auto p-5 sm:p-6 space-y-4">
+          {submitError && (
+            <div
+              role="alert"
+              className="flex items-start gap-2.5 p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800"
+            >
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <span>{submitError}</span>
+            </div>
+          )}
+
+          {!isFocusedStatusPopup && (
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Workflow Status <span className="text-rose-600">*</span>
+              </label>
+              <SearchableSelect
+                ariaLabel="Select appointment status"
+                value={form.status}
+                error={Boolean(errors.status)}
+                onChange={(val) => {
+                  setForm((prev) => {
+                    const existingPkg = appointment.packageAmount ?? appointment.surgeryBudget;
+                    return {
+                      ...prev,
+                      status: val,
+                      packageAmount:
+                        (val === 'Package Proposal' || val === 'Surgery Scheduled') &&
+                        !prev.packageAmount &&
+                        existingPkg != null
+                          ? String(existingPkg)
+                          : prev.packageAmount,
+                      surgeryName:
+                        (val === 'Package Proposal' ||
+                          val === 'Surgery Recommended' ||
+                          val === 'Surgery Scheduled') &&
+                        !prev.surgeryName &&
+                        appointment.surgeryName
+                          ? appointment.surgeryName
+                          : prev.surgeryName,
+                      surgeryDate:
+                        val === 'Surgery Scheduled' && !prev.surgeryDate
+                          ? appointment.surgeryDate || ''
+                          : prev.surgeryDate,
+                      remarks:
+                        (val === 'Package Proposal' || val === 'Surgery Scheduled') &&
+                        !prev.remarks &&
+                        (appointment.packageRemarks || appointment.remarks)
+                          ? appointment.packageRemarks || appointment.remarks || ''
+                          : prev.remarks,
+                    };
+                  });
+                  setErrors({});
+                  setSubmitError(null);
+                }}
+                options={STATUS_LIST.filter(
+                  (st) => !hideArrivedOption || st !== 'Arrived' || appointment.status === 'Arrived'
+                ).map((st) => ({ value: st, label: st }))}
+              />
+              {errors.status && <p className="text-xs text-rose-600 mt-1">{errors.status}</p>}
+            </div>
+          )}
 
           {requiresArrivalRegistration && (
             <div className="p-3.5 bg-teal-50/70 border border-teal-200 rounded-lg text-xs text-teal-900">
@@ -297,18 +437,18 @@ export const StatusModal: React.FC<StatusModalProps> = ({
             </div>
           )}
 
-          {/* Package Proposal Conditional Fields (ONLY shown when Package Proposal is selected) */}
+          {/* 1. Package Proposal – Popup Fields */}
           {isPackageProposal && (
-            <div className="p-3.5 bg-violet-50/60 border border-violet-200/80 rounded-lg space-y-3">
+            <div className="space-y-3.5">
               <div>
                 <label
                   htmlFor="status-package-amount"
-                  className="block text-xs font-semibold text-violet-950 mb-1"
+                  className="block text-xs font-semibold text-slate-800 mb-1"
                 >
-                  Package Amount ($) <span className="text-rose-600">*</span>
+                  Package Amount <span className="text-rose-600">*</span>
                 </label>
                 <div className="relative">
-                  <DollarSign className="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
+                  <IndianRupee className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     id="status-package-amount"
                     type="text"
@@ -318,13 +458,10 @@ export const StatusModal: React.FC<StatusModalProps> = ({
                     value={form.packageAmount}
                     onChange={(e) => {
                       setForm((prev) => ({ ...prev, packageAmount: e.target.value }));
-                      setErrors((prev) => ({
-                        ...prev,
-                        packageAmount: '',
-                        surgeryBudget: '',
-                      }));
+                      setErrors((prev) => ({ ...prev, packageAmount: '', surgeryBudget: '' }));
+                      setSubmitError(null);
                     }}
-                    className={`w-full pl-8 pr-3 py-2 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-violet-600/30 focus:border-violet-600 tabular-nums ${
+                    className={`w-full h-10 pl-8 pr-3 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums ${
                       errors.packageAmount || errors.surgeryBudget
                         ? 'border-rose-400'
                         : 'border-slate-300'
@@ -340,20 +477,67 @@ export const StatusModal: React.FC<StatusModalProps> = ({
 
               <div>
                 <label
-                  htmlFor="status-package-remarks"
-                  className="block text-xs font-semibold text-violet-950 mb-1"
+                  htmlFor="status-pkg-surgery-name"
+                  className="block text-xs font-semibold text-slate-800 mb-1"
                 >
-                  Remarks <span className="text-rose-600">*</span>
+                  Surgery / Procedure Name <span className="text-rose-600">*</span>
+                </label>
+                <input
+                  id="status-pkg-surgery-name"
+                  type="text"
+                  required
+                  placeholder="e.g. Laparoscopic Appendectomy"
+                  value={form.surgeryName}
+                  onChange={(e) => {
+                    setForm((prev) => ({ ...prev, surgeryName: e.target.value }));
+                    setErrors((prev) => ({ ...prev, surgeryName: '' }));
+                    setSubmitError(null);
+                  }}
+                  className={`w-full h-10 px-3 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 ${
+                    errors.surgeryName ? 'border-rose-400' : 'border-slate-300'
+                  }`}
+                />
+                {errors.surgeryName && (
+                  <p className="text-xs text-rose-600 mt-1">{errors.surgeryName}</p>
+                )}
+              </div>
+
+              <div>
+                <label
+                  htmlFor="status-pkg-followup-date"
+                  className="block text-xs font-semibold text-slate-800 mb-1"
+                >
+                  Follow-up Date
+                </label>
+                <input
+                  id="status-pkg-followup-date"
+                  type="date"
+                  value={form.followUpDate}
+                  onChange={(e) => {
+                    setForm((prev) => ({ ...prev, followUpDate: e.target.value }));
+                    setSubmitError(null);
+                  }}
+                  className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="status-package-remarks"
+                  className="block text-xs font-semibold text-slate-800 mb-1"
+                >
+                  Clinical Remarks &amp; Consultation Notes <span className="text-rose-600">*</span>
                 </label>
                 <textarea
                   id="status-package-remarks"
                   rows={3}
                   required
-                  placeholder="Enter package breakdown, inclusions, room category, or patient feedback..."
+                  placeholder="Enter package breakdown, inclusions, room category, or consultation notes..."
                   value={form.remarks}
                   onChange={(e) => {
                     setForm((prev) => ({ ...prev, remarks: e.target.value }));
                     setErrors((prev) => ({ ...prev, remarks: '' }));
+                    setSubmitError(null);
                   }}
                   className={`w-full px-3 py-2 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-violet-600/30 focus:border-violet-600 ${
                     errors.remarks ? 'border-rose-400' : 'border-slate-300'
@@ -366,88 +550,28 @@ export const StatusModal: React.FC<StatusModalProps> = ({
             </div>
           )}
 
-          {/* Surgery Cancelled Conditional Field (ONLY shown when Surgery Cancelled is selected) */}
-          {isSurgeryCancelled && (
-            <div className="p-3.5 bg-rose-50/70 border border-rose-200 rounded-lg space-y-2">
-              <label className="block text-xs font-semibold text-rose-950">
-                Cancellation Reason <span className="text-rose-600">*</span>
-              </label>
-              <SearchableSelect
-                ariaLabel="Select surgery cancellation reason"
-                placeholder="Select cancellation reason"
-                error={Boolean(errors.cancellationReason)}
-                value={form.cancellationReason}
-                onChange={(val) => {
-                  setForm((prev) => ({ ...prev, cancellationReason: val }));
-                  setErrors((prev) => ({ ...prev, cancellationReason: '' }));
-                }}
-                options={SURGERY_CANCELLATION_REASONS.map((reason) => ({
-                  value: reason,
-                  label: reason,
-                }))}
-              />
-              {errors.cancellationReason && (
-                <p className="text-xs text-rose-600 mt-1">{errors.cancellationReason}</p>
-              )}
-            </div>
-          )}
-
-          {!isPackageProposal && savedPackageAmount != null && (
-            <div className="px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-lg flex items-center justify-between gap-2 text-xs">
-              <span className="font-medium text-slate-600">Saved Package Amount</span>
-              <span className="font-bold text-slate-900 tabular-nums">
-                {formatCurrency(savedPackageAmount)}
-              </span>
-            </div>
-          )}
-
-          {isFollowUp && (
-            <div>
-              <label
-                htmlFor="status-followup-date"
-                className="block text-xs font-medium text-slate-700 mb-1"
-              >
-                Follow-up Date{' '}
-                {form.status === 'Follow Up' && <span className="text-rose-600">*</span>}
-              </label>
-              <input
-                id="status-followup-date"
-                type="date"
-                value={form.followUpDate}
-                onChange={(e) => {
-                  setForm((prev) => ({ ...prev, followUpDate: e.target.value }));
-                  setErrors((prev) => ({ ...prev, followUpDate: '' }));
-                }}
-                className={`w-full px-3 py-2 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600 tabular-nums ${
-                  errors.followUpDate ? 'border-rose-400' : 'border-slate-300'
-                }`}
-              />
-              {errors.followUpDate && (
-                <p className="text-xs text-rose-600 mt-1">{errors.followUpDate}</p>
-              )}
-            </div>
-          )}
-
-          {isSurgery && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 p-3.5 bg-slate-50 border border-slate-200 rounded-lg">
+          {/* 2. Surgery Recommended – Popup Fields */}
+          {isSurgeryRecommended && (
+            <div className="space-y-3.5">
               <div>
                 <label
-                  htmlFor="status-surgery-name"
-                  className="block text-xs font-medium text-slate-700 mb-1"
+                  htmlFor="status-rec-surgery-name"
+                  className="block text-xs font-semibold text-slate-800 mb-1"
                 >
-                  Surgery / Procedure Name{' '}
-                  {form.status === 'Surgery Scheduled' && <span className="text-rose-600">*</span>}
+                  Surgery / Procedure Name <span className="text-rose-600">*</span>
                 </label>
                 <input
-                  id="status-surgery-name"
+                  id="status-rec-surgery-name"
                   type="text"
-                  placeholder="e.g. Laparoscopic Appendectomy"
+                  required
+                  placeholder="e.g. Laser Piles Surgery (PPH)"
                   value={form.surgeryName}
                   onChange={(e) => {
                     setForm((prev) => ({ ...prev, surgeryName: e.target.value }));
                     setErrors((prev) => ({ ...prev, surgeryName: '' }));
+                    setSubmitError(null);
                   }}
-                  className={`w-full px-3 py-2 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600 ${
+                  className={`w-full h-10 px-3 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 ${
                     errors.surgeryName ? 'border-rose-400' : 'border-slate-300'
                   }`}
                 />
@@ -458,20 +582,135 @@ export const StatusModal: React.FC<StatusModalProps> = ({
 
               <div>
                 <label
-                  htmlFor="status-surgery-date"
-                  className="block text-xs font-medium text-slate-700 mb-1"
+                  htmlFor="status-rec-followup-date"
+                  className="block text-xs font-semibold text-slate-800 mb-1"
                 >
-                  Surgery Date {form.status === 'Surgery Scheduled' && <span className="text-rose-600">*</span>}
+                  Follow-up Date
                 </label>
                 <input
-                  id="status-surgery-date"
+                  id="status-rec-followup-date"
                   type="date"
+                  value={form.followUpDate}
+                  onChange={(e) => {
+                    setForm((prev) => ({ ...prev, followUpDate: e.target.value }));
+                    setSubmitError(null);
+                  }}
+                  className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="status-rec-remarks"
+                  className="block text-xs font-semibold text-slate-800 mb-1"
+                >
+                  Clinical Remarks &amp; Consultation Notes <span className="text-rose-600">*</span>
+                </label>
+                <textarea
+                  id="status-rec-remarks"
+                  rows={3}
+                  required
+                  placeholder="Enter diagnosis findings, procedure recommendation reasons, and consultation notes..."
+                  value={form.remarks}
+                  onChange={(e) => {
+                    setForm((prev) => ({ ...prev, remarks: e.target.value }));
+                    setErrors((prev) => ({ ...prev, remarks: '' }));
+                    setSubmitError(null);
+                  }}
+                  className={`w-full px-3 py-2 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-600/30 focus:border-indigo-600 ${
+                    errors.remarks ? 'border-rose-400' : 'border-slate-300'
+                  }`}
+                />
+                {errors.remarks && (
+                  <p className="text-xs text-rose-600 mt-1">{errors.remarks}</p>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* 3. Surgery Scheduled – Popup Fields */}
+          {isSurgeryScheduled && (
+            <div className="space-y-3.5">
+              <div>
+                <label
+                  htmlFor="status-sched-pkg-amount"
+                  className="block text-xs font-semibold text-slate-800 mb-1"
+                >
+                  Package Amount <span className="text-rose-600">*</span>
+                </label>
+                <div className="relative">
+                  <IndianRupee className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    id="status-sched-pkg-amount"
+                    type="text"
+                    inputMode="decimal"
+                    required
+                    placeholder="e.g. 3500"
+                    value={form.packageAmount}
+                    onChange={(e) => {
+                      setForm((prev) => ({ ...prev, packageAmount: e.target.value }));
+                      setErrors((prev) => ({ ...prev, packageAmount: '', surgeryBudget: '' }));
+                      setSubmitError(null);
+                    }}
+                    className={`w-full h-10 pl-8 pr-3 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums ${
+                      errors.packageAmount || errors.surgeryBudget
+                        ? 'border-rose-400'
+                        : 'border-slate-300'
+                    }`}
+                  />
+                </div>
+                {(errors.packageAmount || errors.surgeryBudget) && (
+                  <p className="text-xs text-rose-600 mt-1">
+                    {errors.packageAmount || errors.surgeryBudget}
+                  </p>
+                )}
+              </div>
+
+              <div>
+                <label
+                  htmlFor="status-sched-surgery-name"
+                  className="block text-xs font-semibold text-slate-800 mb-1"
+                >
+                  Surgery / Procedure Name <span className="text-rose-600">*</span>
+                </label>
+                <input
+                  id="status-sched-surgery-name"
+                  type="text"
+                  required
+                  placeholder="e.g. Total Knee Replacement"
+                  value={form.surgeryName}
+                  onChange={(e) => {
+                    setForm((prev) => ({ ...prev, surgeryName: e.target.value }));
+                    setErrors((prev) => ({ ...prev, surgeryName: '' }));
+                    setSubmitError(null);
+                  }}
+                  className={`w-full h-10 px-3 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 ${
+                    errors.surgeryName ? 'border-rose-400' : 'border-slate-300'
+                  }`}
+                />
+                {errors.surgeryName && (
+                  <p className="text-xs text-rose-600 mt-1">{errors.surgeryName}</p>
+                )}
+              </div>
+
+              <div>
+                <label
+                  htmlFor="status-sched-surgery-date"
+                  className="block text-xs font-semibold text-slate-800 mb-1"
+                >
+                  Surgery Date <span className="text-rose-600">*</span>
+                </label>
+                <input
+                  id="status-sched-surgery-date"
+                  type="date"
+                  required
                   value={form.surgeryDate}
                   onChange={(e) => {
                     setForm((prev) => ({ ...prev, surgeryDate: e.target.value }));
                     setErrors((prev) => ({ ...prev, surgeryDate: '' }));
+                    setSubmitError(null);
                   }}
-                  className={`w-full px-3 py-2 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600 tabular-nums ${
+                  className={`w-full h-10 px-3 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums ${
                     errors.surgeryDate ? 'border-rose-400' : 'border-slate-300'
                   }`}
                 />
@@ -480,175 +719,334 @@ export const StatusModal: React.FC<StatusModalProps> = ({
                 )}
               </div>
 
-              <div className="sm:col-span-2">
+              <div>
                 <label
-                  htmlFor="status-surgeon-name"
-                  className="block text-xs font-medium text-slate-700 mb-1"
+                  htmlFor="status-sched-remarks"
+                  className="block text-xs font-semibold text-slate-800 mb-1"
                 >
-                  Assigned Surgeon
+                  Clinical Remarks &amp; Consultation Notes <span className="text-rose-600">*</span>
                 </label>
-                <input
-                  id="status-surgeon-name"
-                  type="text"
-                  placeholder="Dr. James Wilson"
-                  value={form.surgeonName}
-                  onChange={(e) =>
-                    setForm((prev) => ({ ...prev, surgeonName: e.target.value }))
-                  }
-                  className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600"
+                <textarea
+                  id="status-sched-remarks"
+                  rows={3}
+                  required
+                  placeholder="Enter pre-op instructions, OT booking notes, or clinical consultation summaries..."
+                  value={form.remarks}
+                  onChange={(e) => {
+                    setForm((prev) => ({ ...prev, remarks: e.target.value }));
+                    setErrors((prev) => ({ ...prev, remarks: '' }));
+                    setSubmitError(null);
+                  }}
+                  className={`w-full px-3 py-2 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600 ${
+                    errors.remarks ? 'border-rose-400' : 'border-slate-300'
+                  }`}
                 />
+                {errors.remarks && (
+                  <p className="text-xs text-rose-600 mt-1">{errors.remarks}</p>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* 4. Surgery Cancelled – Cancellation Reason Popup Fields */}
+          {isSurgeryCancelled && (
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-800 mb-1">
+                  Cancellation Reason <span className="text-rose-600">*</span>
+                </label>
+                <SearchableSelect
+                  ariaLabel="Select surgery cancellation reason"
+                  placeholder="Select cancellation reason"
+                  error={Boolean(errors.cancellationReason)}
+                  value={form.cancellationReason}
+                  onChange={(val) => {
+                    setForm((prev) => ({ ...prev, cancellationReason: val }));
+                    setErrors((prev) => ({
+                      ...prev,
+                      cancellationReason: '',
+                      otherCancellationReason: '',
+                    }));
+                    setSubmitError(null);
+                  }}
+                  options={SURGERY_CANCELLATION_REASONS.map((reason) => ({
+                    value: reason,
+                    label: reason === 'Other Reason' ? 'Other' : reason,
+                  }))}
+                />
+                {errors.cancellationReason && (
+                  <p className="text-xs text-rose-600 mt-1">{errors.cancellationReason}</p>
+                )}
               </div>
 
-              {isSurgeryCompleted && (
-                <div className="sm:col-span-2 pt-2 border-t border-slate-200/80 space-y-2">
-                  <div className="space-y-1.5">
-                    <label
-                      htmlFor="status-final-surgery-amount"
-                      className="block text-xs font-semibold text-emerald-950"
-                    >
-                      Final Surgery Amount ($) <span className="text-rose-600">*</span>
-                    </label>
-                    <div className="relative">
-                      <DollarSign className="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
-                      <input
-                        id="status-final-surgery-amount"
-                        type="text"
-                        inputMode="decimal"
-                        required
-                        placeholder="Enter actual final surgery amount (e.g. 3200)"
-                        value={form.finalSurgeryAmount}
-                        onChange={(e) => {
-                          setForm((prev) => ({
-                            ...prev,
-                            finalSurgeryAmount: e.target.value,
-                          }));
-                          setErrors((prev) => ({ ...prev, finalSurgeryAmount: '' }));
-                        }}
-                        className={`w-full pl-8 pr-3 py-2 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600/30 focus:border-emerald-600 tabular-nums ${
-                          errors.finalSurgeryAmount ? 'border-rose-400' : 'border-slate-300'
-                        }`}
-                      />
-                    </div>
-                    <p className="text-[11px] text-slate-500">
-                      Mandatory upon surgery completion. Used in hospital reports without altering Package Amount.
-                    </p>
-                    {errors.finalSurgeryAmount && (
-                      <p className="text-xs text-rose-600 mt-1">
-                        {errors.finalSurgeryAmount}
-                      </p>
-                    )}
-                  </div>
-                  <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900">
-                    Lead Status will automatically be marked as <strong>Closed</strong> across dashboards and reports.
-                  </div>
+              {isOtherCancel && (
+                <div>
+                  <label
+                    htmlFor="status-other-cancellation-reason"
+                    className="block text-xs font-semibold text-slate-800 mb-1"
+                  >
+                    Specify Cancellation Reason <span className="text-rose-600">*</span>
+                  </label>
+                  <input
+                    id="status-other-cancellation-reason"
+                    type="text"
+                    required
+                    placeholder="Enter custom cancellation reason..."
+                    value={form.otherCancellationReason}
+                    onChange={(e) => {
+                      setForm((prev) => ({ ...prev, otherCancellationReason: e.target.value }));
+                      setErrors((prev) => ({ ...prev, otherCancellationReason: '' }));
+                      setSubmitError(null);
+                    }}
+                    className={`w-full h-10 px-3 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-rose-600/20 focus:border-rose-600 ${
+                      errors.otherCancellationReason ? 'border-rose-400' : 'border-slate-300'
+                    }`}
+                  />
+                  {errors.otherCancellationReason && (
+                    <p className="text-xs text-rose-600 mt-1">{errors.otherCancellationReason}</p>
+                  )}
                 </div>
               )}
             </div>
           )}
 
-          {!isSurgeryCompleted && appointment.finalSurgeryAmount != null && (
-            <div className="px-3.5 py-2.5 bg-emerald-50/70 border border-emerald-200 rounded-lg flex items-center justify-between gap-2 text-xs">
-              <span className="font-medium text-emerald-900">Saved Final Surgery Amount</span>
-              <span className="font-bold text-emerald-800 tabular-nums">
-                {formatCurrency(appointment.finalSurgeryAmount)}
-              </span>
-            </div>
-          )}
-
-          {!isPackageProposal && !triggersRevisitFlow && (
-            <div>
+          {/* 5. Surgery Completed – Discharge Total Amount ONLY */}
+          {isSurgeryCompleted && (
+            <div className="space-y-1.5">
               <label
-                htmlFor="status-remarks"
-                className="block text-xs font-medium text-slate-700 mb-1"
+                htmlFor="status-discharge-total-amount"
+                className="block text-xs font-semibold text-slate-800"
               >
-                {form.status === 'Not Arrived'
-                  ? 'Not Arrived Reason / Notes'
-                  : isSurgeryCancelled
-                    ? 'Additional Cancellation Notes (Optional)'
-                    : 'Clinical Remarks & Consultation Notes'}{' '}
-                {!isSurgeryCancelled && <span className="text-rose-600">*</span>}
+                Discharge Total Amount <span className="text-rose-600">*</span>
               </label>
-              <textarea
-                id="status-remarks"
-                rows={3}
-                placeholder={
-                  form.status === 'Not Arrived'
-                    ? 'Mandatory note explaining why the patient did not arrive...'
-                    : isSurgeryCancelled
-                      ? 'Optional extra context regarding the surgery cancellation...'
-                      : 'Enter examination findings, prescribed medication, or transition notes...'
-                }
-                value={form.remarks}
-                onChange={(e) => {
-                  setForm((prev) => ({ ...prev, remarks: e.target.value }));
-                  setErrors((prev) => ({ ...prev, remarks: '' }));
-                }}
-                className={`w-full px-3 py-2 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600 ${
-                  errors.remarks ? 'border-rose-400' : 'border-slate-300'
-                }`}
-              />
-              {errors.remarks && (
-                <p className="text-xs text-rose-600 mt-1">{errors.remarks}</p>
+              <div className="relative">
+                <IndianRupee className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="status-discharge-total-amount"
+                  type="text"
+                  inputMode="decimal"
+                  required
+                  placeholder="Enter discharge total amount (e.g. 3200)"
+                  value={form.finalSurgeryAmount}
+                  onChange={(e) => {
+                    setForm((prev) => ({ ...prev, finalSurgeryAmount: e.target.value }));
+                    setErrors((prev) => ({ ...prev, finalSurgeryAmount: '' }));
+                    setSubmitError(null);
+                  }}
+                  className={`w-full h-10 pl-8 pr-3 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600 tabular-nums ${
+                    errors.finalSurgeryAmount ? 'border-rose-400' : 'border-slate-300'
+                  }`}
+                />
+              </div>
+              {errors.finalSurgeryAmount && (
+                <p className="text-xs text-rose-600 mt-1">{errors.finalSurgeryAmount}</p>
               )}
             </div>
           )}
 
-          {/* Status History Timeline */}
-          <div className="pt-3 border-t border-slate-200">
-            <h3 className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-2.5">
-              Status History ({appointment.statusHistory?.length || 0})
-            </h3>
-            <div className="max-h-44 overflow-y-auto space-y-2 pr-1">
-              {(!appointment.statusHistory || appointment.statusHistory.length === 0) ? (
-                <p className="text-xs text-slate-400">No status transitions recorded yet.</p>
-              ) : (
-                [...appointment.statusHistory].reverse().map((hist, idx) => (
-                  <div
-                    key={idx}
-                    className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs space-y-1"
+          {/* Follow-Up – Dedicated Date, Time & Notes Popup Fields */}
+          {isPureFollowUp && (
+            <div className="space-y-3.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label
+                    htmlFor="status-pure-followup-date"
+                    className="block text-xs font-semibold text-slate-800 mb-1"
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <StatusBadge status={hist.status} />
-                        {hist.leadStatus === 'Closed' && (
-                          <span className="text-[11px] font-semibold text-emerald-700">
-                            Lead Closed
-                          </span>
-                        )}
-                      </div>
-                      <span className="text-[11px] text-slate-500 font-mono tabular-nums">
-                        {new Date(hist.timestamp).toLocaleString()}
-                      </span>
-                    </div>
-                    <p className="text-slate-700">{hist.remarks}</p>
-                    <p className="text-[11px] text-slate-500">Updated by {hist.updatedBy}</p>
-                  </div>
-                ))
-              )}
+                    Follow-Up Date <span className="text-rose-600">*</span>
+                  </label>
+                  <input
+                    id="status-pure-followup-date"
+                    type="date"
+                    required
+                    value={form.followUpDate}
+                    onChange={(e) => {
+                      setForm((prev) => ({ ...prev, followUpDate: e.target.value }));
+                      setErrors((prev) => ({ ...prev, followUpDate: '' }));
+                      setSubmitError(null);
+                    }}
+                    className={`w-full h-10 px-3 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums ${
+                      errors.followUpDate ? 'border-rose-400' : 'border-slate-300'
+                    }`}
+                  />
+                  {errors.followUpDate && (
+                    <p className="text-xs text-rose-600 mt-1">{errors.followUpDate}</p>
+                  )}
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="status-pure-followup-time"
+                    className="block text-xs font-semibold text-slate-800 mb-1"
+                  >
+                    Follow-Up Time <span className="text-rose-600">*</span>
+                  </label>
+                  <input
+                    id="status-pure-followup-time"
+                    type="time"
+                    required
+                    value={form.followUpTime}
+                    onChange={(e) => {
+                      setForm((prev) => ({ ...prev, followUpTime: e.target.value }));
+                      setErrors((prev) => ({ ...prev, followUpTime: '' }));
+                      setSubmitError(null);
+                    }}
+                    className={`w-full h-10 px-3 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums ${
+                      errors.followUpTime ? 'border-rose-400' : 'border-slate-300'
+                    }`}
+                  />
+                  {errors.followUpTime && (
+                    <p className="text-xs text-rose-600 mt-1">{errors.followUpTime}</p>
+                  )}
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="status-pure-followup-notes"
+                  className="block text-xs font-semibold text-slate-800 mb-1"
+                >
+                  Follow-Up Notes <span className="text-rose-600">*</span>
+                </label>
+                <textarea
+                  id="status-pure-followup-notes"
+                  rows={3}
+                  required
+                  placeholder="Enter callback discussion details, patient availability, or next follow-up instructions..."
+                  value={form.remarks}
+                  onChange={(e) => {
+                    setForm((prev) => ({ ...prev, remarks: e.target.value }));
+                    setErrors((prev) => ({ ...prev, remarks: '' }));
+                    setSubmitError(null);
+                  }}
+                  className={`w-full px-3 py-2 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-600/30 focus:border-orange-600 ${
+                    errors.remarks ? 'border-rose-400' : 'border-slate-300'
+                  }`}
+                />
+                {errors.remarks && (
+                  <p className="text-xs text-rose-600 mt-1">{errors.remarks}</p>
+                )}
+              </div>
             </div>
+          )}
+
+          {/* Generic fallback fields when opened from non-dropdown Update Status button */}
+          {isGenericOtherStage && !requiresArrivalRegistration && (
+            <>
+              {isFollowUpSurgery && (
+                <div>
+                  <label
+                    htmlFor="status-followup-date"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    Follow-up Date
+                  </label>
+                  <input
+                    id="status-followup-date"
+                    type="date"
+                    value={form.followUpDate}
+                    onChange={(e) => {
+                      setForm((prev) => ({ ...prev, followUpDate: e.target.value }));
+                      setErrors((prev) => ({ ...prev, followUpDate: '' }));
+                    }}
+                    className={`w-full h-10 px-3 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums ${
+                      errors.followUpDate ? 'border-rose-400' : 'border-slate-300'
+                    }`}
+                  />
+                  {errors.followUpDate && (
+                    <p className="text-xs text-rose-600 mt-1">{errors.followUpDate}</p>
+                  )}
+                </div>
+              )}
+
+              <div>
+                <label
+                  htmlFor="status-generic-remarks"
+                  className="block text-xs font-medium text-slate-700 mb-1"
+                >
+                  Clinical Remarks &amp; Notes <span className="text-rose-600">*</span>
+                </label>
+                <textarea
+                  id="status-generic-remarks"
+                  rows={3}
+                  required
+                  placeholder="Enter clinical remarks or status update notes..."
+                  value={form.remarks}
+                  onChange={(e) => {
+                    setForm((prev) => ({ ...prev, remarks: e.target.value }));
+                    setErrors((prev) => ({ ...prev, remarks: '' }));
+                  }}
+                  className={`w-full px-3 py-2 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600 ${
+                    errors.remarks ? 'border-rose-400' : 'border-slate-300'
+                  }`}
+                />
+                {errors.remarks && (
+                  <p className="text-xs text-rose-600 mt-1">{errors.remarks}</p>
+                )}
+              </div>
+            </>
+          )}
+
+          {/* Status History Timeline (shown only in generic Update Status modal, omitted in focused popups) */}
+          {!isFocusedStatusPopup && (
+            <div className="pt-3 border-t border-slate-200">
+              <h3 className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-2.5">
+                Status History ({appointment.statusHistory?.length || 0})
+              </h3>
+              <div className="max-h-44 overflow-y-auto space-y-2 pr-1">
+                {(!appointment.statusHistory || appointment.statusHistory.length === 0) ? (
+                  <p className="text-xs text-slate-400">No status transitions recorded yet.</p>
+                ) : (
+                  [...appointment.statusHistory].reverse().map((hist, idx) => (
+                    <div
+                      key={idx}
+                      className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs space-y-1"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <StatusBadge status={hist.status} />
+                          {hist.leadStatus === 'Closed' && (
+                            <span className="text-[11px] font-semibold text-emerald-700">
+                              Lead Closed
+                            </span>
+                          )}
+                        </div>
+                        <span className="text-[11px] text-slate-500 font-mono tabular-nums">
+                          {new Date(hist.timestamp).toLocaleString()}
+                        </span>
+                      </div>
+                      <p className="text-slate-700">{hist.remarks}</p>
+                      <p className="text-[11px] text-slate-500">Updated by {hist.updatedBy}</p>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+
           </div>
 
-          <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-200">
+          <div className="flex flex-wrap items-center justify-end gap-2.5 px-5 sm:px-6 py-3.5 border-t border-slate-200 bg-slate-50/80 shrink-0">
             <button
               type="button"
               disabled={submitting}
               onClick={onClose}
-              className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
+              className="h-9 px-4 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 disabled:opacity-50 cursor-pointer whitespace-nowrap"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={submitting}
-              className="px-5 py-2 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg disabled:opacity-50"
+              className={`h-9 px-4 text-xs font-semibold text-white rounded-lg disabled:opacity-50 cursor-pointer whitespace-nowrap transition-colors shadow-xs ${
+                isSurgeryCancelled
+                  ? 'bg-rose-600 hover:bg-rose-700'
+                  : isSurgeryCompleted
+                    ? 'bg-emerald-600 hover:bg-emerald-700'
+                    : 'bg-blue-600 hover:bg-blue-700'
+              }`}
             >
-              {requiresArrivalRegistration
-                ? 'Continue to Patient Registration'
-                : triggersRevisitFlow
-                  ? 'Continue to Schedule Revisit'
-                  : submitting
-                    ? 'Saving...'
-                    : 'Save Status Update'}
+              {submitting ? 'Saving...' : submitButtonLabel}
             </button>
           </div>
         </form>
@@ -656,4 +1054,3 @@ export const StatusModal: React.FC<StatusModalProps> = ({
     </div>
   );
 };
-

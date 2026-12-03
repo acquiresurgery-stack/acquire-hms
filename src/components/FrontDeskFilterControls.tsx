@@ -115,7 +115,7 @@ export const FrontDeskFilterControls: React.FC<FrontDeskFilterControlsProps> = (
                 value={customStartDate}
                 onChange={(e) => onChangeCustomStartDate(e.target.value)}
                 aria-label="Custom Start Date"
-                className="w-full h-[36px] px-2.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/30 focus:border-blue-600 tabular-nums"
+                className="w-full h-9 px-2.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums"
               />
             </div>
             <div>
@@ -131,7 +131,7 @@ export const FrontDeskFilterControls: React.FC<FrontDeskFilterControlsProps> = (
                 value={customEndDate}
                 onChange={(e) => onChangeCustomEndDate(e.target.value)}
                 aria-label="Custom End Date"
-                className="w-full h-[36px] px-2.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/30 focus:border-blue-600 tabular-nums"
+                className="w-full h-9 px-2.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums"
               />
             </div>
           </div>

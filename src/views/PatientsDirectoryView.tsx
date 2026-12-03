@@ -7,6 +7,7 @@ import {
   getPatientVisitType,
   getRegisteredPatientId,
   paginateItems,
+  resolveRecordSource,
 } from '../utils/hmsLogic';
 import { Pagination } from '../components/Pagination';
 import { VisitTypeBadge } from '../components/VisitTypeBadge';
@@ -127,10 +128,10 @@ export const PatientsDirectoryView: React.FC<PatientsDirectoryViewProps> = ({
   };
 
   return (
-    <div className="bg-white border border-slate-200/90 rounded-xl shadow-sm overflow-hidden">
+    <div className="bg-white border border-slate-200/90 rounded-xl shadow-[0_1px_3px_rgba(15,23,42,0.04)] overflow-hidden">
       <div className="p-4 sm:px-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="relative flex-1 min-w-0 max-w-md">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
+          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
             value={search}
@@ -140,7 +141,7 @@ export const PatientsDirectoryView: React.FC<PatientsDirectoryViewProps> = ({
             }}
             placeholder="Search by name, ID, mobile, doctor, condition, or insurance..."
             aria-label="Search patients"
-            className="w-full h-[38px] pl-9 pr-8 text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600"
+            className="w-full h-10 pl-9 pr-8 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
           />
           {search && (
             <button
@@ -150,7 +151,7 @@ export const PatientsDirectoryView: React.FC<PatientsDirectoryViewProps> = ({
                 setPage(1);
               }}
               aria-label="Clear search"
-              className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-600"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -245,20 +246,20 @@ export const PatientsDirectoryView: React.FC<PatientsDirectoryViewProps> = ({
       <div className="hms-table-wrap">
         <table className="hms-table w-full text-left border-collapse">
           <thead>
-            <tr className="bg-[#f4f7fb] border-b border-slate-200 text-xs font-bold text-slate-700 tracking-[0.015em]">
+            <tr>
               <th className="py-3.5 px-5 whitespace-nowrap w-[105px]">Patient ID</th>
               <th className="py-3.5 px-4 whitespace-nowrap min-w-[170px]">Patient Name</th>
               <th className="py-3.5 px-4 whitespace-nowrap w-[130px]">Mobile</th>
               <th className="py-3.5 px-4 whitespace-nowrap w-[115px]">Age / Gender</th>
               <th className="py-3.5 px-4 whitespace-nowrap min-w-[165px]">Condition & Doctor</th>
-              <th className="py-3.5 px-4 whitespace-nowrap min-w-[155px]">Lead Source</th>
+              <th className="py-3.5 px-4 whitespace-nowrap min-w-[155px]">Source</th>
               <th className="py-3.5 px-4 whitespace-nowrap min-w-[130px]">Insurance</th>
               <th className="py-3.5 px-4 whitespace-nowrap w-[110px]">Visit Type</th>
               <th className="py-3.5 px-4 text-right whitespace-nowrap w-[75px]">Visits</th>
               <th className="py-3.5 px-5 text-right whitespace-nowrap w-[110px]">Actions</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-100 text-[13.5px]">
+          <tbody className="text-[13.5px]">
             {loading ? (
               Array.from({ length: 4 }).map((_, i) => (
                 <tr key={i} className="animate-pulse">
@@ -297,7 +298,7 @@ export const PatientsDirectoryView: React.FC<PatientsDirectoryViewProps> = ({
                 return (
                   <tr
                     key={pat.id}
-                    className="odd:bg-white even:bg-slate-50/45 hover:bg-sky-50/55 transition-colors duration-150"
+                    className="transition-colors duration-150"
                   >
                     <td className="py-3.5 px-5 align-middle font-mono text-xs font-semibold text-slate-700 tabular-nums whitespace-nowrap">
                       {assignedPatientId}
@@ -339,9 +340,11 @@ export const PatientsDirectoryView: React.FC<PatientsDirectoryViewProps> = ({
                     <td className="py-3.5 px-4 align-middle">
                       <div
                         className="text-xs font-medium text-slate-700 max-w-[175px] truncate"
-                        title={pat.howDidYouHearAboutUs || ''}
+                        title={resolveRecordSource(patApts[0], pat, appointments)}
                       >
-                        {pat.howDidYouHearAboutUs || '—'}
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200">
+                          {resolveRecordSource(patApts[0], pat, appointments)}
+                        </span>
                       </div>
                       {pat.sourceDetails && (
                         <div

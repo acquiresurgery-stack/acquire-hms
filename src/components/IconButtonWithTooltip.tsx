@@ -64,7 +64,7 @@ export const IconButtonWithTooltip: React.FC<IconButtonWithTooltipProps> = ({
           setVisible(true);
         }}
         onBlur={() => setVisible(false)}
-        className={`w-8 h-8 inline-flex items-center justify-center border transition-colors focus:outline-none focus:ring-2 focus:ring-blue-600/30 disabled:opacity-40 disabled:pointer-events-none ${
+        className={`w-8 h-8 inline-flex items-center justify-center border transition-colors cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-600/25 disabled:opacity-40 disabled:pointer-events-none ${
           rounded === 'full' ? 'rounded-full' : 'rounded-lg'
         } ${VARIANT_CLASSES[variant]}`}
       >

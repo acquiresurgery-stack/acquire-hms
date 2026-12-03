@@ -63,6 +63,35 @@ import {
   validatePatientAppointmentEditForm,
   resolveDateRangeBounds,
   matchesDateRange,
+  getEffectiveSalesFollowUpDate,
+  isSalesLeadPendingFollowUp,
+  getSalesFollowUpCategory,
+  computeSalesFollowUpSummary,
+  getSalesPendingFollowUpAppointments,
+  filterSalesPendingFollowUps,
+  formatBookedByDisplay,
+  isArrivedOrPostArrivalStatus,
+  getEffectiveSalesFollowUpTime,
+  getEffectiveFollowUpNotes,
+  getFollowUpDueState,
+  isFollowUpDueOrOverdue,
+  getActionablePendingFollowUps,
+  getScheduledFutureFollowUps,
+  getCompletedFollowUps,
+  formatFollowUpTimeDisplay,
+  hasAppointmentReachedArrived,
+  hasAppointmentReachedStage,
+  isStrictScheduledAppointment,
+  matchesReportCardFilter,
+  getCompletedSurgeryRevenueAmount,
+  computeCompletedSurgeryRevenue,
+  computeHospitalReportMetrics,
+  applyReportPopupFilters,
+  filterAppointmentsByDateRange,
+  computePendingArrivalTasks,
+  isAppointmentPendingArrivedUpdate,
+  PENDING_ARRIVED_STATUS_OPTIONS,
+  resolveRecordSource,
 } from './hmsLogic';
 import {
   DEMO_PRIMARY_COMPLAINTS,
@@ -161,6 +190,7 @@ test('SOURCE_LIST and STATUS_LIST match exact requested dropdown options without
     'Arrived',
     'Medication Done',
     'Package Proposal',
+    'Surgery Recommended',
     'Surgery Scheduled',
     'Follow-Up Surgery',
     'Surgery Lost',
@@ -607,7 +637,7 @@ test('Hospital Reports compute Clinical Workflow Breakdown with revenue, Departm
   assert.equal(surgLostStage?.isRevenueStage, false);
   assert.equal(surgLostStage?.revenue, 0);
 
-  assert.equal(formatCurrency(workflow.totalRevenue), '$4,720');
+  assert.equal(formatCurrency(workflow.totalRevenue), '₹4,720');
 
   const deptVolume = computeDepartmentVolumeReport(reportAppointments);
   assert.deepEqual(deptVolume, [
@@ -659,7 +689,7 @@ test('Surgery Budget and Final Surgery Amount currency parsing, validation, inde
     remarks: 'Agreed surgical package budget',
     followUpDate: '',
     surgeryDate: '',
-    surgeryName: '',
+    surgeryName: 'Appendectomy',
     surgeryBudget: '2500',
   });
   assert.equal(Object.keys(validBudgetErrs).length, 0);
@@ -712,8 +742,8 @@ test('Surgery Budget and Final Surgery Amount currency parsing, validation, inde
 
   assert.equal(getAppointmentRevenue(completedApt), 3200.75);
   assert.equal(completedApt.surgeryBudget, 2500);
-  assert.equal(formatCurrency(completedApt.surgeryBudget), '$2,500');
-  assert.equal(formatCurrency(completedApt.finalSurgeryAmount!), '$3,200.75');
+  assert.equal(formatCurrency(completedApt.surgeryBudget), '₹2,500');
+  assert.equal(formatCurrency(completedApt.finalSurgeryAmount!), '₹3,200.75');
 
   const summary = computeSurgeryFinancialSummary([completedApt, proposalApt]);
   assert.deepEqual(summary, {
@@ -1411,7 +1441,7 @@ test('Status-based workflow actions: Surgery Completed closes lead, Package Prop
     remarks: 'All-inclusive cardiac stent package quoted to family.',
     followUpDate: '',
     surgeryDate: '',
-    surgeryName: '',
+    surgeryName: 'Cardiac Stent',
     packageAmount: '3100',
   });
   assert.equal(Object.keys(pkgValid).length, 0);
@@ -2491,5 +2521,1108 @@ test('Sales single Appointments view retains all workflow stages, supports combi
   assert.equal(combined[0].patientId, 'PID-8101');
 });
 
+test('Sales Pending Follow-Up logic categorizes Overdue, Today, and Upcoming leads and handles completion/re-scheduling without mutating clinical stage', () => {
+  const today = '2026-12-15';
+  const overdueApt: Appointment = {
+    ...sampleAppointments[0],
+    id: 'sfu-1',
+    hospitalId: 'hosp-1',
+    patientId: 'PID-9101',
+    patientName: 'Ramesh Overdue',
+    patientMobile: '+91 9811100001',
+    chiefComplaint: 'Gallstones',
+    appointmentDate: '2026-12-10',
+    status: 'Package Proposal',
+    lastFollowUpDate: '2026-12-11',
+    nextFollowUpDate: '2026-12-13',
+    followUpDate: '2026-12-13',
+    followUpRemarks: 'Waiting for family decision',
+    followUpStatus: 'pending',
+    salespersonName: 'Riya Verma',
+  };
 
+  const todayApt: Appointment = {
+    ...sampleAppointments[0],
+    id: 'sfu-2',
+    hospitalId: 'hosp-2',
+    patientId: 'PID-9102',
+    patientName: 'Sneha Today',
+    patientMobile: '+91 9811100002',
+    chiefComplaint: 'Hernia',
+    appointmentDate: '2026-12-12',
+    status: 'Follow Up',
+    followUpDate: '2026-12-15',
+    followUpRemarks: 'Confirm surgery slot',
+    salespersonName: 'Riya Verma',
+  };
 
+  const upcomingApt: Appointment = {
+    ...sampleAppointments[0],
+    id: 'sfu-3',
+    hospitalId: 'hosp-1',
+    patientId: 'PID-9103',
+    patientName: 'Vikram Upcoming',
+    patientMobile: '+91 9811100003',
+    chiefComplaint: 'Piles',
+    appointmentDate: '2026-12-14',
+    status: 'Medication Done',
+    nextFollowUpDate: '2026-12-20',
+    followUpDate: '2026-12-20',
+    followUpRemarks: 'Check medication response',
+    followUpStatus: 'pending',
+    isRevisit: true,
+    previousAppointmentId: 'sfu-1',
+    salespersonName: 'Riya Verma',
+  };
+
+  const completedApt: Appointment = {
+    ...sampleAppointments[0],
+    id: 'sfu-4',
+    patientId: 'PID-9104',
+    patientName: 'Completed Lead',
+    status: 'Surgery Scheduled',
+    followUpDate: '2026-12-14',
+    nextFollowUpDate: '',
+    followUpStatus: 'completed',
+    salespersonName: 'Riya Verma',
+  };
+
+  assert.equal(getEffectiveSalesFollowUpDate(overdueApt), '2026-12-13');
+  assert.equal(getEffectiveSalesFollowUpDate(completedApt), '');
+  assert.equal(isSalesLeadPendingFollowUp(overdueApt), true);
+  assert.equal(isSalesLeadPendingFollowUp(todayApt), true);
+  assert.equal(isSalesLeadPendingFollowUp(upcomingApt), true);
+  assert.equal(isSalesLeadPendingFollowUp(completedApt), false);
+
+  assert.equal(getSalesFollowUpCategory('2026-12-13', today), 'overdue');
+  assert.equal(getSalesFollowUpCategory('2026-12-15', today), 'today');
+  assert.equal(getSalesFollowUpCategory('2026-12-20', today), 'upcoming');
+
+  const all = [upcomingApt, completedApt, todayApt, overdueApt];
+  assert.deepEqual(computeSalesFollowUpSummary(all, today), {
+    totalPending: 3,
+    overdue: 1,
+    today: 1,
+    upcoming: 1,
+  });
+
+  // Sorted Overdue -> Today -> Upcoming
+  const ordered = getSalesPendingFollowUpAppointments(all, today);
+  assert.deepEqual(
+    ordered.map((a) => a.id),
+    ['sfu-1', 'sfu-2', 'sfu-3']
+  );
+
+  // If completed lead gets a new nextFollowUpDate & status returns to pending, it re-enters queue without losing clinical stage
+  const rescheduledAfterComplete: Appointment = {
+    ...completedApt,
+    nextFollowUpDate: '2026-12-18',
+    followUpDate: '2026-12-18',
+    followUpStatus: 'pending',
+  };
+  assert.equal(isSalesLeadPendingFollowUp(rescheduledAfterComplete), true);
+  assert.equal(rescheduledAfterComplete.status, 'Surgery Scheduled');
+
+  // Filtering by Category + Hospital + Stage + VisitType + Date Range + Search
+  const filteredOverdue = filterSalesPendingFollowUps(all, {
+    todayDate: today,
+    categories: ['overdue'],
+    hospitalFilter: 'hosp-1',
+    stages: ['Package Proposal'],
+    hospitals: sampleHospitals,
+  });
+  assert.deepEqual(
+    filteredOverdue.map((a) => a.id),
+    ['sfu-1']
+  );
+
+  const filteredUpcomingRevisit = filterSalesPendingFollowUps(all, {
+    todayDate: today,
+    visitTypes: ['Revisit'],
+    followUpDateStart: '2026-12-16',
+    followUpDateEnd: '2026-12-25',
+    searchTerm: 'medication response',
+    hospitals: sampleHospitals,
+  });
+  assert.deepEqual(
+    filteredUpcomingRevisit.map((a) => a.id),
+    ['sfu-3']
+  );
+});
+
+test('formatBookedByDisplay implements role-based display rules for Booked By column across dashboards', () => {
+  const salesApt: Appointment = {
+    ...sampleAppointments[0],
+    bookedBy: 'Rahul Verma',
+    salespersonName: 'Rahul Verma',
+    bookedByRole: 'Sales Team',
+  };
+
+  const frontDeskApt: Appointment = {
+    ...sampleAppointments[0],
+    bookedBy: 'Priya Nair',
+    bookedByRole: 'Front Office',
+  };
+
+  const hospitalAdminApt: Appointment = {
+    ...sampleAppointments[0],
+    bookedBy: 'Dr. Rao Admin',
+    bookedByRole: 'Hospital Admin',
+  };
+
+  const masterAdminApt: Appointment = {
+    ...sampleAppointments[0],
+    bookedBy: 'Master Admin',
+    bookedByRole: 'Admin',
+  };
+
+  const acquireOpdApt: Appointment = {
+    ...sampleAppointments[0],
+    bookedBy: 'Acquire OPD Team',
+    bookedByRole: 'Acquire OPD Team',
+    acquireOpdMemberName: 'Karthik Rao',
+  };
+
+  // 1. Salesperson booking scenario:
+  // Sales & Master Admin see salesperson's name
+  assert.equal(formatBookedByDisplay(salesApt, [], [], null, 'sales'), 'Rahul Verma');
+  assert.equal(formatBookedByDisplay(salesApt, [], [], null, 'admin'), 'Rahul Verma');
+  // Front Desk & Hospital Admin see 'Acquire OPD'
+  assert.equal(formatBookedByDisplay(salesApt, [], [], null, 'front_desk'), 'Acquire OPD');
+  assert.equal(formatBookedByDisplay(salesApt, [], [], null, 'hospital_admin'), 'Acquire OPD');
+
+  // 2. Front Desk booking scenario: all see 'Front Desk'
+  assert.equal(formatBookedByDisplay(frontDeskApt, [], [], null, 'sales'), 'Front Desk');
+  assert.equal(formatBookedByDisplay(frontDeskApt, [], [], null, 'admin'), 'Front Desk');
+  assert.equal(formatBookedByDisplay(frontDeskApt, [], [], null, 'front_desk'), 'Front Desk');
+  assert.equal(formatBookedByDisplay(frontDeskApt, [], [], null, 'hospital_admin'), 'Front Desk');
+
+  // 3. Hospital Admin booking scenario: all see 'Hospital Admin'
+  assert.equal(formatBookedByDisplay(hospitalAdminApt, [], [], null, 'sales'), 'Hospital Admin');
+  assert.equal(formatBookedByDisplay(hospitalAdminApt, [], [], null, 'admin'), 'Hospital Admin');
+  assert.equal(formatBookedByDisplay(hospitalAdminApt, [], [], null, 'front_desk'), 'Hospital Admin');
+
+  // 4. Master Admin booking scenario: all see 'Master Admin'
+  assert.equal(formatBookedByDisplay(masterAdminApt, [], [], null, 'sales'), 'Master Admin');
+  assert.equal(formatBookedByDisplay(masterAdminApt, [], [], null, 'admin'), 'Master Admin');
+  assert.equal(formatBookedByDisplay(masterAdminApt, [], [], null, 'front_desk'), 'Master Admin');
+
+  // 5. Acquire OPD booking scenario: all see 'Acquire OPD'
+  assert.equal(formatBookedByDisplay(acquireOpdApt, [], [], null, 'sales'), 'Acquire OPD');
+  assert.equal(formatBookedByDisplay(acquireOpdApt, [], [], null, 'admin'), 'Acquire OPD');
+  assert.equal(formatBookedByDisplay(acquireOpdApt, [], [], null, 'front_desk'), 'Acquire OPD');
+});
+
+test('validateStatusUpdateForm enforces exact per-popup rules for Package Proposal, Surgery Recommended, Surgery Scheduled, Surgery Cancelled, and Surgery Completed', () => {
+  // 1. Package Proposal: requires packageAmount, surgeryName, remarks; followUpDate optional
+  const pkgMissing = validateStatusUpdateForm({
+    status: 'Package Proposal',
+    remarks: '',
+    followUpDate: '',
+    surgeryDate: '',
+    surgeryName: '',
+    packageAmount: '',
+  });
+  assert.ok(pkgMissing.packageAmount);
+  assert.ok(pkgMissing.surgeryName);
+  assert.ok(pkgMissing.remarks);
+
+  const pkgValid = validateStatusUpdateForm({
+    status: 'Package Proposal',
+    remarks: 'Quoted laparoscopic hernia repair',
+    followUpDate: '',
+    surgeryDate: '',
+    surgeryName: 'Laparoscopic Hernia Repair',
+    packageAmount: '3200',
+  });
+  assert.equal(Object.keys(pkgValid).length, 0);
+
+  // 2. Surgery Recommended: requires surgeryName and remarks; followUpDate optional
+  const recMissing = validateStatusUpdateForm({
+    status: 'Surgery Recommended',
+    remarks: '',
+    followUpDate: '',
+    surgeryDate: '',
+    surgeryName: '',
+  });
+  assert.ok(recMissing.surgeryName);
+  assert.ok(recMissing.remarks);
+
+  const recValid = validateStatusUpdateForm({
+    status: 'Surgery Recommended',
+    remarks: 'Recommended PPH procedure after clinical review',
+    followUpDate: '2026-12-15',
+    surgeryDate: '',
+    surgeryName: 'Laser Piles Surgery',
+  });
+  assert.equal(Object.keys(recValid).length, 0);
+
+  // 3. Surgery Scheduled: requires packageAmount, surgeryName, surgeryDate, remarks
+  const schedMissing = validateStatusUpdateForm({
+    status: 'Surgery Scheduled',
+    remarks: '',
+    followUpDate: '',
+    surgeryDate: '',
+    surgeryName: '',
+    packageAmount: '',
+  });
+  assert.ok(schedMissing.packageAmount);
+  assert.ok(schedMissing.surgeryName);
+  assert.ok(schedMissing.surgeryDate);
+  assert.ok(schedMissing.remarks);
+
+  const schedValid = validateStatusUpdateForm({
+    status: 'Surgery Scheduled',
+    remarks: 'OT confirmed for morning slot',
+    followUpDate: '',
+    surgeryDate: '2026-12-20',
+    surgeryName: 'Laparoscopic Hernia Repair',
+    packageAmount: '3200',
+  });
+  assert.equal(Object.keys(schedValid).length, 0);
+
+  // 4. Surgery Cancelled: requires cancellationReason (+ custom text if Other), does NOT require remarks
+  const cancelMissing = validateStatusUpdateForm({
+    status: 'Surgery Cancelled',
+    remarks: '',
+    followUpDate: '',
+    surgeryDate: '',
+    surgeryName: '',
+    cancellationReason: 'Other Reason',
+    otherCancellationReason: '',
+  });
+  assert.ok(cancelMissing.otherCancellationReason);
+  assert.equal(cancelMissing.remarks, undefined);
+
+  const cancelValid = validateStatusUpdateForm({
+    status: 'Surgery Cancelled',
+    remarks: '',
+    followUpDate: '',
+    surgeryDate: '',
+    surgeryName: '',
+    cancellationReason: 'Cost / Financial Constraint',
+  });
+  assert.equal(Object.keys(cancelValid).length, 0);
+
+  // 5. Surgery Completed: requires ONLY Discharge Total Amount (finalSurgeryAmount), does NOT require remarks
+  const completedMissing = validateStatusUpdateForm({
+    status: 'Surgery Completed',
+    remarks: '',
+    followUpDate: '',
+    surgeryDate: '',
+    surgeryName: '',
+    finalSurgeryAmount: '',
+  });
+  assert.ok(completedMissing.finalSurgeryAmount);
+  assert.equal(completedMissing.remarks, undefined);
+
+  const completedValid = validateStatusUpdateForm({
+    status: 'Surgery Completed',
+    remarks: '',
+    followUpDate: '',
+    surgeryDate: '',
+    surgeryName: '',
+    finalSurgeryAmount: '4500',
+  });
+  assert.equal(Object.keys(completedValid).length, 0);
+
+  // Surgery Recommended stays visible in Arrived Patients workflow
+  assert.equal(isArrivedOrPostArrivalStatus('Surgery Recommended'), true);
+});
+
+test('validateStatusUpdateForm enforces Follow-Up Date, Follow-Up Time, and Follow-Up Notes for Follow Up / Follow-Up', () => {
+  const missingFollowUp = validateStatusUpdateForm({
+    status: 'Follow Up',
+    remarks: '',
+    followUpDate: '',
+    followUpTime: '',
+    followUpNotes: '',
+    surgeryDate: '',
+    surgeryName: '',
+  });
+  assert.ok(missingFollowUp.followUpDate);
+  assert.ok(missingFollowUp.followUpTime);
+  assert.ok(missingFollowUp.remarks);
+
+  const missingFollowUpHyphen = validateStatusUpdateForm({
+    status: 'Follow-Up',
+    remarks: '',
+    followUpDate: '2026-12-16',
+    followUpTime: '',
+    followUpNotes: '   ',
+    surgeryDate: '',
+    surgeryName: '',
+  });
+  assert.equal(missingFollowUpHyphen.followUpDate, undefined);
+  assert.ok(missingFollowUpHyphen.followUpTime);
+  assert.ok(missingFollowUpHyphen.remarks);
+
+  const validFollowUp = validateStatusUpdateForm({
+    status: 'Follow-Up',
+    remarks: '',
+    followUpDate: '2026-12-16',
+    followUpTime: '14:30',
+    followUpNotes: 'Call patient to confirm pre-op reports',
+    surgeryDate: '',
+    surgeryName: '',
+  });
+  assert.equal(Object.keys(validFollowUp).length, 0);
+});
+
+test('local-timezone Pending Follow-Up automation distinguishes overdue, due now, scheduled future, and completed without treating future items as overdue', () => {
+  // Local reference clock: 2026-12-15 11:00:00
+  const now = new Date(2026, 11, 15, 11, 0, 0, 0);
+
+  const overduePastDay: Appointment = {
+    ...sampleAppointments[0],
+    id: 'fu-overdue-day',
+    patientName: 'Asha PastDay',
+    followUpDate: '2026-12-14',
+    followUpTime: '16:00',
+    followUpNotes: 'Missed yesterday evening call',
+    followUpStatus: 'pending',
+  };
+
+  const dueTodayPastTime: Appointment = {
+    ...sampleAppointments[0],
+    id: 'fu-due-today',
+    patientName: 'Bala DueNow',
+    followUpDate: '2026-12-15',
+    followUpTime: '09:30',
+    followUpNotes: 'Morning report check',
+    followUpStatus: 'pending',
+  };
+
+  const dueTodayExactTime: Appointment = {
+    ...sampleAppointments[0],
+    id: 'fu-due-exact',
+    patientName: 'Charu ExactTime',
+    followUpDate: '2026-12-15',
+    followUpTime: '11:00',
+    followUpNotes: 'Exact scheduled minute',
+    followUpStatus: 'pending',
+  };
+
+  const scheduledTodayLaterTime: Appointment = {
+    ...sampleAppointments[0],
+    id: 'fu-scheduled-later-today',
+    patientName: 'Deepak LaterToday',
+    followUpDate: '2026-12-15',
+    followUpTime: '17:30',
+    followUpNotes: 'Call after 5:30 PM',
+    followUpStatus: 'pending',
+  };
+
+  const scheduledFutureDay: Appointment = {
+    ...sampleAppointments[0],
+    id: 'fu-scheduled-future',
+    patientName: 'Esha FutureDay',
+    followUpDate: '2026-12-18',
+    followUpTime: '10:00',
+    followUpNotes: 'Post-scan check',
+    followUpStatus: 'pending',
+  };
+
+  const completedFollowUp: Appointment = {
+    ...sampleAppointments[0],
+    id: 'fu-completed',
+    patientName: 'Farhan Completed',
+    followUpDate: '2026-12-14',
+    followUpTime: '10:00',
+    followUpNotes: 'Patient confirmed admission',
+    followUpStatus: 'completed',
+    followUpCompletedAt: '2026-12-15T04:00:00.000Z',
+  };
+
+  assert.equal(getFollowUpDueState(overduePastDay, now), 'overdue');
+  assert.equal(getFollowUpDueState(dueTodayPastTime, now), 'due');
+  assert.equal(getFollowUpDueState(dueTodayExactTime, now), 'due');
+  assert.equal(getFollowUpDueState(scheduledTodayLaterTime, now), 'scheduled');
+  assert.equal(getFollowUpDueState(scheduledFutureDay, now), 'scheduled');
+  assert.equal(getFollowUpDueState(completedFollowUp, now), 'completed');
+
+  assert.equal(isFollowUpDueOrOverdue(overduePastDay, now), true);
+  assert.equal(isFollowUpDueOrOverdue(dueTodayPastTime, now), true);
+  assert.equal(isFollowUpDueOrOverdue(scheduledTodayLaterTime, now), false);
+  assert.equal(isFollowUpDueOrOverdue(scheduledFutureDay, now), false);
+  assert.equal(isFollowUpDueOrOverdue(completedFollowUp, now), false);
+
+  const all = [
+    scheduledFutureDay,
+    completedFollowUp,
+    scheduledTodayLaterTime,
+    dueTodayExactTime,
+    overduePastDay,
+    dueTodayPastTime,
+  ];
+
+  assert.deepEqual(
+    getActionablePendingFollowUps(all, now).map((a) => a.id),
+    ['fu-overdue-day', 'fu-due-today', 'fu-due-exact']
+  );
+  assert.deepEqual(
+    getScheduledFutureFollowUps(all, now).map((a) => a.id),
+    ['fu-scheduled-later-today', 'fu-scheduled-future']
+  );
+  assert.deepEqual(
+    getCompletedFollowUps(all).map((a) => a.id),
+    ['fu-completed']
+  );
+
+  // Advance clock past 17:30 on 2026-12-15 -> scheduledTodayLaterTime automatically becomes due
+  const eveningNow = new Date(2026, 11, 15, 17, 35, 0, 0);
+  assert.equal(getFollowUpDueState(scheduledTodayLaterTime, eveningNow), 'due');
+  assert.deepEqual(
+    getActionablePendingFollowUps(all, eveningNow).map((a) => a.id),
+    ['fu-overdue-day', 'fu-due-today', 'fu-due-exact', 'fu-scheduled-later-today']
+  );
+
+  // Formatting & effective note/time helpers
+  assert.equal(getEffectiveSalesFollowUpTime(dueTodayPastTime), '09:30');
+  assert.equal(formatFollowUpTimeDisplay('17:30'), '05:30 PM');
+  assert.equal(getEffectiveFollowUpNotes(dueTodayPastTime), 'Morning report check');
+
+  // Time-aware Sales summary keeps future time on same day in 'upcoming' until time arrives
+  assert.equal(getSalesFollowUpCategory('2026-12-15', '2026-12-15', '17:30', now), 'upcoming');
+  assert.equal(getSalesFollowUpCategory('2026-12-15', '2026-12-15', '09:30', now), 'today');
+  assert.deepEqual(computeSalesFollowUpSummary(all, '2026-12-15', now), {
+    totalPending: 5,
+    overdue: 1,
+    today: 2,
+    upcoming: 2,
+  });
+});
+
+test('RNR follow-ups remain visible, Follow Up status falls back to appointmentDate, and cancelled/not-arrived are excluded', () => {
+  const now = new Date(2026, 11, 15, 14, 0, 0, 0);
+
+  const rnrStillPending: Appointment = {
+    ...sampleAppointments[0],
+    id: 'fu-rnr-pending',
+    status: 'Package Proposal',
+    confirmationStatus: 'RNR',
+    followUpDate: '2026-12-15',
+    followUpTime: '11:00',
+    followUpNotes: 'Patient did not pick up first call',
+    followUpStatus: 'pending',
+  };
+
+  const followUpStatusWithoutExplicitDate: Appointment = {
+    ...sampleAppointments[0],
+    id: 'fu-status-fallback',
+    status: 'Follow Up',
+    appointmentDate: '2026-12-14',
+    followUpDate: '',
+    nextFollowUpDate: '',
+    followUpStatus: undefined,
+  };
+
+  const cancelledFollowUp: Appointment = {
+    ...sampleAppointments[0],
+    id: 'fu-cancelled',
+    status: 'Cancelled',
+    followUpDate: '2026-12-14',
+    followUpStatus: 'pending',
+  };
+
+  const surgeryCancelledFollowUp: Appointment = {
+    ...sampleAppointments[0],
+    id: 'fu-surgery-cancelled',
+    status: 'Surgery Cancelled',
+    followUpDate: '2026-12-14',
+    followUpStatus: 'pending',
+  };
+
+  const notArrivedFollowUp: Appointment = {
+    ...sampleAppointments[0],
+    id: 'fu-not-arrived',
+    status: 'Not Arrived',
+    followUpDate: '2026-12-14',
+    followUpStatus: 'pending',
+  };
+
+  assert.equal(getFollowUpDueState(rnrStillPending, now), 'due');
+  assert.equal(getFollowUpDueState(followUpStatusWithoutExplicitDate, now), 'overdue');
+  assert.equal(getFollowUpDueState(cancelledFollowUp, now), 'none');
+  assert.equal(getFollowUpDueState(surgeryCancelledFollowUp, now), 'none');
+  assert.equal(getFollowUpDueState(notArrivedFollowUp, now), 'none');
+
+  const actionableIds = getActionablePendingFollowUps(
+    [
+      rnrStillPending,
+      followUpStatusWithoutExplicitDate,
+      cancelledFollowUp,
+      surgeryCancelledFollowUp,
+      notArrivedFollowUp,
+    ],
+    now
+  ).map((a) => a.id);
+
+  assert.deepEqual(actionableIds, ['fu-status-fallback', 'fu-rnr-pending']);
+});
+
+test('Hospital Reports exact card counts, stage progression retention, strict completed revenue, and popup filter locking', () => {
+  const baseDate = '2026-12-01';
+  const makeApt = (id: string, overrides: Partial<Appointment>): Appointment => ({
+    ...sampleAppointments[0],
+    id,
+    hospitalId: 'hosp-1',
+    patientId: `PID-${id}`,
+    patientName: `Patient ${id}`,
+    patientMobile: `+91 90000000${id.slice(-2).padStart(2, '0')}`,
+    appointmentDate: baseDate,
+    appointmentTime: '10:00 AM',
+    bookingSource: 'Google / YouTube / Website',
+    status: 'Scheduled',
+    registrationCompleted: false,
+    arrivedAt: '',
+    arrivalDate: '',
+    registeredAt: '',
+    leadClosedAt: '',
+    packageAmount: null,
+    surgeryBudget: null,
+    finalSurgeryAmount: null,
+    statusHistory: [],
+    ...overrides,
+  });
+
+  // 1. Pure Scheduled (never arrived)
+  const pureScheduled = makeApt('r-sched', {
+    status: 'Scheduled',
+    bookedByRole: 'Sales Team',
+    salespersonName: 'Riya Verma',
+    bookedBy: 'Riya Verma',
+    statusHistory: [
+      {
+        status: 'Scheduled',
+        actionType: 'booking',
+        timestamp: '2026-12-01T08:00:00Z',
+        updatedBy: 'Riya Verma',
+        remarks: 'Booked',
+      },
+    ],
+  });
+
+  // 2. Not Arrived (excluded from both Total Scheduled and Total Arrived)
+  const notArrived = makeApt('r-na', {
+    status: 'Not Arrived',
+    statusHistory: [
+      {
+        status: 'Scheduled',
+        actionType: 'booking',
+        timestamp: '2026-12-01T08:00:00Z',
+        updatedBy: 'Front Desk',
+        remarks: 'Booked',
+      },
+      {
+        status: 'Not Arrived',
+        actionType: 'arrival',
+        timestamp: '2026-12-01T11:00:00Z',
+        updatedBy: 'Front Desk',
+        remarks: 'No show',
+      },
+    ],
+  });
+
+  // 3. Arrived only
+  const arrivedOnly = makeApt('r-arr', {
+    status: 'Arrived',
+    registrationCompleted: true,
+    arrivedAt: '2026-12-01T09:50:00Z',
+    statusHistory: [
+      {
+        status: 'Scheduled',
+        actionType: 'booking',
+        timestamp: '2026-12-01T08:00:00Z',
+        updatedBy: 'Front Desk',
+        remarks: 'Booked',
+      },
+      {
+        status: 'Arrived',
+        actionType: 'registration_arrival',
+        timestamp: '2026-12-01T09:50:00Z',
+        updatedBy: 'Front Desk',
+        remarks: 'Arrived',
+      },
+    ],
+  });
+
+  // 4. Medication Done (must still count in Total Arrived, excluded from Scheduled)
+  const medicationDone = makeApt('r-med', {
+    status: 'Medication Done',
+    registrationCompleted: true,
+    arrivedAt: '2026-12-01T09:40:00Z',
+    statusHistory: [
+      { status: 'Arrived', timestamp: '2026-12-01T09:40:00Z', updatedBy: 'FD', remarks: 'Arrived' },
+      {
+        status: 'Medication Done',
+        timestamp: '2026-12-01T10:15:00Z',
+        updatedBy: 'Dr. Warren',
+        remarks: 'Meds prescribed',
+      },
+    ],
+  });
+
+  // 5. Package Proposal -> Surgery Recommended -> Surgery Scheduled (package budget 45000 MUST NOT count in Total Revenue)
+  const surgeryScheduled = makeApt('r-ssched', {
+    status: 'Surgery Scheduled',
+    registrationCompleted: true,
+    arrivedAt: '2026-12-01T09:30:00Z',
+    packageAmount: 45000,
+    surgeryBudget: 45000,
+    surgeryName: 'Laparoscopic Cholecystectomy',
+    bookingSource: 'FB / Insta / WhatsApp',
+    statusHistory: [
+      { status: 'Arrived', timestamp: '2026-12-01T09:30:00Z', updatedBy: 'FD', remarks: 'Arrived' },
+      {
+        status: 'Package Proposal',
+        timestamp: '2026-12-01T10:00:00Z',
+        updatedBy: 'FD',
+        remarks: 'Quoted',
+      },
+      {
+        status: 'Surgery Recommended',
+        timestamp: '2026-12-01T10:10:00Z',
+        updatedBy: 'Dr. Vance',
+        remarks: 'Recommended',
+      },
+      {
+        status: 'Surgery Scheduled',
+        timestamp: '2026-12-01T10:20:00Z',
+        updatedBy: 'FD',
+        remarks: 'Scheduled',
+      },
+    ],
+  });
+
+  // 6. Surgery Completed (progressed from Package Proposal -> Surgery Scheduled -> Surgery Completed, finalSurgeryAmount 68500)
+  const surgeryCompleted = makeApt('r-scomp', {
+    patientId: 'PID-r-sched', // Revisit for same patient as pureScheduled! Must count as separate visit.
+    patientName: 'Patient r-sched',
+    patientMobile: pureScheduled.patientMobile,
+    isRevisit: true,
+    previousAppointmentId: 'r-sched',
+    status: 'Surgery Completed',
+    registrationCompleted: true,
+    arrivedAt: '2026-12-02T09:00:00Z',
+    appointmentDate: '2026-12-02',
+    packageAmount: 60000,
+    surgeryBudget: 60000,
+    finalSurgeryAmount: 68500,
+    surgeryName: 'Hernia Mesh Repair',
+    leadClosedAt: '2026-12-02T17:00:00Z',
+    statusHistory: [
+      { status: 'Arrived', timestamp: '2026-12-02T09:00:00Z', updatedBy: 'FD', remarks: 'Arrived' },
+      {
+        status: 'Package Proposal',
+        timestamp: '2026-12-02T10:00:00Z',
+        updatedBy: 'FD',
+        remarks: 'Package shared',
+      },
+      {
+        status: 'Surgery Scheduled',
+        timestamp: '2026-12-02T11:00:00Z',
+        updatedBy: 'FD',
+        remarks: 'Scheduled',
+      },
+      {
+        status: 'Surgery Completed',
+        timestamp: '2026-12-02T17:00:00Z',
+        updatedBy: 'FD',
+        remarks: 'Completed',
+      },
+    ],
+  });
+
+  // 7. Surgery Cancelled (after Surgery Recommended & Package Proposal - revenue MUST be 0 / excluded)
+  const surgeryCancelled = makeApt('r-scanc', {
+    status: 'Surgery Cancelled',
+    registrationCompleted: true,
+    arrivedAt: '2026-12-01T09:10:00Z',
+    packageAmount: 50000,
+    finalSurgeryAmount: 50000, // Even if stale field exists, cancelled MUST NOT count in revenue
+    statusHistory: [
+      { status: 'Arrived', timestamp: '2026-12-01T09:10:00Z', updatedBy: 'FD', remarks: 'Arrived' },
+      {
+        status: 'Package Proposal',
+        timestamp: '2026-12-01T09:30:00Z',
+        updatedBy: 'FD',
+        remarks: 'Proposal',
+      },
+      {
+        status: 'Surgery Recommended',
+        timestamp: '2026-12-01T09:40:00Z',
+        updatedBy: 'Dr. Vance',
+        remarks: 'Recommended',
+      },
+      {
+        status: 'Surgery Cancelled',
+        timestamp: '2026-12-01T12:00:00Z',
+        updatedBy: 'FD',
+        remarks: 'Cancelled',
+      },
+    ],
+  });
+
+  // 8. Surgery Lost (after Arrival -> must still count in Total Arrived, revenue MUST be 0)
+  const surgeryLost = makeApt('r-slost', {
+    status: 'Surgery Lost',
+    registrationCompleted: true,
+    arrivedAt: '2026-12-01T09:05:00Z',
+    statusHistory: [
+      { status: 'Arrived', timestamp: '2026-12-01T09:05:00Z', updatedBy: 'FD', remarks: 'Arrived' },
+      { status: 'Surgery Lost', timestamp: '2026-12-01T12:00:00Z', updatedBy: 'FD', remarks: 'Lost' },
+    ],
+  });
+
+  // Include duplicate ID record for surgeryCompleted to confirm deduplication by apt.id
+  const duplicateCompleted = { ...surgeryCompleted };
+
+  const dataset = [
+    pureScheduled,
+    notArrived,
+    arrivedOnly,
+    medicationDone,
+    surgeryScheduled,
+    surgeryCompleted,
+    duplicateCompleted,
+    surgeryCancelled,
+    surgeryLost,
+  ];
+
+  // Assert stage checks
+  assert.equal(isStrictScheduledAppointment(pureScheduled), true);
+  assert.equal(isStrictScheduledAppointment(notArrived), false);
+  assert.equal(isStrictScheduledAppointment(arrivedOnly), false);
+  assert.equal(hasAppointmentReachedArrived(notArrived), false);
+  assert.equal(hasAppointmentReachedArrived(arrivedOnly), true);
+  assert.equal(hasAppointmentReachedArrived(medicationDone), true);
+  assert.equal(hasAppointmentReachedArrived(surgeryCompleted), true);
+  assert.equal(hasAppointmentReachedArrived(surgeryCancelled), true);
+  assert.equal(hasAppointmentReachedArrived(surgeryLost), true);
+  assert.equal(hasAppointmentReachedStage(surgeryScheduled, 'Package Proposal'), true);
+  assert.equal(hasAppointmentReachedStage(surgeryScheduled, 'Surgery Recommended'), true);
+  assert.equal(hasAppointmentReachedStage(surgeryScheduled, 'Surgery Scheduled'), true);
+
+  // Assert exact counts
+  const metrics = computeHospitalReportMetrics(dataset);
+  assert.deepEqual(metrics.counts, {
+    scheduled: 1, // pureScheduled only
+    arrived: 6, // arrivedOnly, medicationDone, surgeryScheduled, surgeryCompleted (deduped), surgeryCancelled, surgeryLost
+    surgery_scheduled: 2, // surgeryScheduled, surgeryCompleted
+    surgery_completed: 1, // surgeryCompleted (deduped)
+    surgery_recommended: 2, // surgeryScheduled, surgeryCancelled
+    package_proposal: 3, // surgeryScheduled, surgeryCompleted, surgeryCancelled
+  });
+
+  // Assert Total Revenue strictly sums only completed surgeries' finalSurgeryAmount (deduplicated)
+  assert.equal(metrics.totalRevenue, 68500);
+  assert.equal(metrics.completedRevenueCount, 1);
+  assert.equal(formatCurrency(metrics.totalRevenue), '₹68,500');
+  assert.equal(getCompletedSurgeryRevenueAmount(surgeryCompleted), 68500);
+  assert.equal(getCompletedSurgeryRevenueAmount(surgeryScheduled), null);
+  assert.equal(getCompletedSurgeryRevenueAmount(surgeryCancelled), null);
+  assert.equal(getCompletedSurgeryRevenueAmount(surgeryLost), null);
+  assert.equal(getCompletedSurgeryRevenueAmount(arrivedOnly), null);
+
+  // Assert popup filtering applies card filter + additional filters cleanly and never loses card filter on reset
+  const arrivedFilteredBySource = applyReportPopupFilters(dataset, 'arrived', {
+    sourceFilter: 'FB / Insta / WhatsApp',
+    allAppointments: dataset,
+  });
+  assert.deepEqual(
+    arrivedFilteredBySource.map((a) => a.id),
+    ['r-ssched']
+  );
+
+  // Clearing additional filters keeps 'arrived' card filter locked (does NOT include pureScheduled or notArrived)
+  const arrivedAfterClearAdditional = applyReportPopupFilters(dataset, 'arrived', {
+    allAppointments: dataset,
+  });
+  assert.equal(arrivedAfterClearAdditional.length, 6);
+  assert.equal(matchesReportCardFilter(pureScheduled, 'arrived'), false);
+  assert.equal(matchesReportCardFilter(notArrived, 'arrived'), false);
+
+  // Visit type Revisit filtering in popup works across revisits
+  const completedRevisits = applyReportPopupFilters(dataset, 'surgery_completed', {
+    visitTypeFilter: 'Revisit',
+    allAppointments: dataset,
+  });
+  assert.deepEqual(
+    completedRevisits.map((a) => a.id),
+    ['r-scomp']
+  );
+
+  // Booked By visibility rules (Hospital Admin sees Acquire OPD for Sales; Master Admin sees Riya Verma)
+  assert.equal(
+    formatBookedByDisplay(pureScheduled, dataset, sampleHospitals, null, 'hospital_admin'),
+    'Acquire OPD'
+  );
+  assert.equal(
+    formatBookedByDisplay(pureScheduled, dataset, sampleHospitals, null, 'admin'),
+    'Riya Verma'
+  );
+});
+
+test('filterAppointmentsByDateRange preserves defaults, handles bounds, and keeps card counts matched 1:1 with popup records', () => {
+  const todayDate = '2026-12-03';
+  const makeOverviewApt = (
+    id: string,
+    appointmentDate: string,
+    status: Appointment['status'],
+    createdAt = '2026-12-01T09:00:00Z'
+  ): Appointment => ({
+    ...sampleAppointments[0],
+    id,
+    hospitalId: 'hosp-1',
+    patientId: `PID-${id}`,
+    patientName: `Patient ${id}`,
+    patientMobile: `+91 98000000${id}`,
+    appointmentDate,
+    status,
+    createdAt,
+  });
+
+  const apts: Appointment[] = [
+    makeOverviewApt('01', '2026-11-28', 'Scheduled'),
+    makeOverviewApt('02', '2026-12-01', 'Arrived'),
+    makeOverviewApt('03', todayDate, 'Scheduled'),
+    makeOverviewApt('04', todayDate, 'Surgery Scheduled'),
+    makeOverviewApt('05', '2026-12-05', 'Surgery Completed'),
+    makeOverviewApt('06', '', 'Follow Up', '2026-12-02T10:00:00Z'), // falls back to createdAt bookingDate (2026-12-02)
+  ];
+
+  // 1. Empty bounds preserve all appointments (default Overview behavior)
+  assert.equal(filterAppointmentsByDateRange(apts, '', '').length, 6);
+
+  // 2. Inclusive start & end range filters accurately using appointmentDate & bookingDate fallback
+  const decRange = filterAppointmentsByDateRange(apts, '2026-12-01', '2026-12-03');
+  assert.deepEqual(
+    decRange.map((a) => a.id),
+    ['02', '03', '04', '06']
+  );
+
+  // 3. Reversed bounds (start > end) are automatically normalized cleanly
+  const reversedRange = filterAppointmentsByDateRange(apts, '2026-12-03', '2026-12-01');
+  assert.deepEqual(
+    reversedRange.map((a) => a.id),
+    ['02', '03', '04', '06']
+  );
+
+  // 4. Open-ended bounds (start only / end only)
+  assert.deepEqual(
+    filterAppointmentsByDateRange(apts, '2026-12-03', '').map((a) => a.id),
+    ['03', '04', '05']
+  );
+  assert.deepEqual(
+    filterAppointmentsByDateRange(apts, '', '2026-12-01').map((a) => a.id),
+    ['01', '02']
+  );
+
+  // 5. Hospital card counts and popup records stay matched 1:1 after applying date range filter
+  const filteredCounts = getHospitalCardCounts(decRange, todayDate);
+  assert.deepEqual(filteredCounts, {
+    today: 2,
+    Scheduled: 1,
+    Arrived: 1,
+    'Medication Done': 0,
+    'Follow Up': 1,
+    'Surgery Scheduled': 1,
+    'Surgery Completed': 0,
+    Cancelled: 0,
+  });
+
+  assert.equal(filterHospitalQueue(decRange, 'today', todayDate).length, filteredCounts.today);
+  assert.equal(filterHospitalQueue(decRange, 'Scheduled', todayDate).length, filteredCounts.Scheduled);
+  assert.equal(filterHospitalQueue(decRange, 'Arrived', todayDate).length, filteredCounts.Arrived);
+  assert.equal(filterHospitalQueue(decRange, 'Follow Up', todayDate).length, filteredCounts['Follow Up']);
+  assert.equal(
+    filterHospitalQueue(decRange, 'Surgery Scheduled', todayDate).length,
+    filteredCounts['Surgery Scheduled']
+  );
+  assert.equal(
+    filterHospitalQueue(decRange, 'Surgery Completed', todayDate).length,
+    filteredCounts['Surgery Completed']
+  );
+});
+
+test('computePendingArrivalTasks includes ONLY Arrived appointments with role scoping, metadata, and auto-removal', () => {
+  const todayDate = '2026-12-03';
+  const makePendingApt = (
+    id: string,
+    appointmentDate: string,
+    status: Appointment['status'],
+    overrides: Partial<Appointment> = {}
+  ): Appointment => ({
+    ...sampleAppointments[0],
+    id,
+    hospitalId: 'hosp-1',
+    patientId: `PID-${id}`,
+    patientName: `Patient ${id}`,
+    patientMobile: `+91 98111111${id}`,
+    appointmentDate,
+    appointmentTime: '10:30 AM',
+    bookingSource: 'Google',
+    chiefComplaint: 'Hernia Consultation',
+    status,
+    registrationCompleted: true,
+    bookedByUserId: 'sales-1',
+    salespersonName: 'Riya Verma',
+    ...overrides,
+  });
+
+  const dataset: Appointment[] = [
+    // Arrived (hosp-1, sales-1) -> INCLUDED
+    makePendingApt('01', '2026-12-02', 'Arrived'),
+    // Arrived (hosp-2, sales-2) -> INCLUDED for admin & hosp-2
+    makePendingApt('02', '2026-12-03', 'Arrived', {
+      hospitalId: 'hosp-2',
+      bookedByUserId: 'sales-2',
+      salespersonName: 'Vikram',
+      chiefComplaint: 'Cataract Evaluation',
+      bookingSource: 'YouTube',
+    }),
+    // Arrived revisit (hosp-1, sales-1) -> INCLUDED
+    makePendingApt('03', '2026-12-04', 'Arrived', {
+      patientId: 'PID-01',
+      patientMobile: '+91 9811111101',
+      isRevisit: true,
+    }),
+    // Scheduled (today/tomorrow/overdue) -> MUST BE EXCLUDED
+    makePendingApt('04', '2026-12-03', 'Scheduled', { registrationCompleted: false }),
+    makePendingApt('05', '2026-12-04', 'Scheduled', { registrationCompleted: false }),
+    // Moved to other workflow statuses -> MUST BE EXCLUDED
+    makePendingApt('06', '2026-12-03', 'Medication Done'),
+    makePendingApt('07', '2026-12-03', 'Package Proposal'),
+    makePendingApt('08', '2026-12-03', 'Surgery Recommended'),
+    makePendingApt('09', '2026-12-03', 'Surgery Scheduled'),
+    makePendingApt('10', '2026-12-03', 'Follow Up'),
+    makePendingApt('11', '2026-12-03', 'Surgery Completed'),
+    makePendingApt('12', '2026-12-03', 'Surgery Cancelled'),
+    makePendingApt('13', '2026-12-03', 'Surgery Lost'),
+    makePendingApt('14', '2026-12-03', 'Not Arrived', { registrationCompleted: false }),
+  ];
+
+  // 1. Master Admin sees ONLY the 3 Arrived appointments across all hospitals
+  const adminTasks = computePendingArrivalTasks(
+    dataset,
+    { id: 'admin-1', name: 'Master Admin', email: 'admin@hms', role: 'admin', hospitalId: '' },
+    sampleHospitals,
+    [],
+    todayDate
+  );
+  assert.deepEqual(
+    adminTasks.map((t) => t.id),
+    ['03', '02', '01']
+  );
+  assert.ok(adminTasks.every((t) => t.currentStatus === 'Arrived'));
+  assert.equal(adminTasks.find((t) => t.id === '02')?.treatment, 'Cataract Evaluation');
+  assert.equal(adminTasks.find((t) => t.id === '02')?.source, 'YouTube');
+  assert.equal(adminTasks.find((t) => t.id === '03')?.visitType, 'Revisit');
+  assert.equal(adminTasks.find((t) => t.id === '01')?.visitType, 'New');
+  assert.equal(adminTasks.find((t) => t.id === '01')?.bookedBy, 'Riya Verma');
+
+  // 2. Sales user only sees own booked Arrived appointments (03, 01)
+  const salesTasks = computePendingArrivalTasks(
+    dataset,
+    { id: 'sales-1', name: 'Riya Verma', email: 'riya@hms', role: 'sales', hospitalId: '' },
+    sampleHospitals,
+    [],
+    todayDate
+  );
+  assert.deepEqual(
+    salesTasks.map((t) => t.id),
+    ['03', '01']
+  );
+
+  // 3. Front Desk & Hospital Admin only see their scoped hospital Arrived appointments
+  const frontDeskTasks = computePendingArrivalTasks(
+    dataset,
+    { id: 'fd-1', name: 'FD', email: 'fd@hms', role: 'front_desk', hospitalId: 'hosp-1' },
+    sampleHospitals,
+    [],
+    todayDate
+  );
+  assert.deepEqual(
+    frontDeskTasks.map((t) => t.id),
+    ['03', '01']
+  );
+
+  const hospAdminTasks = computePendingArrivalTasks(
+    dataset,
+    { id: 'ha-2', name: 'HA', email: 'ha@hms', role: 'hospital_admin', hospitalId: 'hosp-2' },
+    sampleHospitals,
+    [],
+    todayDate
+  );
+  assert.deepEqual(
+    hospAdminTasks.map((t) => t.id),
+    ['02']
+  );
+  assert.equal(hospAdminTasks[0].bookedBy, 'Acquire OPD');
+
+  // 4. Updating status away from Arrived automatically removes the task
+  assert.equal(isAppointmentPendingArrivedUpdate(dataset[0]), true);
+  assert.equal(
+    isAppointmentPendingArrivedUpdate({ ...dataset[0], status: 'Medication Done' }),
+    false
+  );
+  assert.equal(
+    isAppointmentPendingArrivedUpdate({ ...dataset[0], status: 'Surgery Completed' }),
+    false
+  );
+
+  // 5. Verify all 8 workflow status options in dropdown config
+  assert.deepEqual(
+    PENDING_ARRIVED_STATUS_OPTIONS.map((o) => o.label),
+    [
+      'Medication Done',
+      'Package Proposal',
+      'Surgery Recommended',
+      'Surgery Scheduled',
+      'Follow-Up',
+      'Surgery Completed',
+      'Surgery Cancelled',
+      'Surgery Lost',
+    ]
+  );
+});
+
+test('resolveRecordSource preserves original source across revisits and falls back cleanly', () => {
+  const originalApt: Appointment = {
+    ...sampleAppointments[0],
+    id: 'orig-1',
+    patientId: 'PID-100',
+    patientMobile: '+91 9000011111',
+    bookingSource: 'YouTube',
+  };
+  const revisitAptNoSource: Appointment = {
+    ...sampleAppointments[0],
+    id: 'rev-1',
+    patientId: 'PID-100',
+    patientMobile: '+91 9000011111',
+    bookingSource: '',
+  };
+  const patientWithSource: Patient = {
+    id: 'pat-1',
+    patientId: 'PID-100',
+    name: 'Test Patient',
+    mobile: '+91 9000011111',
+    age: 34,
+    gender: 'Male',
+    address: '',
+    email: '',
+    bloodGroup: 'O+',
+    medicalHistory: '',
+    howDidYouHearAboutUs: 'Google',
+  };
+
+  // Uses appointment source when present
+  assert.equal(resolveRecordSource(originalApt, patientWithSource, [originalApt]), 'YouTube');
+  // Falls back to patient source when revisit appointment source is empty
+  assert.equal(resolveRecordSource(revisitAptNoSource, patientWithSource, [originalApt, revisitAptNoSource]), 'Google');
+  // Falls back to matching historical appointment source when patient record has no source
+  assert.equal(resolveRecordSource(revisitAptNoSource, null, [originalApt, revisitAptNoSource]), 'YouTube');
+  // Returns em-dash when genuinely unavailable
+  assert.equal(resolveRecordSource(revisitAptNoSource, null, [revisitAptNoSource]), '—');
+});

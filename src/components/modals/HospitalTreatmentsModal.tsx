@@ -5,11 +5,12 @@ import {
   Plus,
   Trash2,
   RefreshCw,
-  DollarSign,
+  IndianRupee,
   Building2,
 } from 'lucide-react';
 import type { Hospital, HospitalTreatment } from '../../types/hms';
 import { DEPARTMENTS } from '../../types/hms';
+import { formatCurrency } from '../../utils/hmsLogic';
 import { SearchableSelect } from '../SearchableSelect';
 import { apiFetch } from '../../utils/api';
 
@@ -210,9 +211,9 @@ export const HospitalTreatmentsModal: React.FC<HospitalTreatmentsModalProps> = (
     >
       <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl max-w-2xl w-full max-h-[92vh] flex flex-col overflow-hidden">
         {/* Header */}
-        <div className="flex items-center justify-between gap-3 px-4 sm:px-6 py-3.5 border-b border-slate-200 bg-slate-50/75 shrink-0">
+        <div className="flex items-start justify-between gap-3 px-5 sm:px-6 py-4 border-b border-slate-200 bg-white shrink-0">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-teal-700 text-white flex items-center justify-center shrink-0 shadow-sm shadow-teal-700/20">
+            <div className="w-9 h-9 rounded-lg bg-blue-50 border border-blue-200 text-blue-700 flex items-center justify-center shrink-0">
               <Stethoscope className="w-4 h-4" />
             </div>
             <div className="min-w-0">
@@ -231,13 +232,13 @@ export const HospitalTreatmentsModal: React.FC<HospitalTreatmentsModalProps> = (
             type="button"
             onClick={onClose}
             aria-label="Close treatments modal"
-            className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 shrink-0"
+            className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 shrink-0 cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="flex flex-col flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 space-y-5">
+        <div className="flex flex-col flex-1 min-h-0 overflow-y-auto p-5 sm:p-6 space-y-5">
           {/* List of Treatments */}
           <div className="space-y-2.5">
             <div className="flex items-center justify-between gap-2">
@@ -259,8 +260,8 @@ export const HospitalTreatmentsModal: React.FC<HospitalTreatmentsModalProps> = (
                   const isEditing = editingId === t.id;
                   if (isEditing) {
                     return (
-                      <div key={t.id} className="p-3.5 bg-teal-50/45 space-y-3">
-                        <div className="text-xs font-semibold text-teal-800 uppercase tracking-wider">
+                      <div key={t.id} className="p-3.5 bg-blue-50/45 space-y-3">
+                        <div className="text-xs font-semibold text-blue-800 uppercase tracking-wider">
                           Edit Treatment
                         </div>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -272,7 +273,7 @@ export const HospitalTreatmentsModal: React.FC<HospitalTreatmentsModalProps> = (
                               type="text"
                               value={editName}
                               onChange={(e) => setEditName(e.target.value)}
-                              className="w-full h-[36px] px-3 text-xs sm:text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600"
+                              className="w-full h-9 px-3 text-xs sm:text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
                             />
                           </div>
                           <div>
@@ -288,14 +289,14 @@ export const HospitalTreatmentsModal: React.FC<HospitalTreatmentsModalProps> = (
                           </div>
                           <div>
                             <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                              Estimated Price ($)
+                              Estimated Price (₹)
                             </label>
                             <input
                               type="number"
                               min={0}
                               value={editPrice}
                               onChange={(e) => setEditPrice(e.target.value)}
-                              className="w-full h-[36px] px-3 text-xs sm:text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600 tabular-nums"
+                              className="w-full h-9 px-3 text-xs sm:text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums"
                             />
                           </div>
                           <div>
@@ -306,7 +307,7 @@ export const HospitalTreatmentsModal: React.FC<HospitalTreatmentsModalProps> = (
                               type="text"
                               value={editDescription}
                               onChange={(e) => setEditDescription(e.target.value)}
-                              className="w-full h-[36px] px-3 text-xs sm:text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600"
+                              className="w-full h-9 px-3 text-xs sm:text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
                             />
                           </div>
                         </div>
@@ -314,7 +315,7 @@ export const HospitalTreatmentsModal: React.FC<HospitalTreatmentsModalProps> = (
                           <button
                             type="button"
                             onClick={() => setEditingId(null)}
-                            className="px-3 py-1.5 text-xs font-medium text-slate-600 bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
+                            className="h-8 px-3 text-xs font-medium text-slate-600 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
                           >
                             Cancel
                           </button>
@@ -322,7 +323,7 @@ export const HospitalTreatmentsModal: React.FC<HospitalTreatmentsModalProps> = (
                             type="button"
                             disabled={submitting}
                             onClick={() => handleSaveEdit(t.id)}
-                            className="px-3.5 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg"
+                            className="h-8 px-3.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg cursor-pointer"
                           >
                             Save Treatment
                           </button>
@@ -341,12 +342,12 @@ export const HospitalTreatmentsModal: React.FC<HospitalTreatmentsModalProps> = (
                           <span className="font-semibold text-slate-900 text-sm">
                             {t.name}
                           </span>
-                          <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-teal-50 text-teal-800 border border-teal-200/80 text-[11px] font-medium">
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-blue-50 text-blue-800 border border-blue-200/80 text-[11px] font-medium">
                             {t.department}
                           </span>
                           {typeof t.price === 'number' && t.price > 0 && (
                             <span className="inline-flex items-center text-xs font-bold text-slate-700 tabular-nums">
-                              ${t.price.toLocaleString()}
+                              {formatCurrency(t.price)}
                             </span>
                           )}
                         </div>
@@ -360,7 +361,7 @@ export const HospitalTreatmentsModal: React.FC<HospitalTreatmentsModalProps> = (
                           type="button"
                           onClick={() => handleStartEdit(t)}
                           aria-label={`Edit ${t.name}`}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-teal-700 bg-teal-50/75 hover:bg-teal-100 border border-teal-200/80 rounded-lg transition-colors"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50/75 hover:bg-blue-100 border border-blue-200/80 rounded-lg transition-colors cursor-pointer"
                         >
                           <RefreshCw className="w-3 h-3" />
                           <span>Edit</span>
@@ -369,7 +370,7 @@ export const HospitalTreatmentsModal: React.FC<HospitalTreatmentsModalProps> = (
                           type="button"
                           onClick={() => handleDelete(t.id, t.name)}
                           aria-label={`Delete ${t.name}`}
-                          className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
+                          className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -399,7 +400,7 @@ export const HospitalTreatmentsModal: React.FC<HospitalTreatmentsModalProps> = (
                     setNewName(e.target.value);
                     setFormError('');
                   }}
-                  className="w-full h-[38px] px-3 text-xs sm:text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600"
+                  className="w-full h-10 px-3 text-xs sm:text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
                 />
               </div>
 
@@ -420,7 +421,7 @@ export const HospitalTreatmentsModal: React.FC<HospitalTreatmentsModalProps> = (
 
               <div>
                 <label className="block text-[11px] font-medium text-slate-700 mb-1">
-                  Price ($)
+                  Price (₹)
                 </label>
                 <input
                   type="number"
@@ -431,7 +432,7 @@ export const HospitalTreatmentsModal: React.FC<HospitalTreatmentsModalProps> = (
                     setNewPrice(e.target.value);
                     setFormError('');
                   }}
-                  className="w-full h-[38px] px-3 text-xs sm:text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600 tabular-nums"
+                  className="w-full h-10 px-3 text-xs sm:text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums"
                 />
               </div>
 
@@ -447,7 +448,7 @@ export const HospitalTreatmentsModal: React.FC<HospitalTreatmentsModalProps> = (
                     setNewDescription(e.target.value);
                     setFormError('');
                   }}
-                  className="w-full h-[38px] px-3 text-xs sm:text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600"
+                  className="w-full h-10 px-3 text-xs sm:text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
                 />
               </div>
             </div>
@@ -462,7 +463,7 @@ export const HospitalTreatmentsModal: React.FC<HospitalTreatmentsModalProps> = (
               <button
                 type="submit"
                 disabled={submitting}
-                className="h-[38px] inline-flex items-center gap-1.5 px-4 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors disabled:opacity-50"
+                className="h-9 inline-flex items-center gap-1.5 px-4 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors disabled:opacity-50 cursor-pointer whitespace-nowrap shadow-xs"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>{submitting ? 'Adding...' : 'Add Treatment'}</span>
@@ -472,11 +473,11 @@ export const HospitalTreatmentsModal: React.FC<HospitalTreatmentsModalProps> = (
         </div>
 
         {/* Footer */}
-        <div className="shrink-0 flex items-center justify-end gap-2.5 px-4 sm:px-6 py-3.5 border-t border-slate-200 bg-slate-50/75">
+        <div className="shrink-0 flex items-center justify-end gap-2.5 px-5 sm:px-6 py-3.5 border-t border-slate-200 bg-slate-50/80">
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors"
+            className="h-9 px-4 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer whitespace-nowrap"
           >
             Done
           </button>

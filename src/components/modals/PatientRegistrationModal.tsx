@@ -633,13 +633,13 @@ export const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> =
       aria-modal="true"
       aria-labelledby="patient-registration-modal-title"
     >
-      <div className="bg-white border border-slate-200 rounded-xl shadow-2xl max-w-2xl w-full max-h-[92vh] flex flex-col">
+      <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden">
         {/* Header */}
-        <div className="flex items-start justify-between gap-3 px-5 sm:px-6 py-4 border-b border-slate-200 shrink-0">
+        <div className="flex items-start justify-between gap-3 px-5 sm:px-6 py-4 border-b border-slate-200 bg-white shrink-0">
           <div className="min-w-0">
             <h2
               id="patient-registration-modal-title"
-              className="text-lg font-semibold text-slate-900"
+              className="text-base sm:text-lg font-bold text-slate-900"
             >
               Patient Registration {step === 2 ? '· Assign Case Number' : ''}
             </h2>
@@ -666,7 +666,7 @@ export const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> =
             onClick={onClose}
             disabled={submitting}
             aria-label="Close patient registration modal"
-            className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 shrink-0"
+            className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 shrink-0 cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
@@ -675,78 +675,79 @@ export const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> =
         {step === 1 ? (
           <form
             onSubmit={handleNextStep}
-            className="overflow-y-auto px-5 sm:px-6 py-5 space-y-4"
+            className="flex-1 min-h-0 flex flex-col"
             noValidate
           >
-            {serverError && (
-              <div
-                role="alert"
-                className="flex items-start gap-2.5 p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800"
-              >
-                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                <span>{serverError}</span>
-              </div>
-            )}
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              {/* 1. Full Name */}
-              <div className="sm:col-span-2">
-                <label
-                  htmlFor="reg-full-name"
-                  className="block text-xs font-medium text-slate-700 mb-1"
+            <div className="overflow-y-auto p-5 sm:p-6 space-y-4">
+              {serverError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2.5 p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800"
                 >
-                  Full Name <span className="text-rose-600">*</span>
-                  {renderAutoFilledHint('fullName')}
-                </label>
-                <input
-                  id="reg-full-name"
-                  type="text"
-                  placeholder="Enter patient's full name"
-                  value={fullName}
-                  onChange={(e) => {
-                    touchedFieldsRef.current.add('fullName');
-                    setFullName(e.target.value);
-                    setErrors((prev) => ({ ...prev, fullName: '' }));
-                    setServerError('');
-                  }}
-                  className={`w-full h-[38px] px-3 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600 ${
-                    errors.fullName ? 'border-rose-400' : 'border-slate-300'
-                  }`}
-                />
-                {errors.fullName && (
-                  <p className="text-xs text-rose-600 mt-1">{errors.fullName}</p>
-                )}
-              </div>
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <span>{serverError}</span>
+                </div>
+              )}
 
-              {/* 2. Age */}
-              <div>
-                <label
-                  htmlFor="reg-age"
-                  className="block text-xs font-medium text-slate-700 mb-1"
-                >
-                  Age <span className="text-rose-600">*</span>
-                  {renderAutoFilledHint('age')}
-                </label>
-                <input
-                  id="reg-age"
-                  type="number"
-                  min={0}
-                  max={125}
-                  placeholder="Enter age (years)"
-                  value={form.age}
-                  onChange={(e) => updateField('age', e.target.value)}
-                  className={`w-full h-[38px] px-3 text-sm bg-white border rounded-lg tabular-nums focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600 ${
-                    errors.age ? 'border-rose-400' : 'border-slate-300'
-                  }`}
-                />
-                {errors.age && <p className="text-xs text-rose-600 mt-1">{errors.age}</p>}
-              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {/* 1. Full Name */}
+                <div className="sm:col-span-2">
+                  <label
+                    htmlFor="reg-full-name"
+                    className="block text-xs font-semibold text-slate-700 mb-1.5"
+                  >
+                    Full Name <span className="text-rose-600">*</span>
+                    {renderAutoFilledHint('fullName')}
+                  </label>
+                  <input
+                    id="reg-full-name"
+                    type="text"
+                    placeholder="Enter patient's full name"
+                    value={fullName}
+                    onChange={(e) => {
+                      touchedFieldsRef.current.add('fullName');
+                      setFullName(e.target.value);
+                      setErrors((prev) => ({ ...prev, fullName: '' }));
+                      setServerError('');
+                    }}
+                    className={`w-full h-10 px-3 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 ${
+                      errors.fullName ? 'border-rose-400' : 'border-slate-300'
+                    }`}
+                  />
+                  {errors.fullName && (
+                    <p className="text-xs text-rose-600 mt-1">{errors.fullName}</p>
+                  )}
+                </div>
+
+                {/* 2. Age */}
+                <div>
+                  <label
+                    htmlFor="reg-age"
+                    className="block text-xs font-semibold text-slate-700 mb-1.5"
+                  >
+                    Age <span className="text-rose-600">*</span>
+                    {renderAutoFilledHint('age')}
+                  </label>
+                  <input
+                    id="reg-age"
+                    type="number"
+                    min={0}
+                    max={125}
+                    placeholder="Enter age (years)"
+                    value={form.age}
+                    onChange={(e) => updateField('age', e.target.value)}
+                    className={`w-full h-10 px-3 text-sm bg-white border rounded-lg tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 ${
+                      errors.age ? 'border-rose-400' : 'border-slate-300'
+                    }`}
+                  />
+                  {errors.age && <p className="text-xs text-rose-600 mt-1">{errors.age}</p>}
+                </div>
 
               {/* 3. Gender */}
               <div>
                 <label
                   htmlFor="reg-gender"
-                  className="block text-xs font-medium text-slate-700 mb-1"
+                  className="block text-xs font-semibold text-slate-700 mb-1.5"
                 >
                   Gender <span className="text-rose-600">*</span>
                   {renderAutoFilledHint('gender')}
@@ -755,7 +756,7 @@ export const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> =
                   id="reg-gender"
                   value={form.gender}
                   onChange={(e) => updateField('gender', e.target.value)}
-                  className={`w-full h-[38px] px-3 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600 ${
+                  className={`w-full h-10 px-3 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 ${
                     errors.gender ? 'border-rose-400' : 'border-slate-300'
                   } ${form.gender ? 'text-slate-900' : 'text-slate-400'}`}
                 >
@@ -773,7 +774,7 @@ export const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> =
               <div>
                 <label
                   htmlFor="reg-mobile"
-                  className="block text-xs font-medium text-slate-700 mb-1"
+                  className="block text-xs font-semibold text-slate-700 mb-1.5"
                 >
                   Mobile <span className="text-rose-600">*</span>
                   {renderAutoFilledHint('mobile')}
@@ -784,7 +785,7 @@ export const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> =
                   placeholder="+1 555-0000"
                   value={form.mobile}
                   onChange={(e) => handleMobileChange(e.target.value)}
-                  className={`w-full h-[38px] px-3 text-sm bg-white border rounded-lg tabular-nums focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600 ${
+                  className={`w-full h-10 px-3 text-sm bg-white border rounded-lg tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 ${
                     errors.mobile ? 'border-rose-400' : 'border-slate-300'
                   }`}
                 />
@@ -795,7 +796,7 @@ export const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> =
               <div>
                 <label
                   htmlFor="reg-condition"
-                  className="block text-xs font-medium text-slate-700 mb-1"
+                  className="block text-xs font-semibold text-slate-700 mb-1.5"
                 >
                   Condition <span className="text-rose-600">*</span>
                   {renderAutoFilledHint('condition')}
@@ -817,7 +818,7 @@ export const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> =
                     placeholder="Primary symptoms or medical condition"
                     value={form.condition}
                     onChange={(e) => updateField('condition', e.target.value)}
-                    className={`w-full h-[38px] px-3 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600 ${
+                    className={`w-full h-10 px-3 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 ${
                       errors.condition ? 'border-rose-400' : 'border-slate-300'
                     }`}
                   />
@@ -831,7 +832,7 @@ export const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> =
               <div>
                 <label
                   htmlFor="reg-occupation"
-                  className="block text-xs font-medium text-slate-700 mb-1"
+                  className="block text-xs font-semibold text-slate-700 mb-1.5"
                 >
                   Occupation
                   {renderAutoFilledHint('occupation')}
@@ -842,13 +843,13 @@ export const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> =
                   placeholder="e.g. Software Engineer, Teacher, Retired"
                   value={form.occupation}
                   onChange={(e) => updateField('occupation', e.target.value)}
-                  className="w-full h-[38px] px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600"
+                  className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
                 />
               </div>
 
               {/* 7. Assigned Doctor */}
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                   Assigned Doctor <span className="text-rose-600">*</span>
                   {renderAutoFilledHint('assignedDoctor')}
                 </label>
@@ -868,7 +869,7 @@ export const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> =
 
               {/* 8. How Did You Hear About Us? */}
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                   How Did You Hear About Us?
                   {renderAutoFilledHint('howDidYouHearAboutUs')}
                 </label>
@@ -884,7 +885,7 @@ export const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> =
 
               {/* 9. Insurance (Yes / No) */}
               <div>
-                <span className="block text-xs font-medium text-slate-700 mb-1">
+                <span className="block text-xs font-semibold text-slate-700 mb-1.5">
                   Insurance <span className="text-rose-600">*</span>
                 </span>
                 <div
@@ -897,9 +898,9 @@ export const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> =
                     return (
                       <label
                         key={choice}
-                        className={`h-[38px] flex items-center justify-center gap-2 rounded-lg border text-sm font-medium cursor-pointer transition-colors ${
+                        className={`h-10 flex items-center justify-center gap-2 rounded-lg border text-sm font-medium cursor-pointer transition-colors ${
                           selected
-                            ? 'bg-teal-50 border-teal-600 text-teal-900'
+                            ? 'bg-blue-50 border-blue-600 text-blue-900'
                             : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
                         }`}
                       >
@@ -909,7 +910,7 @@ export const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> =
                           value={choice}
                           checked={selected}
                           onChange={() => handleInsuranceChange(choice)}
-                          className="accent-teal-700"
+                          className="accent-blue-600"
                         />
                         <span>{choice}</span>
                       </label>
@@ -923,7 +924,7 @@ export const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> =
                 <div className="sm:col-span-2">
                   <label
                     htmlFor="reg-insurance-company"
-                    className="block text-xs font-medium text-slate-700 mb-1"
+                    className="block text-xs font-semibold text-slate-700 mb-1.5"
                   >
                     Insurance Company Name <span className="text-rose-600">*</span>
                   </label>
@@ -934,7 +935,7 @@ export const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> =
                     placeholder="Enter insurance provider name (e.g. BlueCross BlueShield, Aetna)"
                     value={form.insuranceCompany}
                     onChange={(e) => updateField('insuranceCompany', e.target.value)}
-                    className={`w-full h-[38px] px-3 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600 ${
+                    className={`w-full h-10 px-3 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 ${
                       errors.insuranceCompany ? 'border-rose-400' : 'border-slate-300'
                     }`}
                   />
@@ -949,7 +950,7 @@ export const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> =
                 <div className="sm:col-span-2">
                   <label
                     htmlFor="reg-source-details"
-                    className="block text-xs font-medium text-slate-700 mb-1"
+                    className="block text-xs font-semibold text-slate-700 mb-1.5"
                   >
                     Source Name / Details{' '}
                     {isSourceDetailsRequired(form.howDidYouHearAboutUs) && (
@@ -963,7 +964,7 @@ export const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> =
                     placeholder="Referring doctor name, campaign, or additional source details"
                     value={form.sourceDetails}
                     onChange={(e) => updateField('sourceDetails', e.target.value)}
-                    className={`w-full h-[38px] px-3 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600 ${
+                    className={`w-full h-10 px-3 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 ${
                       errors.sourceDetails ? 'border-rose-400' : 'border-slate-300'
                     }`}
                   />
@@ -973,21 +974,22 @@ export const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> =
                 </div>
               )}
             </div>
+            </div>
 
             {/* Actions */}
-            <div className="flex flex-wrap items-center justify-end gap-2.5 pt-4 border-t border-slate-200">
+            <div className="flex flex-wrap items-center justify-end gap-2.5 px-5 sm:px-6 py-3.5 border-t border-slate-200 bg-slate-50/80 shrink-0">
               <button
                 type="button"
                 disabled={submitting}
                 onClick={onClose}
-                className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50"
+                className="h-9 px-4 text-xs sm:text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={submitting}
-                className="inline-flex items-center gap-1.5 px-5 py-2 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors disabled:opacity-50 whitespace-nowrap"
+                className="h-9 inline-flex items-center gap-1.5 px-5 text-xs sm:text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors shadow-xs disabled:opacity-50 whitespace-nowrap cursor-pointer"
               >
                 <span>Next: Assign Case Number</span>
                 <ArrowRight className="w-4 h-4" />
@@ -997,64 +999,66 @@ export const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> =
         ) : (
           <form
             onSubmit={handleSubmit}
-            className="overflow-y-auto px-5 sm:px-6 py-5 space-y-4"
+            className="flex-1 min-h-0 flex flex-col"
             noValidate
           >
-            {serverError && (
-              <div
-                role="alert"
-                className="flex items-start gap-2.5 p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800"
-              >
-                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                <span>{serverError}</span>
-              </div>
-            )}
-
-            <div className="p-4 rounded-xl bg-teal-50/70 border border-teal-200/80 space-y-1.5">
-              <div className="text-xs font-semibold text-teal-900">Patient Summary</div>
-              <div className="text-sm font-bold text-slate-900">
-                {fullName} ({form.gender}, {form.age} yrs)
-              </div>
-              <div className="text-xs text-slate-600 font-mono tabular-nums">
-                Mobile: {form.mobile}
-              </div>
-              <div className="text-xs text-slate-600">
-                Condition: {form.condition} · Assigned Doctor: {form.assignedDoctor}
-              </div>
-            </div>
-
-            <div>
-              <label
-                htmlFor="reg-case-number"
-                className="block text-xs font-medium text-slate-700 mb-1"
-              >
-                Case Number <span className="text-rose-600">*</span>
-                {renderAutoFilledHint('caseNumber')}
-              </label>
-              <input
-                id="reg-case-number"
-                type="text"
-                placeholder="e.g. PID-1001"
-                value={caseNumber}
-                onChange={(e) => {
-                  touchedFieldsRef.current.add('caseNumber');
-                  setCaseNumber(e.target.value);
-                  setErrors((prev) => ({ ...prev, caseNumber: '' }));
-                  setServerError('');
-                }}
-                className={`w-full h-10 px-3 text-sm font-mono font-semibold bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600 ${
-                  errors.caseNumber ? 'border-rose-400' : 'border-slate-300'
-                }`}
-              />
-              {errors.caseNumber && (
-                <p className="text-xs text-rose-600 mt-1">{errors.caseNumber}</p>
+            <div className="overflow-y-auto p-5 sm:p-6 space-y-4">
+              {serverError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2.5 p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800"
+                >
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <span>{serverError}</span>
+                </div>
               )}
-              <p className="text-[11px] text-slate-500 mt-1">
-                Existing patients retain their assigned Case Number; new patients receive a unique Case Number.
-              </p>
+
+              <div className="p-4 rounded-xl bg-blue-50/70 border border-blue-200/80 space-y-1.5">
+                <div className="text-xs font-semibold text-blue-900">Patient Summary</div>
+                <div className="text-sm font-bold text-slate-900">
+                  {fullName} ({form.gender}, {form.age} yrs)
+                </div>
+                <div className="text-xs text-slate-600 font-mono tabular-nums">
+                  Mobile: {form.mobile}
+                </div>
+                <div className="text-xs text-slate-600">
+                  Condition: {form.condition} · Assigned Doctor: {form.assignedDoctor}
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="reg-case-number"
+                  className="block text-xs font-semibold text-slate-700 mb-1.5"
+                >
+                  Case Number <span className="text-rose-600">*</span>
+                  {renderAutoFilledHint('caseNumber')}
+                </label>
+                <input
+                  id="reg-case-number"
+                  type="text"
+                  placeholder="e.g. PID-1001"
+                  value={caseNumber}
+                  onChange={(e) => {
+                    touchedFieldsRef.current.add('caseNumber');
+                    setCaseNumber(e.target.value);
+                    setErrors((prev) => ({ ...prev, caseNumber: '' }));
+                    setServerError('');
+                  }}
+                  className={`w-full h-10 px-3 text-sm font-mono font-semibold bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 ${
+                    errors.caseNumber ? 'border-rose-400' : 'border-slate-300'
+                  }`}
+                />
+                {errors.caseNumber && (
+                  <p className="text-xs text-rose-600 mt-1">{errors.caseNumber}</p>
+                )}
+                <p className="text-[11px] text-slate-500 mt-1">
+                  Existing patients retain their assigned Case Number; new patients receive a unique Case Number.
+                </p>
+              </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2.5 pt-4 border-t border-slate-200">
+            <div className="flex flex-wrap items-center justify-between gap-2.5 px-5 sm:px-6 py-3.5 border-t border-slate-200 bg-slate-50/80 shrink-0">
               <button
                 type="button"
                 disabled={submitting}
@@ -1063,7 +1067,7 @@ export const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> =
                   setErrors({});
                   setServerError('');
                 }}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50"
+                className="h-9 inline-flex items-center gap-1.5 px-4 text-xs sm:text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
               >
                 <ArrowLeft className="w-4 h-4" />
                 <span>Back</span>
@@ -1071,7 +1075,7 @@ export const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> =
               <button
                 type="submit"
                 disabled={submitting}
-                className="inline-flex items-center gap-1.5 px-5 py-2 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors disabled:opacity-50 whitespace-nowrap"
+                className="h-9 inline-flex items-center gap-1.5 px-5 text-xs sm:text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors shadow-xs disabled:opacity-50 whitespace-nowrap cursor-pointer"
               >
                 <UserCheck className="w-4 h-4" />
                 <span>

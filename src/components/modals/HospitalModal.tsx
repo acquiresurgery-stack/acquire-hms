@@ -108,10 +108,10 @@ export const HospitalModal: React.FC<HospitalModalProps> = ({
       aria-modal="true"
       aria-labelledby="hospital-modal-title"
     >
-      <div className="bg-white border border-slate-200 rounded-xl shadow-2xl max-w-lg w-full max-h-[90vh] flex flex-col">
-        <div className="flex items-center justify-between gap-3 px-4 sm:px-6 py-4 border-b border-slate-200 shrink-0">
+      <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl max-w-lg w-full max-h-[90vh] flex flex-col overflow-hidden">
+        <div className="flex items-start justify-between gap-3 px-5 sm:px-6 py-4 border-b border-slate-200 bg-white shrink-0">
           <div className="min-w-0">
-            <h2 id="hospital-modal-title" className="text-lg font-semibold text-slate-900">
+            <h2 id="hospital-modal-title" className="font-display text-base sm:text-lg font-bold text-slate-900">
               {editingHospital ? 'Edit Hospital Facility' : 'Register New Hospital'}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
@@ -122,171 +122,173 @@ export const HospitalModal: React.FC<HospitalModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close hospital modal"
-            className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 shrink-0"
+            className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 shrink-0 cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="overflow-y-auto p-4 sm:p-6 space-y-4" noValidate>
-          <div>
-            <label htmlFor="hosp-name" className="block text-xs font-medium text-slate-700 mb-1">
-              Hospital Name <span className="text-rose-600">*</span>
-            </label>
-            <input
-              id="hosp-name"
-              type="text"
-              placeholder="St. Mary Medical Center"
-              value={form.name}
-              onChange={(e) => {
-                setForm((prev) => ({ ...prev, name: e.target.value }));
-                setErrors((prev) => ({ ...prev, name: '' }));
-              }}
-              className={`w-full px-3 py-2 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600 ${
-                errors.name ? 'border-rose-400' : 'border-slate-300'
-              }`}
-            />
-            {errors.name && <p className="text-xs text-rose-600 mt-1">{errors.name}</p>}
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+        <form onSubmit={handleSubmit} className="flex-1 min-h-0 flex flex-col" noValidate>
+          <div className="overflow-y-auto p-5 sm:p-6 space-y-4">
             <div>
-              <label htmlFor="hosp-code" className="block text-xs font-medium text-slate-700 mb-1">
-                Facility Code <span className="text-rose-600">*</span>
+              <label htmlFor="hosp-name" className="block text-xs font-semibold text-slate-700 mb-1">
+                Hospital Name <span className="text-rose-600">*</span>
               </label>
               <input
-                id="hosp-code"
+                id="hosp-name"
                 type="text"
-                placeholder="SMC"
-                value={form.code}
+                placeholder="St. Mary Medical Center"
+                value={form.name}
                 onChange={(e) => {
-                  setForm((prev) => ({ ...prev, code: e.target.value.toUpperCase() }));
-                  setErrors((prev) => ({ ...prev, code: '' }));
+                  setForm((prev) => ({ ...prev, name: e.target.value }));
+                  setErrors((prev) => ({ ...prev, name: '' }));
                 }}
-                className={`w-full px-3 py-2 text-sm font-mono bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600 ${
-                  errors.code ? 'border-rose-400' : 'border-slate-300'
+                className={`w-full h-10 px-3 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 ${
+                  errors.name ? 'border-rose-400' : 'border-slate-300'
                 }`}
               />
-              {errors.code && <p className="text-xs text-rose-600 mt-1">{errors.code}</p>}
+              {errors.name && <p className="text-xs text-rose-600 mt-1">{errors.name}</p>}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div>
+                <label htmlFor="hosp-code" className="block text-xs font-semibold text-slate-700 mb-1">
+                  Facility Code <span className="text-rose-600">*</span>
+                </label>
+                <input
+                  id="hosp-code"
+                  type="text"
+                  placeholder="SMC"
+                  value={form.code}
+                  onChange={(e) => {
+                    setForm((prev) => ({ ...prev, code: e.target.value.toUpperCase() }));
+                    setErrors((prev) => ({ ...prev, code: '' }));
+                  }}
+                  className={`w-full h-10 px-3 text-sm font-mono bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 ${
+                    errors.code ? 'border-rose-400' : 'border-slate-300'
+                  }`}
+                />
+                {errors.code && <p className="text-xs text-rose-600 mt-1">{errors.code}</p>}
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Access Status
+                </label>
+                <SearchableSelect
+                  ariaLabel="Hospital access status"
+                  searchable={false}
+                  value={form.status}
+                  onChange={(val) =>
+                    setForm((prev) => ({ ...prev, status: val as HospitalStatus }))
+                  }
+                  options={[
+                    { value: 'active', label: 'Active' },
+                    { value: 'inactive', label: 'Inactive' },
+                    { value: 'suspended', label: 'Suspended' },
+                  ]}
+                />
+              </div>
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Access Status
-              </label>
-              <SearchableSelect
-                ariaLabel="Hospital access status"
-                searchable={false}
-                value={form.status}
-                onChange={(val) =>
-                  setForm((prev) => ({ ...prev, status: val as HospitalStatus }))
-                }
-                options={[
-                  { value: 'active', label: 'Active' },
-                  { value: 'inactive', label: 'Inactive' },
-                  { value: 'suspended', label: 'Suspended' },
-                ]}
-              />
-            </div>
-          </div>
-
-          <div>
-            <label htmlFor="hosp-address" className="block text-xs font-medium text-slate-700 mb-1">
-              Address <span className="text-rose-600">*</span>
-            </label>
-            <input
-              id="hosp-address"
-              type="text"
-              placeholder="100 Hospital Way, Suite 200"
-              value={form.address}
-              onChange={(e) => {
-                setForm((prev) => ({ ...prev, address: e.target.value }));
-                setErrors((prev) => ({ ...prev, address: '' }));
-              }}
-              className={`w-full px-3 py-2 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600 ${
-                errors.address ? 'border-rose-400' : 'border-slate-300'
-              }`}
-            />
-            {errors.address && <p className="text-xs text-rose-600 mt-1">{errors.address}</p>}
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-            <div>
-              <label htmlFor="hosp-phone" className="block text-xs font-medium text-slate-700 mb-1">
-                Contact Phone <span className="text-rose-600">*</span>
+              <label htmlFor="hosp-address" className="block text-xs font-semibold text-slate-700 mb-1">
+                Address <span className="text-rose-600">*</span>
               </label>
               <input
-                id="hosp-phone"
+                id="hosp-address"
                 type="text"
-                placeholder="+1 555-0900"
-                value={form.phone}
+                placeholder="100 Hospital Way, Suite 200"
+                value={form.address}
                 onChange={(e) => {
-                  setForm((prev) => ({ ...prev, phone: e.target.value }));
-                  setErrors((prev) => ({ ...prev, phone: '' }));
+                  setForm((prev) => ({ ...prev, address: e.target.value }));
+                  setErrors((prev) => ({ ...prev, address: '' }));
                 }}
-                className={`w-full px-3 py-2 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600 tabular-nums ${
-                  errors.phone ? 'border-rose-400' : 'border-slate-300'
+                className={`w-full h-10 px-3 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 ${
+                  errors.address ? 'border-rose-400' : 'border-slate-300'
                 }`}
               />
-              {errors.phone && <p className="text-xs text-rose-600 mt-1">{errors.phone}</p>}
+              {errors.address && <p className="text-xs text-rose-600 mt-1">{errors.address}</p>}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div>
+                <label htmlFor="hosp-phone" className="block text-xs font-semibold text-slate-700 mb-1">
+                  Contact Phone <span className="text-rose-600">*</span>
+                </label>
+                <input
+                  id="hosp-phone"
+                  type="text"
+                  placeholder="+1 555-0900"
+                  value={form.phone}
+                  onChange={(e) => {
+                    setForm((prev) => ({ ...prev, phone: e.target.value }));
+                    setErrors((prev) => ({ ...prev, phone: '' }));
+                  }}
+                  className={`w-full h-10 px-3 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums ${
+                    errors.phone ? 'border-rose-400' : 'border-slate-300'
+                  }`}
+                />
+                {errors.phone && <p className="text-xs text-rose-600 mt-1">{errors.phone}</p>}
+              </div>
+
+              <div>
+                <label htmlFor="hosp-email" className="block text-xs font-semibold text-slate-700 mb-1">
+                  Login / Portal Email <span className="text-rose-600">*</span>
+                </label>
+                <input
+                  id="hosp-email"
+                  type="email"
+                  placeholder="admin@stmary.hms"
+                  value={form.email}
+                  onChange={(e) => {
+                    setForm((prev) => ({ ...prev, email: e.target.value }));
+                    setErrors((prev) => ({ ...prev, email: '' }));
+                  }}
+                  className={`w-full h-10 px-3 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 ${
+                    errors.email ? 'border-rose-400' : 'border-slate-300'
+                  }`}
+                />
+                {errors.email && <p className="text-xs text-rose-600 mt-1">{errors.email}</p>}
+              </div>
             </div>
 
             <div>
-              <label htmlFor="hosp-email" className="block text-xs font-medium text-slate-700 mb-1">
-                Login / Portal Email <span className="text-rose-600">*</span>
+              <label htmlFor="hosp-contact" className="block text-xs font-semibold text-slate-700 mb-1">
+                Primary Contact Person <span className="text-rose-600">*</span>
               </label>
               <input
-                id="hosp-email"
-                type="email"
-                placeholder="admin@stmary.hms"
-                value={form.email}
+                id="hosp-contact"
+                type="text"
+                placeholder="Dr. John Hayes"
+                value={form.contactPerson}
                 onChange={(e) => {
-                  setForm((prev) => ({ ...prev, email: e.target.value }));
-                  setErrors((prev) => ({ ...prev, email: '' }));
+                  setForm((prev) => ({ ...prev, contactPerson: e.target.value }));
+                  setErrors((prev) => ({ ...prev, contactPerson: '' }));
                 }}
-                className={`w-full px-3 py-2 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600 ${
-                  errors.email ? 'border-rose-400' : 'border-slate-300'
+                className={`w-full h-10 px-3 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 ${
+                  errors.contactPerson ? 'border-rose-400' : 'border-slate-300'
                 }`}
               />
-              {errors.email && <p className="text-xs text-rose-600 mt-1">{errors.email}</p>}
+              {errors.contactPerson && (
+                <p className="text-xs text-rose-600 mt-1">{errors.contactPerson}</p>
+              )}
             </div>
           </div>
 
-          <div>
-            <label htmlFor="hosp-contact" className="block text-xs font-medium text-slate-700 mb-1">
-              Primary Contact Person <span className="text-rose-600">*</span>
-            </label>
-            <input
-              id="hosp-contact"
-              type="text"
-              placeholder="Dr. John Hayes"
-              value={form.contactPerson}
-              onChange={(e) => {
-                setForm((prev) => ({ ...prev, contactPerson: e.target.value }));
-                setErrors((prev) => ({ ...prev, contactPerson: '' }));
-              }}
-              className={`w-full px-3 py-2 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600 ${
-                errors.contactPerson ? 'border-rose-400' : 'border-slate-300'
-              }`}
-            />
-            {errors.contactPerson && (
-              <p className="text-xs text-rose-600 mt-1">{errors.contactPerson}</p>
-            )}
-          </div>
-
-          <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-200">
+          <div className="flex flex-wrap items-center justify-end gap-2.5 px-5 sm:px-6 py-3.5 border-t border-slate-200 bg-slate-50/80 shrink-0">
             <button
               type="button"
               disabled={submitting}
               onClick={onClose}
-              className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
+              className="h-9 px-4 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer whitespace-nowrap"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={submitting}
-              className="px-5 py-2 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg disabled:opacity-50"
+              className="h-9 px-4 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg disabled:opacity-50 cursor-pointer whitespace-nowrap transition-colors shadow-xs"
             >
               {submitting
                 ? 'Saving...'

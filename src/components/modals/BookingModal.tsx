@@ -268,16 +268,16 @@ export const BookingModal: React.FC<BookingModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[85] flex items-center justify-center bg-slate-900/50 p-4"
+      className="fixed inset-0 z-[85] flex items-center justify-center bg-slate-900/50 backdrop-blur-[1px] p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="booking-modal-title"
     >
-      <div className="bg-white border border-slate-200 rounded-xl shadow-2xl max-w-2xl w-full max-h-[90vh] flex flex-col">
+      <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden">
         {/* Header */}
-        <div className="flex items-center justify-between gap-3 px-4 sm:px-6 py-4 border-b border-slate-200 shrink-0">
+        <div className="flex items-center justify-between gap-3 px-5 sm:px-6 py-4 border-b border-slate-200 bg-white shrink-0">
           <div className="min-w-0">
-            <h2 id="booking-modal-title" className="text-lg font-semibold text-slate-900">
+            <h2 id="booking-modal-title" className="text-base sm:text-lg font-bold text-slate-900">
               Book Appointment
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
@@ -288,36 +288,37 @@ export const BookingModal: React.FC<BookingModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close booking dialog"
-            className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 shrink-0"
+            className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 shrink-0 cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Form Body - Exactly 9 Fields in Requested Order */}
-        <form onSubmit={handleSubmit} className="overflow-y-auto p-4 sm:p-6 space-y-4" noValidate>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {/* 1. Full Name */}
-            <div>
-              <label
-                htmlFor="booking-fullname"
-                className="block text-xs font-semibold text-slate-700 mb-1.5"
-              >
-                Full Name <span className="text-rose-600">*</span>
-              </label>
-              <input
-                id="booking-fullname"
-                type="text"
-                placeholder="Patient full name"
-                value={form.patientName}
-                onChange={(e) => {
-                  setForm((prev) => ({ ...prev, patientName: e.target.value }));
-                  setErrors((prev) => ({ ...prev, patientName: '' }));
-                }}
-                className={`w-full h-10 px-3.5 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/25 focus:border-blue-600 transition-colors ${
-                  errors.patientName ? 'border-rose-400 bg-rose-50/20' : 'border-slate-300'
-                }`}
-              />
+        <form onSubmit={handleSubmit} className="flex-1 min-h-0 flex flex-col" noValidate>
+          <div className="overflow-y-auto p-5 sm:p-6 space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {/* 1. Full Name */}
+              <div>
+                <label
+                  htmlFor="booking-fullname"
+                  className="block text-xs font-semibold text-slate-700 mb-1.5"
+                >
+                  Full Name <span className="text-rose-600">*</span>
+                </label>
+                <input
+                  id="booking-fullname"
+                  type="text"
+                  placeholder="Patient full name"
+                  value={form.patientName}
+                  onChange={(e) => {
+                    setForm((prev) => ({ ...prev, patientName: e.target.value }));
+                    setErrors((prev) => ({ ...prev, patientName: '' }));
+                  }}
+                  className={`w-full h-10 px-3.5 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 transition-colors ${
+                    errors.patientName ? 'border-rose-400 bg-rose-50/20' : 'border-slate-300'
+                  }`}
+                />
               {errors.patientName && (
                 <p className="text-xs text-rose-600 mt-1">{errors.patientName}</p>
               )}
@@ -337,7 +338,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
                 placeholder="+1 555-0192"
                 value={form.patientMobile}
                 onChange={(e) => handleMobileChange(e.target.value)}
-                className={`w-full h-10 px-3.5 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/25 focus:border-blue-600 tabular-nums transition-colors ${
+              className={`w-full h-10 px-3.5 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums transition-colors ${
                   errors.patientMobile ? 'border-rose-400 bg-rose-50/20' : 'border-slate-300'
                 }`}
               />
@@ -413,7 +414,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
                     appointmentTime: '',
                   }));
                 }}
-                className={`w-full h-10 px-3.5 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/25 focus:border-blue-600 tabular-nums transition-colors ${
+                className={`w-full h-10 px-3.5 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums transition-colors ${
                   errors.appointmentDate ? 'border-rose-400 bg-rose-50/20' : 'border-slate-300'
                 }`}
               />
@@ -528,33 +529,39 @@ export const BookingModal: React.FC<BookingModalProps> = ({
               <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                 Hospital <span className="text-rose-600">*</span>
               </label>
-              <SearchableSelect
-                ariaLabel="Select hospital"
-                placeholder="Choose registered hospital"
-                error={Boolean(errors.hospitalId)}
-                value={activeHospitalId}
-                onChange={(val) => {
-                  setForm((prev) => {
-                    const docStillValid = doctors.some(
-                      (d) => d.name === prev.doctorName && d.hospitalId === val
-                    );
-                    return {
-                      ...prev,
-                      hospitalId: val,
-                      doctorName: docStillValid ? prev.doctorName : '',
-                      chiefComplaint: prev.hospitalId === val ? prev.chiefComplaint : '',
-                    };
-                  });
-                  setErrors((prev) => ({ ...prev, hospitalId: '', chiefComplaint: '' }));
-                }}
-                options={hospitals
-                  .filter((h) => h.status === 'active')
-                  .map((h) => ({
-                    value: h.id,
-                    label: h.name,
-                    sublabel: `${h.code} · ${h.address}`,
-                  }))}
-              />
+              {role === 'hospital' && selectedHospital ? (
+                <div className="w-full h-10 px-3.5 flex items-center bg-slate-50 border border-slate-300 rounded-lg text-sm font-semibold text-slate-800">
+                  {selectedHospital.name}
+                </div>
+              ) : (
+                <SearchableSelect
+                  ariaLabel="Select hospital"
+                  placeholder="Choose registered hospital"
+                  error={Boolean(errors.hospitalId)}
+                  value={activeHospitalId}
+                  onChange={(val) => {
+                    setForm((prev) => {
+                      const docStillValid = doctors.some(
+                        (d) => d.name === prev.doctorName && d.hospitalId === val
+                      );
+                      return {
+                        ...prev,
+                        hospitalId: val,
+                        doctorName: docStillValid ? prev.doctorName : '',
+                        chiefComplaint: prev.hospitalId === val ? prev.chiefComplaint : '',
+                      };
+                    });
+                    setErrors((prev) => ({ ...prev, hospitalId: '', chiefComplaint: '' }));
+                  }}
+                  options={hospitals
+                    .filter((h) => h.status === 'active')
+                    .map((h) => ({
+                      value: h.id,
+                      label: h.name,
+                      sublabel: `${h.code} · ${h.address}`,
+                    }))}
+                />
+              )}
               {errors.hospitalId && (
                 <p className="text-xs text-rose-600 mt-1">{errors.hospitalId}</p>
               )}
@@ -599,7 +606,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
                     setForm((prev) => ({ ...prev, sourceDetails: val, remarks: val }));
                     setErrors((prev) => ({ ...prev, sourceDetails: '' }));
                   }}
-                  className={`w-full h-10 px-3.5 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/25 focus:border-blue-600 transition-colors ${
+                  className={`w-full h-10 px-3.5 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 transition-colors ${
                     errors.sourceDetails ? 'border-rose-400 bg-rose-50/20' : 'border-slate-300'
                   }`}
                 />
@@ -608,22 +615,23 @@ export const BookingModal: React.FC<BookingModalProps> = ({
                 )}
               </div>
             )}
+            </div>
           </div>
 
           {/* Footer */}
-          <div className="flex flex-wrap items-center justify-end gap-2.5 sm:gap-3 pt-4 border-t border-slate-200">
+          <div className="flex flex-wrap items-center justify-end gap-2.5 px-5 sm:px-6 py-3.5 border-t border-slate-200 bg-slate-50/80 shrink-0">
             <button
               type="button"
               disabled={submitting}
               onClick={onClose}
-              className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors"
+              className="h-9 px-4 text-xs sm:text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={submitting}
-              className="px-5 py-2 text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors shadow-sm disabled:opacity-50"
+              className="h-9 px-5 text-xs sm:text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors shadow-xs disabled:opacity-50 cursor-pointer"
             >
               {submitting ? 'Booking...' : 'Confirm Booking'}
             </button>

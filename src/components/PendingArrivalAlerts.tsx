@@ -2,6 +2,7 @@ import React from 'react';
 import { AlertTriangle, CalendarClock, Clock, UserCheck, UserX } from 'lucide-react';
 import type { Appointment } from '../types/hms';
 import type { PendingArrivalAlertItem } from '../utils/hmsLogic';
+import { resolveRecordSource } from '../utils/hmsLogic';
 import { ConfirmationBadge } from './ConfirmationBadge';
 
 interface PendingArrivalAlertsProps {
@@ -23,11 +24,11 @@ export const PendingArrivalAlerts: React.FC<PendingArrivalAlertsProps> = ({
     <section
       aria-labelledby="pending-arrival-alerts-heading"
       data-testid="pending-arrival-alerts"
-      className="bg-white border border-amber-300/90 rounded-2xl shadow-[0_2px_10px_-3px_rgba(217,119,6,0.12)] overflow-hidden"
+      className="bg-white border border-amber-300/90 rounded-xl shadow-[0_1px_3px_rgba(15,23,42,0.04)] overflow-hidden"
     >
-      <div className="px-4 sm:px-5 py-3.5 bg-amber-50/85 border-b border-amber-200/80 flex flex-wrap items-center justify-between gap-3">
+      <div className="px-4 sm:px-5 py-3.5 bg-amber-50/80 border-b border-amber-200/80 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
-          <div className="w-9 h-9 rounded-full bg-amber-600 text-white flex items-center justify-center shrink-0">
+          <div className="w-9 h-9 rounded-lg bg-amber-100 border border-amber-200 text-amber-700 flex items-center justify-center shrink-0">
             <AlertTriangle className="w-4 h-4" />
           </div>
           <div className="min-w-0">
@@ -51,18 +52,19 @@ export const PendingArrivalAlerts: React.FC<PendingArrivalAlertsProps> = ({
 
       {/* Desktop Table */}
       <div className="hidden md:block overflow-x-auto">
-        <table className="w-full text-left border-collapse">
+        <table className="hms-table w-full text-left border-collapse">
           <thead>
-            <tr className="bg-amber-50/40 border-b border-slate-200/80 text-xs font-bold text-slate-700">
+            <tr>
               <th className="py-3 px-5 whitespace-nowrap">Patient Name</th>
               <th className="py-3 px-4 whitespace-nowrap">Appointment Time</th>
               <th className="py-3 px-4 whitespace-nowrap">Doctor Name</th>
+              <th className="py-3 px-4 whitespace-nowrap">Source</th>
               <th className="py-3 px-4 whitespace-nowrap">Confirmation Status</th>
               <th className="py-3 px-4 whitespace-nowrap">Time Elapsed</th>
               <th className="py-3 px-5 text-right whitespace-nowrap">Actions</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-100 text-[13px]">
+          <tbody className="text-[13px]">
             {alerts.map(({ appointment, confirmationStatus, elapsedLabel }) => (
               <tr key={appointment.id} className="hover:bg-amber-50/35 transition-colors">
                 <td className="py-3.5 px-5 align-middle">
@@ -79,6 +81,11 @@ export const PendingArrivalAlerts: React.FC<PendingArrivalAlertsProps> = ({
                   <div className="font-medium text-slate-900">{appointment.doctorName}</div>
                   <div className="text-xs text-slate-500">{appointment.department}</div>
                 </td>
+                <td className="py-3.5 px-4 align-middle whitespace-nowrap text-xs font-medium text-slate-700">
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200">
+                    {resolveRecordSource(appointment)}
+                  </span>
+                </td>
                 <td className="py-3.5 px-4 align-middle whitespace-nowrap">
                   <ConfirmationBadge status={confirmationStatus} />
                 </td>
@@ -93,7 +100,7 @@ export const PendingArrivalAlerts: React.FC<PendingArrivalAlertsProps> = ({
                     <button
                       type="button"
                       onClick={() => onMarkArrived(appointment)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors"
+                      className="h-8 inline-flex items-center gap-1 px-2.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
                     >
                       <UserCheck className="w-3.5 h-3.5" />
                       <span>Mark as Arrived</span>
@@ -101,7 +108,7 @@ export const PendingArrivalAlerts: React.FC<PendingArrivalAlertsProps> = ({
                     <button
                       type="button"
                       onClick={() => onMarkNotArrived(appointment)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 hover:bg-rose-100 rounded-lg transition-colors"
+                      className="h-8 inline-flex items-center gap-1 px-2.5 text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 hover:bg-rose-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
                     >
                       <UserX className="w-3.5 h-3.5" />
                       <span>Mark as Not Arrived</span>
@@ -109,7 +116,7 @@ export const PendingArrivalAlerts: React.FC<PendingArrivalAlertsProps> = ({
                     <button
                       type="button"
                       onClick={() => onReschedule(appointment)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 rounded-lg transition-colors"
+                      className="h-8 inline-flex items-center gap-1 px-2.5 text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
                     >
                       <CalendarClock className="w-3.5 h-3.5" />
                       <span>Reschedule</span>
@@ -147,7 +154,7 @@ export const PendingArrivalAlerts: React.FC<PendingArrivalAlertsProps> = ({
               <button
                 type="button"
                 onClick={() => onMarkArrived(appointment)}
-                className="flex-1 inline-flex items-center justify-center gap-1 px-3 py-2 font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg"
+                className="flex-1 h-9 inline-flex items-center justify-center gap-1 px-3 font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg cursor-pointer"
               >
                 <UserCheck className="w-3.5 h-3.5" />
                 <span>Mark as Arrived</span>
@@ -155,7 +162,7 @@ export const PendingArrivalAlerts: React.FC<PendingArrivalAlertsProps> = ({
               <button
                 type="button"
                 onClick={() => onMarkNotArrived(appointment)}
-                className="flex-1 inline-flex items-center justify-center gap-1 px-3 py-2 font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg"
+                className="flex-1 h-9 inline-flex items-center justify-center gap-1 px-3 font-semibold text-rose-700 bg-rose-50 border border-rose-200 hover:bg-rose-100 rounded-lg cursor-pointer"
               >
                 <UserX className="w-3.5 h-3.5" />
                 <span>Mark as Not Arrived</span>
@@ -163,7 +170,7 @@ export const PendingArrivalAlerts: React.FC<PendingArrivalAlertsProps> = ({
               <button
                 type="button"
                 onClick={() => onReschedule(appointment)}
-                className="w-full inline-flex items-center justify-center gap-1 px-3 py-2 font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-lg"
+                className="w-full h-9 inline-flex items-center justify-center gap-1 px-3 font-semibold text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg cursor-pointer"
               >
                 <CalendarClock className="w-3.5 h-3.5" />
                 <span>Reschedule</span>

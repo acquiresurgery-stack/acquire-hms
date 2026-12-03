@@ -60,7 +60,7 @@ export const Pagination: React.FC<PaginationProps> = ({
               value={pageSize}
               onChange={(e) => onPageSizeChange(Number(e.target.value))}
               aria-label="Rows per page"
-              className="h-8 bg-white border border-slate-300 rounded-lg px-2 text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600"
+              className="h-8 bg-white border border-slate-300 rounded-lg px-2 text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
             >
               <option value={8}>8</option>
               <option value={15}>15</option>
@@ -77,7 +77,7 @@ export const Pagination: React.FC<PaginationProps> = ({
           disabled={currentPage <= 1}
           onClick={() => onPageChange(currentPage - 1)}
           aria-label="Previous page"
-          className="h-8 inline-flex items-center gap-1 px-3 rounded-lg border border-slate-300 bg-white text-slate-700 font-medium hover:bg-slate-100 disabled:opacity-40 disabled:pointer-events-none transition-colors"
+          className="h-8 inline-flex items-center gap-1 px-3 rounded-lg border border-slate-300 bg-white text-slate-700 font-medium hover:bg-slate-100 disabled:opacity-40 disabled:pointer-events-none transition-colors cursor-pointer"
         >
           <ChevronLeft className="w-3.5 h-3.5" />
           <span>Prev</span>
@@ -89,9 +89,9 @@ export const Pagination: React.FC<PaginationProps> = ({
             type="button"
             onClick={() => onPageChange(p)}
             aria-current={p === currentPage ? 'page' : undefined}
-            className={`h-8 min-w-[32px] px-2.5 rounded-lg border text-xs font-semibold tabular-nums transition-colors ${
+            className={`h-8 min-w-[32px] px-2.5 rounded-lg border text-xs font-semibold tabular-nums transition-colors cursor-pointer ${
               p === currentPage
-                ? 'bg-teal-700 border-teal-700 text-white shadow-xs'
+                ? 'bg-blue-600 border-blue-600 text-white'
                 : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
             }`}
           >

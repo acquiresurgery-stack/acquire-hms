@@ -86,7 +86,7 @@ export const ActionMenu: React.FC<ActionMenuProps> = ({
           computeCoords();
           setOpen((prev) => !prev);
         }}
-        className={`w-8 h-8 inline-flex items-center justify-center border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900 hover:border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-600/30 transition-colors ${
+        className={`w-8 h-8 inline-flex items-center justify-center border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900 hover:border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-600/25 transition-colors cursor-pointer ${
           rounded === 'full' ? 'rounded-full' : 'rounded-lg'
         }`}
       >
@@ -104,7 +104,7 @@ export const ActionMenu: React.FC<ActionMenuProps> = ({
             left: coords.left,
             width: 192,
           }}
-          className="z-[120] bg-white border border-slate-200 rounded-lg shadow-xl py-1"
+          className="z-[120] bg-white border border-slate-200 rounded-xl shadow-xl py-1.5"
         >
           {items.map((item, idx) => {
             const Icon = item.icon;
@@ -118,7 +118,7 @@ export const ActionMenu: React.FC<ActionMenuProps> = ({
                   setOpen(false);
                   item.onClick();
                 }}
-                className={`w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-left transition-colors disabled:opacity-40 ${
+                className={`w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-left transition-colors cursor-pointer disabled:opacity-40 ${
                   item.variant === 'danger'
                     ? 'text-rose-700 hover:bg-rose-50'
                     : 'text-slate-700 hover:bg-slate-50'

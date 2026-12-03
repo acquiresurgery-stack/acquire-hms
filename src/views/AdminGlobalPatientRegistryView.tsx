@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useState, useCallback } from 'react';
-import { Building2, Database, RefreshCw, Users } from 'lucide-react';
 import type { Appointment, Hospital, Patient, UserAccount } from '../types/hms';
 import {
   buildGlobalPatientRegistryRows,
@@ -21,6 +20,8 @@ interface AdminGlobalPatientRegistryViewProps {
   onViewDetails: (patient: Patient | null, appointment: Appointment | null) => void;
   onEditRecord?: (patient: Patient | null, appointment: Appointment | null) => void;
   onRefreshData?: () => void;
+  onScheduleRevisit?: (patient: Patient | null, sourceApt?: Appointment | null) => void;
+  onRevisitArrived?: (row: MasterAdminPatientRow) => void;
 }
 
 function buildFallbackPatientFromRow(row: MasterAdminPatientRow): Patient {
@@ -55,6 +56,8 @@ export const AdminGlobalPatientRegistryView: React.FC<AdminGlobalPatientRegistry
   onViewDetails,
   onEditRecord,
   onRefreshData,
+  onScheduleRevisit,
+  onRevisitArrived,
 }) => {
   const [serverRows, setServerRows] = useState<MasterAdminPatientRow[] | null>(null);
   const [fetchingRows, setFetchingRows] = useState(false);
@@ -120,11 +123,6 @@ export const AdminGlobalPatientRegistryView: React.FC<AdminGlobalPatientRegistry
 
   const registryRows = serverRows ?? fallbackRows;
 
-  const uniqueHospitalsCount = useMemo(
-    () => new Set(registryRows.map((r) => r.hospitalId).filter(Boolean)).size,
-    [registryRows]
-  );
-
   const resolveRowTarget = (row: MasterAdminPatientRow): { pat: Patient; apt: Appointment | null } => {
     const pat = row.patient || buildFallbackPatientFromRow(row);
     const apt = row.appointment || null;
@@ -147,47 +145,6 @@ export const AdminGlobalPatientRegistryView: React.FC<AdminGlobalPatientRegistry
 
   return (
     <div className="space-y-5">
-      <div className="bg-white border border-slate-200/90 rounded-2xl p-4 sm:px-5 shadow-[0_2px_10px_-3px_rgba(15,23,42,0.05)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-start gap-3">
-          <div className="w-10 h-10 rounded-xl bg-blue-50 border border-blue-200/80 text-blue-700 flex items-center justify-center shrink-0">
-            <Database className="w-5 h-5" />
-          </div>
-          <div>
-            <h2 className="font-display text-base font-bold text-slate-900">
-              Global Patient Registry
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              {scopedHospital
-                ? `Centralized, deduplicated directory of all registered patients belonging to ${scopedHospital.name}. Use View Details or Edit in the Actions column.`
-                : 'Centralized, deduplicated directory of all registered patients across every connected hospital. Use View Details or Edit in the Actions column.'}
-            </p>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-50/80 border border-blue-200/80 text-xs font-semibold text-blue-800 tabular-nums">
-            <Users className="w-3.5 h-3.5" />
-            <span>{registryRows.length} Unique Patients</span>
-          </div>
-          <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-700 tabular-nums">
-            <Building2 className="w-3.5 h-3.5 text-slate-500" />
-            <span>
-              {scopedHospital ? scopedHospital.name : `${uniqueHospitalsCount} Hospitals`}
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              loadServerGlobalRows();
-              onRefreshData?.();
-            }}
-            className="h-8 inline-flex items-center gap-1.5 px-3 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading || fetchingRows ? 'animate-spin' : ''}`} />
-            <span>Refresh</span>
-          </button>
-        </div>
-      </div>
 
       <MasterAdminRegistryTable
         mode="global"
@@ -208,6 +165,15 @@ export const AdminGlobalPatientRegistryView: React.FC<AdminGlobalPatientRegistry
             : undefined
         }
         canEditRow={canEditRow}
+        onRevisitSchedule={
+          onScheduleRevisit
+            ? (row: MasterAdminPatientRow) => {
+                const { pat, apt } = resolveRowTarget(row);
+                onScheduleRevisit(pat, apt);
+              }
+            : undefined
+        }
+        onRevisitArrived={onRevisitArrived}
       />
     </div>
   );

@@ -4,6 +4,7 @@ import {
   ALL_ADMIN_TABS,
   ALL_HOSPITAL_TABS,
   FRONT_DESK_ALLOWED_HOSPITAL_TABS,
+  HOSPITAL_ADMIN_ALLOWED_HOSPITAL_TABS,
   ROLE_PERMISSION_MATRIX,
   SALES_ALLOWED_ADMIN_TABS,
   canAccessAdminDashboard,
@@ -64,12 +65,13 @@ test('enforces Role & Permission Matrix across dashboards and tabs', () => {
   assert.deepEqual(getAllowedAdminTabs('admin'), ALL_ADMIN_TABS);
   assert.deepEqual(getAllowedHospitalTabs('admin'), []);
 
-  // Sales (Single Appointments section only)
+  // Sales (Appointments & Pending Follow-Ups sections only)
   assert.equal(canAccessAdminDashboard('sales'), true);
   assert.equal(canAccessHospitalDashboard('sales'), false);
-  assert.deepEqual(getAllowedAdminTabs('sales'), ['appointments']);
+  assert.deepEqual(getAllowedAdminTabs('sales'), ['appointments', 'pending-followups']);
   assert.deepEqual(getAllowedAdminTabs('sales'), SALES_ALLOWED_ADMIN_TABS);
   assert.equal(canAccessAdminTab('sales', 'appointments'), true);
+  assert.equal(canAccessAdminTab('sales', 'pending-followups'), true);
   assert.equal(canAccessAdminTab('sales', 'arrived-patients'), false);
   assert.equal(canAccessAdminTab('sales', 'global-patient-registry'), false);
   assert.equal(canAccessAdminTab('sales', 'overview'), false);
@@ -77,7 +79,6 @@ test('enforces Role & Permission Matrix across dashboards and tabs', () => {
   assert.equal(canAccessAdminTab('sales', 'patients'), false);
   assert.equal(canAccessAdminTab('sales', 'doctors'), false);
   assert.equal(canAccessAdminTab('sales', 'reports'), false);
-  assert.equal(canAccessAdminTab('sales', 'users'), false);
 
   // Front Desk
   assert.equal(canAccessAdminDashboard('front_desk'), false);
@@ -87,20 +88,37 @@ test('enforces Role & Permission Matrix across dashboards and tabs', () => {
   assert.equal(canAccessHospitalTab('front_desk', 'arrived-patients'), true);
   assert.equal(canAccessHospitalTab('front_desk', 'global-patient-registry'), true);
   assert.equal(canAccessHospitalTab('front_desk', 'overview'), false);
-  assert.equal(canAccessHospitalTab('front_desk', 'pending-followup'), false);
+  assert.equal(canAccessHospitalTab('front_desk', 'pending-followup'), true);
   assert.equal(canAccessHospitalTab('front_desk', 'opd-registry'), false);
   assert.equal(canAccessHospitalTab('front_desk', 'registration'), false);
   assert.equal(canAccessHospitalTab('front_desk', 'global-search'), false);
   assert.equal(canAccessHospitalTab('front_desk', 'doctors'), false);
   assert.equal(canAccessHospitalTab('front_desk', 'patients'), false);
   assert.equal(canAccessHospitalTab('front_desk', 'reports'), false);
-  assert.equal(canAccessHospitalTab('front_desk', 'users'), false);
 
   // Hospital Admin
   assert.equal(canAccessAdminDashboard('hospital_admin'), false);
   assert.equal(canAccessHospitalDashboard('hospital_admin'), true);
-  assert.deepEqual(getAllowedHospitalTabs('hospital_admin'), ALL_HOSPITAL_TABS);
+  assert.deepEqual(
+    getAllowedHospitalTabs('hospital_admin'),
+    HOSPITAL_ADMIN_ALLOWED_HOSPITAL_TABS
+  );
   assert.deepEqual(getAllowedAdminTabs('hospital_admin'), []);
+
+  // Hospital Admin: OPD Registry, Patient History, Hospital Reports, Patient Registration, and Global Search & Audit are hidden
+  assert.equal(canAccessHospitalTab('hospital_admin', 'opd-registry'), false);
+  assert.equal(canAccessHospitalTab('hospital_admin', 'patients'), false);
+  assert.equal(canAccessHospitalTab('hospital_admin', 'reports'), false);
+  assert.equal(canAccessHospitalTab('hospital_admin', 'registration'), false);
+  assert.equal(canAccessHospitalTab('hospital_admin', 'global-search'), false);
+
+  // Hospital Admin: Permitted tabs
+  assert.equal(canAccessHospitalTab('hospital_admin', 'overview'), true);
+  assert.equal(canAccessHospitalTab('hospital_admin', 'pending-followup'), true);
+  assert.equal(canAccessHospitalTab('hospital_admin', 'appointments'), true);
+  assert.equal(canAccessHospitalTab('hospital_admin', 'arrived-patients'), true);
+  assert.equal(canAccessHospitalTab('hospital_admin', 'global-patient-registry'), true);
+  assert.equal(canAccessHospitalTab('hospital_admin', 'doctors'), true);
 });
 
 test('checks feature capability helpers and matrix definition', () => {
@@ -160,6 +178,14 @@ test('blocks unauthorized direct URL navigation and resolves permitted redirects
   assert.equal(salesAllowed.denied, false);
   assert.equal(salesAllowed.adminTab, 'appointments');
 
+  const salesFollowUpsAllowed = resolveAuthorizedRoute('sales', '/admin/pending-followups');
+  assert.equal(salesFollowUpsAllowed.denied, false);
+  assert.equal(salesFollowUpsAllowed.adminTab, 'pending-followups');
+  assert.equal(salesFollowUpsAllowed.path, '/admin/pending-followups');
+
+  const adminFollowUpsDeniedOrHospital = resolveAuthorizedRoute('front_desk', '/admin/pending-followups');
+  assert.equal(adminFollowUpsDeniedOrHospital.denied, true);
+
   // Front Desk attempting restricted hospital routes or admin dashboard
   const fdOverview = resolveAuthorizedRoute('front_desk', '/hospital/overview');
   assert.equal(fdOverview.denied, true);
@@ -178,23 +204,10 @@ test('blocks unauthorized direct URL navigation and resolves permitted redirects
   assert.equal(fdAllowed.denied, false);
   assert.equal(fdAllowed.hospitalTab, 'arrived-patients');
 
-  // Hospital Admin blocked from Admin Dashboard, allowed all Hospital routes
-  const haToAdmin = resolveAuthorizedRoute('hospital_admin', '/admin/overview');
-  assert.equal(haToAdmin.denied, true);
-  assert.equal(haToAdmin.path, '/hospital/overview');
-
-  const haUsers = resolveAuthorizedRoute('hospital_admin', '/hospital/users');
-  assert.equal(haUsers.denied, false);
-  assert.equal(haUsers.hospitalTab, 'users');
-
   // Master Admin blocked from Hospital Dashboard, allowed all Admin routes
   const adminToHospital = resolveAuthorizedRoute('admin', '/hospital/overview');
   assert.equal(adminToHospital.denied, true);
   assert.equal(adminToHospital.path, '/admin/overview');
-
-  const adminUsers = resolveAuthorizedRoute('admin', '/admin/users');
-  assert.equal(adminUsers.denied, false);
-  assert.equal(adminUsers.adminTab, 'users');
 });
 
 test('verifies Sales appointment ownership matching by userId and creator fields', () => {
@@ -378,5 +391,46 @@ test('enforces role-based edit permissions across admin, sales, front_desk, and 
   assert.equal(canUserEditPatientRecord(hospAdminHosp2, patientHosp2, [hosp2Apt]), true);
   assert.equal(canUserEditPatientRecord(hospAdminHosp2, patientHosp1, [frontDeskApt]), false);
 });
+
+test('allows Master Admin access to pending-followups and Front Desk / Hospital Admin access to pending-followup', () => {
+  assert.equal(canAccessAdminTab('admin', 'pending-followups'), true);
+  const adminFollowUps = resolveAuthorizedRoute('admin', '/admin/pending-followups');
+  assert.equal(adminFollowUps.denied, false);
+  assert.equal(adminFollowUps.adminTab, 'pending-followups');
+  assert.equal(adminFollowUps.path, '/admin/pending-followups');
+
+  assert.equal(canAccessHospitalTab('front_desk', 'pending-followup'), true);
+  assert.equal(canAccessHospitalTab('hospital_admin', 'pending-followup'), true);
+
+  const fdFollowUps = resolveAuthorizedRoute('front_desk', '/hospital/pending-followup');
+  assert.equal(fdFollowUps.denied, false);
+  assert.equal(fdFollowUps.hospitalTab, 'pending-followup');
+
+  const haFollowUps = resolveAuthorizedRoute('hospital_admin', '/hospital/pending-followup');
+  assert.equal(haFollowUps.denied, false);
+  assert.equal(haFollowUps.hospitalTab, 'pending-followup');
+
+  // Blocked routes for Hospital Admin (opd-registry, patients, reports, registration, global-search)
+  const haOpd = resolveAuthorizedRoute('hospital_admin', '/hospital/opd-registry');
+  assert.equal(haOpd.denied, true);
+  assert.equal(haOpd.path, '/hospital/overview');
+
+  const haPatients = resolveAuthorizedRoute('hospital_admin', '/hospital/patients');
+  assert.equal(haPatients.denied, true);
+  assert.equal(haPatients.path, '/hospital/overview');
+
+  const haReports = resolveAuthorizedRoute('hospital_admin', '/hospital/reports');
+  assert.equal(haReports.denied, true);
+  assert.equal(haReports.path, '/hospital/overview');
+
+  const haRegistration = resolveAuthorizedRoute('hospital_admin', '/hospital/registration');
+  assert.equal(haRegistration.denied, true);
+  assert.equal(haRegistration.path, '/hospital/overview');
+
+  const haGlobalSearch = resolveAuthorizedRoute('hospital_admin', '/hospital/global-search');
+  assert.equal(haGlobalSearch.denied, true);
+  assert.equal(haGlobalSearch.path, '/hospital/overview');
+});
+
 
 

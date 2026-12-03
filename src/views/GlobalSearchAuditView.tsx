@@ -20,6 +20,7 @@ import {
   getRegisteredPatientId,
   isOpdRegisteredAppointment,
   paginateItems,
+  resolveRecordSource,
   searchGlobalPatients,
 } from '../utils/hmsLogic';
 import { StatusBadge } from '../components/StatusBadge';
@@ -116,12 +117,12 @@ export const GlobalSearchAuditView: React.FC<GlobalSearchAuditViewProps> = ({
   };
 
   return (
-    <div className="bg-white border border-slate-200/90 rounded-2xl shadow-[0_2px_10px_-3px_rgba(15,23,42,0.06)] overflow-hidden">
+    <div className="bg-white border border-slate-200/90 rounded-xl shadow-[0_1px_3px_rgba(15,23,42,0.04)] overflow-hidden">
       {/* Header & Unified Filter Bar */}
       <div className="p-4 sm:px-5 border-b border-slate-200">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-indigo-600 to-blue-700 text-white flex items-center justify-center shrink-0 shadow-sm shadow-indigo-600/20">
+            <div className="w-10 h-10 rounded-lg bg-blue-50 border border-blue-200/80 text-blue-600 flex items-center justify-center shrink-0">
               <FileSearch className="w-5 h-5" />
             </div>
             <div className="min-w-0">
@@ -129,7 +130,7 @@ export const GlobalSearchAuditView: React.FC<GlobalSearchAuditViewProps> = ({
                 <h2 className="font-display text-[15px] sm:text-base font-bold text-slate-900">
                   Global Search & Audit
                 </h2>
-                <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-800 border border-indigo-200 text-xs font-semibold tabular-nums">
+                <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-blue-50 text-blue-800 border border-blue-200 text-xs font-semibold tabular-nums">
                   {filtered.length} {filtered.length === 1 ? 'Patient' : 'Patients'}
                 </span>
               </div>
@@ -143,7 +144,7 @@ export const GlobalSearchAuditView: React.FC<GlobalSearchAuditViewProps> = ({
 
           <div className="flex flex-wrap items-center justify-end gap-2.5 shrink-0">
             <div className="relative w-full sm:w-80">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={searchTerm}
@@ -153,7 +154,7 @@ export const GlobalSearchAuditView: React.FC<GlobalSearchAuditViewProps> = ({
                 }}
                 placeholder="Search Name, Mobile, Patient ID, doctor..."
                 aria-label="Global patient and history search"
-                className="w-full h-[38px] pl-9 pr-8 text-xs font-medium bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-600/30 focus:border-indigo-600"
+                className="w-full h-10 pl-9 pr-8 text-xs font-medium bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
               />
               {searchTerm && (
                 <button
@@ -163,7 +164,7 @@ export const GlobalSearchAuditView: React.FC<GlobalSearchAuditViewProps> = ({
                     setPage(1);
                   }}
                   aria-label="Clear global search"
-                  className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-600"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -224,11 +225,12 @@ export const GlobalSearchAuditView: React.FC<GlobalSearchAuditViewProps> = ({
       <div className="hms-table-wrap">
         <table className="hms-table w-full text-left border-collapse">
           <thead>
-            <tr className="bg-[#f4f7fb] border-b border-slate-200 text-xs font-bold text-slate-700 tracking-[0.015em]">
+            <tr>
               <th className="py-3.5 pl-4 pr-2 whitespace-nowrap">Patient ID</th>
               <th className="py-3.5 px-2 whitespace-nowrap min-w-[175px]">Patient Name</th>
               <th className="py-3.5 px-2 whitespace-nowrap">Mobile</th>
               <th className="py-3.5 px-2 whitespace-nowrap">Age / Gender</th>
+              <th className="py-3.5 px-2 whitespace-nowrap">Source</th>
               <th className="py-3.5 px-2 whitespace-nowrap">Visit Type</th>
               <th className="py-3.5 px-2 whitespace-nowrap min-w-[190px]">
                 Latest Visit & Treatment
@@ -239,18 +241,18 @@ export const GlobalSearchAuditView: React.FC<GlobalSearchAuditViewProps> = ({
             </tr>
           </thead>
 
-          <tbody className="divide-y divide-slate-100 text-[13px]">
+          <tbody className="text-[13px]">
             {loading ? (
               Array.from({ length: 4 }).map((_, i) => (
                 <tr key={i} className="animate-pulse">
-                  <td colSpan={9} className="py-4 px-5">
+                  <td colSpan={10} className="py-4 px-5">
                     <div className="h-4 bg-slate-100 rounded w-full" />
                   </td>
                 </tr>
               ))
             ) : paginated.items.length === 0 ? (
               <tr>
-                <td colSpan={9} className="py-14 px-4 text-center">
+                <td colSpan={10} className="py-14 px-4 text-center">
                   <Users className="w-9 h-9 text-slate-300 mx-auto mb-2" />
                   <p className="text-sm font-semibold text-slate-700">
                     No matching hospital patients found
@@ -274,7 +276,7 @@ export const GlobalSearchAuditView: React.FC<GlobalSearchAuditViewProps> = ({
 
                 return (
                   <React.Fragment key={patient.id}>
-                    <tr className="odd:bg-white even:bg-slate-50/40 hover:bg-indigo-50/30 transition-colors duration-150">
+                    <tr className="transition-colors duration-150">
                       <td className="py-3.5 pl-4 pr-2 align-middle font-mono text-xs font-semibold text-slate-700 tabular-nums whitespace-nowrap">
                         <div className="flex items-center gap-2">
                           <button
@@ -283,7 +285,7 @@ export const GlobalSearchAuditView: React.FC<GlobalSearchAuditViewProps> = ({
                               setExpandedPatientId(isExpanded ? null : patient.id)
                             }
                             aria-label={`${isExpanded ? 'Collapse' : 'Expand'} audit history for ${patient.name}`}
-                            className="p-0.5 rounded text-slate-400 hover:text-indigo-700 hover:bg-indigo-50 shrink-0"
+                            className="p-0.5 rounded text-slate-400 hover:text-blue-600 hover:bg-blue-50 shrink-0 cursor-pointer"
                           >
                             {isExpanded ? (
                               <ChevronDown className="w-4 h-4" />
@@ -313,6 +315,11 @@ export const GlobalSearchAuditView: React.FC<GlobalSearchAuditViewProps> = ({
                       </td>
                       <td className="py-3.5 px-2 align-middle text-slate-600 tabular-nums whitespace-nowrap">
                         {patient.age != null ? `${patient.age}y` : '—'} / {patient.gender || '—'}
+                      </td>
+                      <td className="py-3.5 px-2 align-middle whitespace-nowrap text-xs font-medium text-slate-700">
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200">
+                          {resolveRecordSource(latestAppointment, patient, allAppointments)}
+                        </span>
                       </td>
                       <td className="py-3.5 px-2 align-middle whitespace-nowrap">
                         <VisitTypeBadge visitType={rec.visitType} />
@@ -402,35 +409,35 @@ export const GlobalSearchAuditView: React.FC<GlobalSearchAuditViewProps> = ({
                     {/* Inline Audit Trail Expansion */}
                     {isExpanded && (
                       <tr className="bg-slate-50/85">
-                        <td colSpan={9} className="px-5 py-4 border-t border-slate-200/80">
+                        <td colSpan={10} className="px-5 py-4 border-t border-slate-200/80">
                           <div className="space-y-3">
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <div className="text-xs font-bold text-slate-800 uppercase tracking-wider">
                                 Appointment & Treatment Audit Trail ({patApts.length}{' '}
                                 {patApts.length === 1 ? 'Visit' : 'Visits'})
                               </div>
-                              <div className="flex flex-wrap items-center gap-2">
-                                {pendingRegistrationAppointment && (
+                                <div className="flex flex-wrap items-center gap-2">
+                                  {pendingRegistrationAppointment && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        onCompleteRegistration(pendingRegistrationAppointment)
+                                      }
+                                      className="h-8 inline-flex items-center gap-1.5 px-3 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg cursor-pointer"
+                                    >
+                                      <UserCheck className="w-3.5 h-3.5" />
+                                      <span>Complete Registration</span>
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
-                                    onClick={() =>
-                                      onCompleteRegistration(pendingRegistrationAppointment)
-                                    }
-                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-lg"
+                                    onClick={() => onScheduleRevisit(patient, latestAppointment)}
+                                    className="h-8 inline-flex items-center gap-1.5 px-3 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg cursor-pointer"
                                   >
-                                    <UserCheck className="w-3.5 h-3.5" />
-                                    <span>Complete Registration</span>
+                                    <RotateCcw className="w-3.5 h-3.5" />
+                                    <span>Schedule New Appointment (Revisit)</span>
                                   </button>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => onScheduleRevisit(patient, latestAppointment)}
-                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg"
-                                >
-                                  <RotateCcw className="w-3.5 h-3.5" />
-                                  <span>Schedule New Appointment (Revisit)</span>
-                                </button>
-                              </div>
+                                </div>
                             </div>
 
                             {patApts.length === 0 ? (
@@ -443,6 +450,7 @@ export const GlobalSearchAuditView: React.FC<GlobalSearchAuditViewProps> = ({
                                   <thead>
                                     <tr className="bg-slate-50 border-b border-slate-200 font-semibold text-slate-600">
                                       <th className="py-2.5 px-3 whitespace-nowrap">Date & Time</th>
+                                      <th className="py-2.5 px-3 whitespace-nowrap">Source</th>
                                       <th className="py-2.5 px-3 whitespace-nowrap">Visit Type</th>
                                       <th className="py-2.5 px-3 whitespace-nowrap">
                                         Complaint / Treatment
@@ -477,6 +485,9 @@ export const GlobalSearchAuditView: React.FC<GlobalSearchAuditViewProps> = ({
                                                 {apt.rescheduledFrom.time}
                                               </div>
                                             )}
+                                          </td>
+                                          <td className="py-2.5 px-3 whitespace-nowrap text-xs font-medium text-slate-700">
+                                            {resolveRecordSource(apt, patient, allAppointments)}
                                           </td>
                                           <td className="py-2.5 px-3 whitespace-nowrap">
                                             <VisitTypeBadge visitType={vType} />
@@ -515,15 +526,15 @@ export const GlobalSearchAuditView: React.FC<GlobalSearchAuditViewProps> = ({
                                                   : apt.remarks || '—'}
                                             </div>
                                           </td>
-                                          <td className="py-2.5 px-3 text-right whitespace-nowrap">
-                                            <button
-                                              type="button"
-                                              onClick={() => onViewAppointmentDetails(apt)}
-                                              className="text-xs font-semibold text-blue-700 hover:text-blue-900"
-                                            >
-                                              Details
-                                            </button>
-                                          </td>
+                                            <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                                              <button
+                                                type="button"
+                                                onClick={() => onViewAppointmentDetails(apt)}
+                                                className="text-xs font-semibold text-blue-600 hover:text-blue-800 cursor-pointer"
+                                              >
+                                                Details
+                                              </button>
+                                            </td>
                                         </tr>
                                       );
                                     })}

@@ -122,10 +122,10 @@ export const DoctorsDirectoryView: React.FC<DoctorsDirectoryViewProps> = ({
   const colCount = isAdmin ? 5 : showHospitalAvailabilityCols ? 6 : 4;
 
   return (
-    <div className="bg-white border border-slate-200/90 rounded-xl shadow-sm overflow-hidden">
+    <div className="bg-white border border-slate-200/90 rounded-xl shadow-[0_1px_3px_rgba(15,23,42,0.04)] overflow-hidden">
       <div className="p-4 sm:px-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="relative flex-1 min-w-0 max-w-md">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
+          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
             value={search}
@@ -135,7 +135,7 @@ export const DoctorsDirectoryView: React.FC<DoctorsDirectoryViewProps> = ({
             }}
             placeholder="Search physician or specialization..."
             aria-label="Search doctors"
-            className="w-full h-[38px] pl-9 pr-8 text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600"
+            className="w-full h-10 pl-9 pr-8 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
           />
           {search && (
             <button
@@ -145,7 +145,7 @@ export const DoctorsDirectoryView: React.FC<DoctorsDirectoryViewProps> = ({
                 setPage(1);
               }}
               aria-label="Clear search"
-              className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-600"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -218,7 +218,7 @@ export const DoctorsDirectoryView: React.FC<DoctorsDirectoryViewProps> = ({
           <button
             type="button"
             onClick={onAddDoctor}
-            className="h-[38px] inline-flex items-center justify-center gap-1.5 px-4 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="h-10 inline-flex items-center justify-center gap-1.5 px-4 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>Add Doctor</span>
@@ -335,7 +335,7 @@ export const DoctorsDirectoryView: React.FC<DoctorsDirectoryViewProps> = ({
       <div className={showHospitalAvailabilityCols ? 'hidden md:block hms-table-wrap' : 'hms-table-wrap'}>
         <table className="hms-table w-full text-left border-collapse">
           <thead>
-            <tr className="bg-[#f4f7fb] border-b border-slate-200 text-xs font-bold text-slate-700 tracking-[0.015em]">
+            <tr>
               <th className="py-3.5 px-5 whitespace-nowrap min-w-[170px]">Doctor Name</th>
               <th className="py-3.5 px-4 whitespace-nowrap min-w-[130px]">Department</th>
               <th className="py-3.5 px-4 whitespace-nowrap min-w-[165px]">Specialization</th>
@@ -355,7 +355,7 @@ export const DoctorsDirectoryView: React.FC<DoctorsDirectoryViewProps> = ({
               )}
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-100 text-[13.5px]">
+          <tbody className="text-[13.5px]">
             {loading ? (
               Array.from({ length: 4 }).map((_, i) => (
                 <tr key={i} className="animate-pulse">
@@ -384,7 +384,7 @@ export const DoctorsDirectoryView: React.FC<DoctorsDirectoryViewProps> = ({
                 return (
                   <tr
                     key={doc.id}
-                    className="odd:bg-white even:bg-slate-50/45 hover:bg-sky-50/55 transition-colors duration-150"
+                    className="transition-colors duration-150"
                   >
                     <td className="py-3.5 px-5 align-middle font-semibold text-slate-900 whitespace-nowrap">
                       {doc.name}

@@ -16,6 +16,7 @@ import {
   getLocalIsoDate,
   getPatientInitials,
   getTodayPendingConfirmations,
+  resolveRecordSource,
 } from '../../utils/hmsLogic';
 import { StatusBadge } from '../StatusBadge';
 import { ConfirmationBadge } from '../ConfirmationBadge';
@@ -124,13 +125,13 @@ const ConfirmationActionDropdown: React.FC<ConfirmationActionDropdownProps> = ({
             left: coords.left,
             width: 216,
           }}
-          className="z-[130] bg-white border border-rose-200/90 rounded-xl shadow-[0_14px_34px_-8px_rgba(15,23,42,0.2)] py-1.5"
+          className="z-[130] bg-white border border-slate-200 rounded-xl shadow-[0_14px_34px_-8px_rgba(15,23,42,0.18)] py-1.5"
         >
-          <div className="px-3 py-1.5 border-b border-rose-100 mb-1 flex items-center justify-between gap-2">
-            <span className="text-[11px] font-semibold text-slate-600 truncate">
+          <div className="px-3 py-1.5 border-b border-slate-100 mb-1 flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold text-slate-700 truncate">
               {appointment.patientName}
             </span>
-            <span className="text-[10.5px] font-medium text-red-600 tabular-nums shrink-0">
+            <span className="text-[10.5px] font-medium text-rose-600 tabular-nums shrink-0">
               {appointment.appointmentDate} · {appointment.appointmentTime}
             </span>
           </div>
@@ -207,17 +208,17 @@ const ConfirmationActionDropdown: React.FC<ConfirmationActionDropdownProps> = ({
           computeCoords();
           setOpen((prev) => !prev);
         }}
-        className={`inline-flex items-center gap-1.5 h-8 px-2.5 sm:px-3 rounded-lg text-xs font-semibold border transition-colors focus:outline-none focus:ring-2 focus:ring-red-500/25 disabled:opacity-50 ${
+        className={`inline-flex items-center gap-1.5 h-8 px-2.5 sm:px-3 rounded-lg text-xs font-semibold border transition-colors focus:outline-none focus:ring-2 focus:ring-blue-600/20 disabled:opacity-50 cursor-pointer ${
           open
-            ? 'bg-red-50 text-red-700 border-red-300'
-            : 'bg-white text-slate-700 border-rose-200 hover:bg-rose-50 hover:text-red-700 hover:border-red-300 shadow-2xs'
+            ? 'bg-blue-50 text-blue-700 border-blue-300'
+            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50 hover:text-slate-900'
         }`}
       >
-        <MoreHorizontal className="w-3.5 h-3.5 text-red-500 sm:hidden" />
+        <MoreHorizontal className="w-3.5 h-3.5 text-slate-500 sm:hidden" />
         <span>Actions</span>
         <ChevronDown
           className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-150 ${
-            open ? 'rotate-180 text-red-600' : ''
+            open ? 'rotate-180 text-blue-600' : ''
           }`}
         />
       </button>
@@ -295,11 +296,11 @@ export const TodayConfirmationModal: React.FC<TodayConfirmationModalProps> = ({
       aria-modal="true"
       aria-labelledby="today-confirmation-modal-title"
     >
-      <div className="bg-white border border-rose-200 border-t-4 border-t-red-600 rounded-2xl shadow-2xl max-w-4xl w-full max-h-[88vh] flex flex-col overflow-hidden">
-        {/* Compact Red-Accent Header */}
-        <div className="flex items-center justify-between gap-3 px-4 sm:px-5 py-3.5 border-b border-rose-200/80 bg-gradient-to-r from-rose-50 via-red-50/50 to-white shrink-0">
+      <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl max-w-4xl w-full max-h-[88vh] flex flex-col overflow-hidden">
+        {/* Clean Clinical Header */}
+        <div className="flex items-center justify-between gap-3 px-5 sm:px-6 py-4 border-b border-slate-200 bg-white shrink-0">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-red-600 text-white flex items-center justify-center shrink-0 shadow-sm shadow-red-600/25">
+            <div className="w-9 h-9 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 flex items-center justify-center shrink-0">
               <BellRing className="w-4 h-4" />
             </div>
             <div className="flex flex-wrap items-center gap-2 min-w-0">
@@ -311,7 +312,7 @@ export const TodayConfirmationModal: React.FC<TodayConfirmationModalProps> = ({
               </h2>
               <span
                 data-testid="popup-pending-count"
-                className="inline-flex items-center px-2 py-0.5 rounded-md bg-red-100 text-red-700 border border-red-200 text-xs font-bold tabular-nums"
+                className="inline-flex items-center px-2 py-0.5 rounded-md bg-rose-50 text-rose-700 border border-rose-200 text-xs font-bold tabular-nums"
               >
                 {pendingRows.length} Pending
               </span>
@@ -321,16 +322,16 @@ export const TodayConfirmationModal: React.FC<TodayConfirmationModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close today's appointment confirmation popup"
-            className="p-1.5 rounded-lg text-slate-400 hover:bg-rose-100/80 hover:text-red-700 shrink-0 transition-colors"
+            className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 shrink-0 transition-colors cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Patient Table Body */}
-        <div className="overflow-y-auto flex-1 p-3.5 sm:p-5">
+        <div className="overflow-y-auto flex-1 p-5 sm:p-6">
           {pendingRows.length === 0 ? (
-            <div className="py-10 px-4 text-center border border-dashed border-rose-200 rounded-xl bg-rose-50/20">
+            <div className="py-10 px-4 text-center border border-dashed border-slate-200 rounded-xl bg-slate-50/40">
               <CheckCircle2 className="w-8 h-8 text-emerald-600 mx-auto mb-2" />
               <p className="text-sm font-semibold text-slate-800">
                 No pending confirmations for today
@@ -339,29 +340,30 @@ export const TodayConfirmationModal: React.FC<TodayConfirmationModalProps> = ({
           ) : (
             <>
               {/* Desktop / Tablet Table */}
-              <div className="hidden md:block overflow-x-auto border border-rose-200/85 rounded-xl">
+              <div className="hidden md:block overflow-x-auto border border-slate-200 rounded-xl">
                 <table className="w-full text-left border-collapse">
                   <thead>
-                    <tr className="bg-rose-50/85 border-b border-rose-200/80 text-xs font-bold text-rose-950 tracking-[0.01em]">
+                    <tr className="bg-slate-50/70 border-b border-slate-200 text-xs font-semibold text-slate-600 tracking-[0.01em]">
                       <th className="py-3 px-4 whitespace-nowrap">Patient</th>
                       <th className="py-3 px-3 whitespace-nowrap">Date & Time</th>
                       <th className="py-3 px-3 whitespace-nowrap">Department / Doctor</th>
+                      <th className="py-3 px-3 whitespace-nowrap">Source</th>
                       <th className="py-3 px-3 whitespace-nowrap">Status</th>
                       <th className="py-3 px-4 text-right whitespace-nowrap w-[124px]">Action</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-rose-100/80 text-[13px]">
+                  <tbody className="divide-y divide-slate-100 text-[13px]">
                     {pendingRows.map((apt) => {
                       const confStatus = getConfirmationStatus(apt);
                       const isBusy = busyId === apt.id;
                       return (
                         <tr
                           key={apt.id}
-                          className="odd:bg-white even:bg-rose-50/20 hover:bg-rose-50/50 transition-colors duration-150"
+                          className="bg-white hover:bg-slate-50/80 transition-colors duration-150"
                         >
                           <td className="py-3 px-4 align-middle">
                             <div className="flex items-center gap-2.5 min-w-0">
-                              <div className="w-8 h-8 rounded-full bg-rose-50 text-red-700 border border-rose-200/90 text-xs font-bold flex items-center justify-center shrink-0">
+                              <div className="w-8 h-8 rounded-full bg-slate-100 text-slate-700 border border-slate-200 text-xs font-bold flex items-center justify-center shrink-0">
                                 {getPatientInitials(apt.patientName)}
                               </div>
                               <div className="min-w-0">
@@ -381,6 +383,11 @@ export const TodayConfirmationModal: React.FC<TodayConfirmationModalProps> = ({
                           <td className="py-3 px-3 align-middle">
                             <div className="font-medium text-slate-900">{apt.department}</div>
                             <div className="text-xs text-slate-500 mt-0.5">{apt.doctorName}</div>
+                          </td>
+                          <td className="py-3 px-3 align-middle whitespace-nowrap text-xs font-medium text-slate-700">
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200">
+                              {resolveRecordSource(apt, null, appointments)}
+                            </span>
                           </td>
                           <td className="py-3 px-3 align-middle">
                             <div className="flex flex-wrap items-center gap-1.5">
@@ -406,7 +413,7 @@ export const TodayConfirmationModal: React.FC<TodayConfirmationModalProps> = ({
               </div>
 
               {/* Mobile Compact Responsive Table Rows */}
-              <div className="md:hidden border border-rose-200/85 rounded-xl divide-y divide-rose-100 bg-white overflow-hidden">
+              <div className="md:hidden border border-slate-200 rounded-xl divide-y divide-slate-100 bg-white overflow-hidden">
                 {pendingRows.map((apt) => {
                   const confStatus = getConfirmationStatus(apt);
                   const isBusy = busyId === apt.id;
@@ -414,7 +421,7 @@ export const TodayConfirmationModal: React.FC<TodayConfirmationModalProps> = ({
                     <div key={apt.id} className="p-3.5 space-y-2.5 text-xs">
                       <div className="flex items-start justify-between gap-2.5">
                         <div className="flex items-center gap-2.5 min-w-0">
-                          <div className="w-8 h-8 rounded-full bg-rose-50 text-red-700 border border-rose-200/90 text-xs font-bold flex items-center justify-center shrink-0">
+                          <div className="w-8 h-8 rounded-full bg-slate-100 text-slate-700 border border-slate-200 text-xs font-bold flex items-center justify-center shrink-0">
                             {getPatientInitials(apt.patientName)}
                           </div>
                           <div className="min-w-0">
@@ -427,7 +434,7 @@ export const TodayConfirmationModal: React.FC<TodayConfirmationModalProps> = ({
                           </div>
                         </div>
                         <div className="text-right tabular-nums shrink-0">
-                          <div className="font-semibold text-red-700">{apt.appointmentTime}</div>
+                          <div className="font-semibold text-rose-700">{apt.appointmentTime}</div>
                           <div className="text-[11px] text-slate-500 mt-0.5">
                             {apt.appointmentDate}
                           </div>
@@ -464,11 +471,11 @@ export const TodayConfirmationModal: React.FC<TodayConfirmationModalProps> = ({
         </div>
 
         {/* Minimal Footer */}
-        <div className="flex items-center justify-end px-4 sm:px-5 py-3 border-t border-rose-100 bg-rose-50/35 shrink-0">
+        <div className="flex items-center justify-end px-5 sm:px-6 py-3.5 border-t border-slate-200 bg-slate-50/80 shrink-0">
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-1.5 text-xs sm:text-sm font-semibold text-slate-700 bg-white border border-rose-200 rounded-lg hover:bg-rose-50 hover:text-red-700 transition-colors"
+            className="h-9 px-4 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer whitespace-nowrap"
           >
             Close
           </button>

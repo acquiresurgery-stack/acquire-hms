@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useState, useCallback } from 'react';
-import { Building2, RefreshCw, UserCheck } from 'lucide-react';
 import type { Appointment, Hospital, Patient, UserAccount } from '../types/hms';
 import {
   buildMasterAdminArrivedRows,
@@ -20,7 +19,7 @@ interface AdminArrivedPatientsViewProps {
   isFrontDesk?: boolean;
   onViewDetails: (patient: Patient | null, appointment: Appointment | null) => void;
   onEditRecord?: (patient: Patient | null, appointment: Appointment | null) => void;
-  onOpenStatusModal?: (apt: Appointment) => void;
+  onOpenStatusModal?: (apt: Appointment, targetStatus?: string) => void;
   onRefreshData?: () => Promise<void> | void;
   onNotify?: (type: 'success' | 'error' | 'info', title: string, message?: string) => void;
 }
@@ -128,11 +127,6 @@ export const AdminArrivedPatientsView: React.FC<AdminArrivedPatientsViewProps> =
     return base.filter((row) => row.appointment?.registrationCompleted !== false);
   }, [serverRows, fallbackRows, isFrontDesk]);
 
-  const uniqueHospitalsCount = useMemo(
-    () => new Set(arrivedRows.map((r) => r.hospitalId).filter(Boolean)).size,
-    [arrivedRows]
-  );
-
   const resolveRowTarget = (row: MasterAdminPatientRow): { pat: Patient; apt: Appointment | null } => {
     const pat = row.patient || buildFallbackPatientFromRow(row);
     const apt =
@@ -183,19 +177,23 @@ export const AdminArrivedPatientsView: React.FC<AdminArrivedPatientsViewProps> =
   );
 
   const handleUpdateRowStatus = async (row: MasterAdminPatientRow, newStatus: string) => {
-    if (!row.appointmentId) return;
+    if (!row.appointmentId || newStatus === row.currentStatus) return;
 
     const statusesRequiringDetails = [
       'Package Proposal',
-      'Surgery Completed',
+      'Surgery Recommended',
+      'Surgery Scheduled',
       'Surgery Cancelled',
+      'Surgery Completed',
+      'Follow Up',
+      'Follow-Up',
       'Not Arrived',
       'Revisit',
     ];
-    if (isFrontDesk && onOpenStatusModal && statusesRequiringDetails.includes(newStatus)) {
+    if (onOpenStatusModal && statusesRequiringDetails.includes(newStatus)) {
       const { apt } = resolveRowTarget(row);
       if (apt) {
-        onOpenStatusModal(apt);
+        onOpenStatusModal(apt, newStatus);
         return;
       }
     }
@@ -213,10 +211,10 @@ export const AdminArrivedPatientsView: React.FC<AdminArrivedPatientsViewProps> =
       });
       if (!res.ok) {
         const errData = (await res.json().catch(() => ({}))) as { error?: string };
-        if (res.status === 400 && isFrontDesk && onOpenStatusModal) {
+        if (res.status === 400 && onOpenStatusModal) {
           const { apt } = resolveRowTarget(row);
           if (apt) {
-            onOpenStatusModal(apt);
+            onOpenStatusModal(apt, newStatus);
             return;
           }
         }
@@ -232,60 +230,6 @@ export const AdminArrivedPatientsView: React.FC<AdminArrivedPatientsViewProps> =
 
   return (
     <div className="space-y-5">
-      <div className="bg-white border border-slate-200/90 rounded-2xl p-4 sm:px-5 shadow-[0_2px_10px_-3px_rgba(15,23,42,0.05)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-start gap-3">
-          <div className="w-10 h-10 rounded-xl bg-emerald-50 border border-emerald-200/80 text-emerald-700 flex items-center justify-center shrink-0">
-            <UserCheck className="w-5 h-5" />
-          </div>
-          <div>
-            <h2 className="font-display text-base font-bold text-slate-900">
-              Arrived Patients
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              {isFrontDesk && scopedHospital ? (
-                <>
-                  Patients at {scopedHospital.name} whose arrival and registration are completed,
-                  across <span className="font-semibold text-emerald-700">Arrived</span> and
-                  downstream treatment or surgery stages.
-                </>
-              ) : (
-                <>
-                  {scopedHospital
-                    ? `Patients at ${scopedHospital.name} whose current appointment status is `
-                    : 'Patients across all registered hospitals whose current appointment status is '}
-                  <span className="font-semibold text-emerald-700">Arrived</span>. Use View Details or
-                  Edit in the Actions column to inspect or update permitted records.
-                </>
-              )}
-            </p>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50/80 border border-emerald-200/80 text-xs font-semibold text-emerald-800 tabular-nums">
-            <UserCheck className="w-3.5 h-3.5" />
-            <span>{arrivedRows.length} Arrived</span>
-          </div>
-          <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-700 tabular-nums">
-            <Building2 className="w-3.5 h-3.5 text-slate-500" />
-            <span>
-              {scopedHospital ? scopedHospital.name : `${uniqueHospitalsCount} Hospitals`}
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              loadServerArrivedRows();
-              onRefreshData?.();
-            }}
-            className="h-8 inline-flex items-center gap-1.5 px-3 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading || fetchingRows ? 'animate-spin' : ''}`} />
-            <span>Refresh</span>
-          </button>
-        </div>
-      </div>
-
       <MasterAdminRegistryTable
         mode="arrived"
         isFrontDesk={isFrontDesk}

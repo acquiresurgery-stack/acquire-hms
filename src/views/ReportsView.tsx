@@ -1,11 +1,26 @@
 import React, { useState, useMemo } from 'react';
-import { Activity, Building2, ClipboardList, Download, Stethoscope } from 'lucide-react';
-import type { Appointment, Doctor, Hospital } from '../types/hms';
+import {
+  Activity,
+  ArrowRight,
+  Building2,
+  CalendarCheck,
+  CalendarClock,
+  CheckCircle2,
+  ClipboardCheck,
+  ClipboardList,
+  Download,
+  IndianRupee,
+  Package,
+  Stethoscope,
+  UserCheck,
+} from 'lucide-react';
+import type { Appointment, Doctor, Hospital, Patient, UserRole } from '../types/hms';
 import { SOURCE_LIST, STATUS_LIST } from '../types/hms';
 import {
   computeClinicalWorkflowReport,
   computeDepartmentVolumeReport,
   computeDoctorVolumeReport,
+  computeHospitalReportMetrics,
   computeLeadStatusSummary,
   computeSurgeryFinancialSummary,
   formatCurrency,
@@ -13,19 +28,75 @@ import {
   getPatientAvatarClasses,
   getPatientInitials,
   getRegisteredPatientId,
+  HOSPITAL_REPORT_CARDS,
+  resolveRecordSource,
+  type ReportCardKey,
 } from '../utils/hmsLogic';
+import { AcquireLogo } from '../components/AcquireLogo';
 import { SearchableSelect } from '../components/SearchableSelect';
 import { StatusBadge } from '../components/StatusBadge';
 import { UnifiedFilterPanel } from '../components/UnifiedFilterPanel';
+import { ReportRecordsModal } from '../components/modals/ReportRecordsModal';
 
 interface ReportsViewProps {
   appointments: Appointment[];
   hospitals: Hospital[];
   doctors?: Doctor[];
+  patients?: Patient[];
   isAdmin: boolean;
   scopedHospitalId?: string;
+  currentUserRole?: UserRole;
   onExportCSV: (filtered: Appointment[]) => void;
+  onRefreshData?: () => Promise<void> | void;
+  onViewDetails?: (apt: Appointment) => void;
 }
+
+const REPORT_CARD_VISUALS: Record<
+  ReportCardKey,
+  {
+    Icon: React.ComponentType<{ className?: string }>;
+    iconBox: string;
+    accentText: string;
+    hoverBorder: string;
+  }
+> = {
+  scheduled: {
+    Icon: CalendarClock,
+    iconBox: 'bg-sky-50 border-sky-200/80 text-sky-700',
+    accentText: 'text-sky-700',
+    hoverBorder: 'hover:border-sky-300',
+  },
+  arrived: {
+    Icon: UserCheck,
+    iconBox: 'bg-emerald-50 border-emerald-200/80 text-emerald-700',
+    accentText: 'text-emerald-700',
+    hoverBorder: 'hover:border-emerald-300',
+  },
+  surgery_scheduled: {
+    Icon: CalendarCheck,
+    iconBox: 'bg-indigo-50 border-indigo-200/80 text-indigo-700',
+    accentText: 'text-indigo-700',
+    hoverBorder: 'hover:border-indigo-300',
+  },
+  surgery_completed: {
+    Icon: CheckCircle2,
+    iconBox: 'bg-teal-50 border-teal-200/80 text-teal-700',
+    accentText: 'text-teal-700',
+    hoverBorder: 'hover:border-teal-300',
+  },
+  surgery_recommended: {
+    Icon: ClipboardCheck,
+    iconBox: 'bg-amber-50 border-amber-200/80 text-amber-700',
+    accentText: 'text-amber-700',
+    hoverBorder: 'hover:border-amber-300',
+  },
+  package_proposal: {
+    Icon: Package,
+    iconBox: 'bg-violet-50 border-violet-200/80 text-violet-700',
+    accentText: 'text-violet-700',
+    hoverBorder: 'hover:border-violet-300',
+  },
+};
 
 const PROGRESS_BAR_COLOR: Record<string, string> = {
   Arrived: 'bg-emerald-600',
@@ -46,15 +117,22 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   appointments,
   hospitals,
   doctors = [],
+  patients = [],
   isAdmin,
   scopedHospitalId,
+  currentUserRole,
   onExportCSV,
+  onRefreshData,
+  onViewDetails,
 }) => {
   const [hospitalFilter, setHospitalFilter] = useState('All');
   const [sourceFilter, setSourceFilter] = useState('All Sources');
   const [stageFilter, setStageFilter] = useState('All');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
+
+  // Selected card for interactive filtered report popup
+  const [activeReportCard, setActiveReportCard] = useState<ReportCardKey | null>(null);
 
   // Unified Filter Panel state & draft controls
   const [filterPanelOpen, setFilterPanelOpen] = useState(false);
@@ -82,6 +160,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     });
   }, [appointments, isAdmin, scopedHospitalId, hospitalFilter, sourceFilter, stageFilter, startDate, endDate]);
 
+  const reportMetrics = useMemo(() => computeHospitalReportMetrics(filtered), [filtered]);
   const workflowReport = useMemo(() => computeClinicalWorkflowReport(filtered), [filtered]);
   const surgerySummary = useMemo(() => computeSurgeryFinancialSummary(filtered), [filtered]);
   const leadSummary = useMemo(() => computeLeadStatusSummary(filtered), [filtered]);
@@ -153,15 +232,18 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   return (
     <div className="space-y-5">
       {/* Unified Filter & Export Bar */}
-      <div className="bg-white border border-slate-200/85 rounded-2xl shadow-[0_2px_10px_-3px_rgba(15,23,42,0.06)] p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="min-w-0">
-          <h2 className="font-display text-[15px] font-bold text-slate-900">
-            Clinical & Financial Analytics Reports
-          </h2>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Analyzing <strong className="text-slate-800 tabular-nums">{filtered.length}</strong>{' '}
-            matching appointment records across care stages, departments, and physicians.
-          </p>
+      <div className="bg-white border border-slate-200/90 rounded-xl shadow-[0_1px_3px_rgba(15,23,42,0.04)] p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <AcquireLogo className="h-9 sm:h-10 w-auto max-w-[130px] shrink-0" />
+          <div className="min-w-0">
+            <h2 className="font-display text-[15px] font-bold text-slate-900">
+              Clinical &amp; Financial Analytics Reports
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Analyzing <strong className="text-slate-800 tabular-nums">{filtered.length}</strong>{' '}
+              matching appointment records across care stages, departments, and physicians.
+            </p>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center justify-end gap-2.5 shrink-0">
@@ -185,7 +267,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   type="date"
                   value={draftStartDate}
                   onChange={(e) => setDraftStartDate(e.target.value)}
-                  className="w-full h-[38px] px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/30 focus:border-blue-600 tabular-nums"
+                  className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums"
                 />
               </div>
 
@@ -198,7 +280,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   type="date"
                   value={draftEndDate}
                   onChange={(e) => setDraftEndDate(e.target.value)}
-                  className="w-full h-[38px] px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/30 focus:border-blue-600 tabular-nums"
+                  className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums"
                 />
               </div>
 
@@ -254,7 +336,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           <button
             type="button"
             onClick={() => onExportCSV(filtered)}
-            className="h-[38px] inline-flex items-center justify-center gap-1.5 px-4 text-xs font-semibold text-white bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 rounded-xl shadow-sm shadow-blue-600/20 transition-all whitespace-nowrap cursor-pointer"
+            className="h-10 inline-flex items-center justify-center gap-1.5 px-4 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg shadow-xs transition-colors whitespace-nowrap cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
             <span>Export CSV ({filtered.length})</span>
@@ -262,14 +344,133 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         </div>
       </div>
 
+      {/* Total Revenue Summary Section (Strictly Completed Surgeries Final Amount) */}
+      <section
+        aria-labelledby="reports-total-revenue-heading"
+        data-testid="total-revenue-section"
+        className="bg-white border border-slate-200/90 rounded-xl shadow-[0_1px_3px_rgba(15,23,42,0.04)] p-4 sm:px-6 sm:py-5 flex flex-col md:flex-row md:items-center justify-between gap-4"
+      >
+        <div className="flex items-start sm:items-center gap-3.5 min-w-0">
+          <div className="w-11 h-11 rounded-xl bg-emerald-50 border border-emerald-200/80 text-emerald-700 flex items-center justify-center shrink-0">
+            <IndianRupee className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <h2
+              id="reports-total-revenue-heading"
+              className="font-display text-sm font-bold text-slate-900 leading-tight"
+            >
+              Total Revenue
+            </h2>
+            <p className="text-xs text-slate-500 mt-1 leading-relaxed">
+              Sum of final discharge amounts from{' '}
+              <strong className="font-semibold text-slate-700 tabular-nums">
+                {reportMetrics.completedRevenueCount}
+              </strong>{' '}
+              completed {reportMetrics.completedRevenueCount === 1 ? 'surgery' : 'surgeries'}
+              <span className="mx-1.5 text-slate-300" aria-hidden="true">·</span>
+              <span>Excludes package proposals, scheduled estimates, cancelled &amp; lost cases</span>
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between md:justify-end gap-4 shrink-0">
+          <div className="md:text-right">
+            <div
+              data-testid="reports-total-revenue"
+              className="font-display text-2xl sm:text-[28px] font-bold text-emerald-700 tabular-nums tracking-tight leading-none"
+            >
+              {formatCurrency(reportMetrics.totalRevenue)}
+            </div>
+            <div className="text-[11.5px] font-medium text-slate-500 mt-1">
+              Realized Surgical Revenue (INR)
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setActiveReportCard('surgery_completed')}
+            className="h-9 inline-flex items-center gap-1.5 px-3.5 rounded-lg text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200/90 hover:bg-emerald-100/80 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <span>View Completed</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </section>
+
+      {/* Six Interactive Workflow Report Cards */}
+      <section aria-labelledby="hospital-report-cards-heading">
+        <div className="flex items-center justify-between gap-2 mb-3 px-0.5">
+          <div>
+            <h2
+              id="hospital-report-cards-heading"
+              className="font-display text-sm font-bold text-slate-900"
+            >
+              Workflow Stage Reports
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Click any report card to inspect filtered patient records, refine criteria, and refresh live data
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          {HOSPITAL_REPORT_CARDS.map((card) => {
+            const visual = REPORT_CARD_VISUALS[card.key];
+            const Icon = visual.Icon;
+            const count = reportMetrics.counts[card.key];
+
+            return (
+              <button
+                key={card.key}
+                type="button"
+                onClick={() => setActiveReportCard(card.key)}
+                data-testid={`report-card-${card.key}`}
+                className={`group text-left bg-white border border-slate-200/90 ${visual.hoverBorder} rounded-xl p-4 sm:p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:shadow-[0_8px_22px_-8px_rgba(15,23,42,0.12)] transition-all duration-150 flex flex-col justify-between gap-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600/30 cursor-pointer`}
+              >
+                <div className="flex items-start justify-between gap-3 w-full">
+                  <div className="min-w-0">
+                    <div className="font-display text-[13.5px] font-bold text-slate-800 leading-snug">
+                      {card.title}
+                    </div>
+                    <div
+                      data-testid={`report-card-count-${card.key}`}
+                      className="font-display text-2xl sm:text-[28px] font-bold text-slate-900 tabular-nums mt-2 leading-none"
+                    >
+                      {count}
+                    </div>
+                  </div>
+                  <div
+                    className={`w-10 h-10 rounded-lg border flex items-center justify-center shrink-0 ${visual.iconBox}`}
+                  >
+                    <Icon className="w-5 h-5" />
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 pt-3 border-t border-slate-100 w-full">
+                  <span className="text-xs text-slate-500 truncate" title={card.description}>
+                    {card.description}
+                  </span>
+                  <span
+                    className={`inline-flex items-center gap-1 text-xs font-semibold ${visual.accentText} whitespace-nowrap shrink-0`}
+                  >
+                    <span>View</span>
+                    <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
+                  </span>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
       {/* 1. Clinical Workflow Breakdown */}
       <section
         aria-labelledby="clinical-workflow-heading"
-        className="bg-white border border-slate-200/85 rounded-2xl shadow-[0_2px_10px_-3px_rgba(15,23,42,0.06)] overflow-hidden"
+        className="bg-white border border-slate-200/90 rounded-xl shadow-[0_1px_3px_rgba(15,23,42,0.04)] overflow-hidden"
       >
         <div className="px-5 py-4 border-b border-slate-200/80 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-full bg-gradient-to-br from-blue-500 to-blue-600 text-white flex items-center justify-center shrink-0 shadow-sm shadow-blue-500/25">
+            <div className="w-10 h-10 rounded-lg bg-blue-50 border border-blue-200/80 text-blue-600 flex items-center justify-center shrink-0">
               <Activity className="w-5 h-5" />
             </div>
             <div>
@@ -350,7 +551,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         <div className="hms-table-wrap">
           <table className="hms-table w-full text-left border-collapse">
             <thead>
-              <tr className="bg-[#f4f7fb] border-b border-slate-200 text-xs font-bold text-slate-700 tracking-[0.015em]">
+              <tr>
                 <th className="py-3.5 px-3 sm:px-5 whitespace-nowrap sm:min-w-[210px]">
                   Patient Stage
                 </th>
@@ -367,11 +568,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 </th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 text-[13px]">
+            <tbody className="text-[13px]">
               {workflowReport.stages.map((stage) => (
                 <tr
                   key={stage.status}
-                  className="odd:bg-white even:bg-slate-50/40 hover:bg-blue-50/35 transition-colors duration-150"
+                  className="transition-colors duration-150"
                 >
                   <td className="py-3.5 px-3 sm:px-5 align-middle whitespace-nowrap">
                     <StatusBadge status={stage.status} />
@@ -427,11 +628,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       {/* 1b. Package Proposals, Surgery Cancellations & Closed Leads */}
       <section
         aria-labelledby="workflow-actions-report-heading"
-        className="bg-white border border-slate-200/85 rounded-2xl shadow-[0_2px_10px_-3px_rgba(15,23,42,0.06)] overflow-hidden"
+        className="bg-white border border-slate-200/90 rounded-xl shadow-[0_1px_3px_rgba(15,23,42,0.04)] overflow-hidden"
       >
         <div className="px-5 py-4 border-b border-slate-200/80 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-full bg-gradient-to-br from-violet-500 to-indigo-600 text-white flex items-center justify-center shrink-0 shadow-sm shadow-violet-500/25">
+            <div className="w-10 h-10 rounded-lg bg-violet-50 border border-violet-200/80 text-violet-700 flex items-center justify-center shrink-0">
               <ClipboardList className="w-5 h-5" />
             </div>
             <div>
@@ -464,10 +665,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         <div className="hms-table-wrap">
           <table className="hms-table w-full text-left border-collapse">
             <thead>
-              <tr className="bg-[#f4f7fb] border-b border-slate-200 text-xs font-bold text-slate-700 tracking-[0.015em]">
+              <tr>
                 <th className="py-3.5 px-5 whitespace-nowrap">Patient ID</th>
                 <th className="py-3.5 px-4 whitespace-nowrap">Patient Name</th>
                 <th className="py-3.5 px-4 whitespace-nowrap">Doctor / Date</th>
+                <th className="py-3.5 px-4 whitespace-nowrap">Source</th>
                 <th className="py-3.5 px-4 whitespace-nowrap">Stage</th>
                 <th className="py-3.5 px-4 whitespace-nowrap">Lead Status</th>
                 <th className="py-3.5 px-4 text-right whitespace-nowrap">Package Amount</th>
@@ -475,10 +677,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 <th className="py-3.5 px-5 whitespace-nowrap">Cancellation Reason</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 text-[13px]">
+            <tbody className="text-[13px]">
               {workflowActionRecords.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-10 text-center text-xs text-slate-400">
+                  <td colSpan={9} className="py-10 text-center text-xs text-slate-400">
                     No package proposals, completed surgeries, or surgery cancellations in the selected scope.
                   </td>
                 </tr>
@@ -490,7 +692,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   return (
                     <tr
                       key={apt.id}
-                      className="odd:bg-white even:bg-slate-50/40 hover:bg-blue-50/35 transition-colors duration-150"
+                      className="transition-colors duration-150"
                     >
                       <td className="py-3.5 px-5 align-middle font-mono text-xs font-semibold text-slate-700 tabular-nums whitespace-nowrap">
                         {assignedPatientId}
@@ -514,6 +716,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                         <div className="text-xs text-slate-500 tabular-nums">
                           {apt.appointmentDate} · {apt.appointmentTime}
                         </div>
+                      </td>
+                      <td className="py-3.5 px-4 align-middle whitespace-nowrap text-xs font-medium text-slate-700">
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200">
+                          {resolveRecordSource(apt, null, appointments)}
+                        </span>
                       </td>
                       <td className="py-3.5 px-4 align-middle whitespace-nowrap">
                         <StatusBadge status={apt.status} />
@@ -568,11 +775,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         {/* 2. Department-Wise Volume (or Hospital-Wise for Admin) */}
         <section
           aria-labelledby="department-volume-heading"
-          className="bg-white border border-slate-200/85 rounded-2xl shadow-[0_2px_10px_-3px_rgba(15,23,42,0.06)] overflow-hidden"
+          className="bg-white border border-slate-200/90 rounded-xl shadow-[0_1px_3px_rgba(15,23,42,0.04)] overflow-hidden"
         >
           <div className="px-4 sm:px-5 py-4 border-b border-slate-200/80 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
-              <div className="w-10 h-10 rounded-full bg-gradient-to-br from-teal-500 to-emerald-600 text-white flex items-center justify-center shrink-0 shadow-sm shadow-teal-500/25">
+              <div className="w-10 h-10 rounded-lg bg-teal-50 border border-teal-200/80 text-teal-700 flex items-center justify-center shrink-0">
                 <Building2 className="w-5 h-5" />
               </div>
               <div className="min-w-0">
@@ -589,7 +796,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 </p>
               </div>
             </div>
-            <span className="px-2.5 py-1 rounded-lg bg-slate-100 text-xs font-semibold text-slate-700 tabular-nums whitespace-nowrap shrink-0">
+            <span className="px-2.5 py-1 rounded-md bg-slate-100 text-xs font-semibold text-slate-700 tabular-nums whitespace-nowrap shrink-0">
               {isAdmin ? hospitals.length : departmentVolume.length}{' '}
               {isAdmin ? 'Hospitals' : 'Departments'}
             </span>
@@ -598,7 +805,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           <div className="hms-table-wrap flex-1">
             <table className="hms-table w-full text-left border-collapse">
               <thead>
-                <tr className="bg-[#f4f7fb] border-b border-slate-200 text-xs font-bold text-slate-700 tracking-[0.015em]">
+                <tr>
                   <th className="py-3.5 px-5 whitespace-nowrap">
                     {isAdmin ? 'Hospital' : 'Department'}
                   </th>
@@ -608,7 +815,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   </th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 text-[13px]">
+              <tbody className="text-[13px]">
                 {isAdmin ? (
                   hospitals.map((h) => {
                     const count = filtered.filter((a) => a.hospitalId === h.id).length;
@@ -617,7 +824,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     return (
                       <tr
                         key={h.id}
-                        className="odd:bg-white even:bg-slate-50/40 hover:bg-blue-50/35 transition-colors duration-150"
+                        className="transition-colors duration-150"
                       >
                         <td className="py-3.5 px-5 align-middle font-semibold text-slate-900">
                           {h.name}
@@ -646,7 +853,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   departmentVolume.map((dept) => (
                     <tr
                       key={dept.department}
-                      className="odd:bg-white even:bg-slate-50/40 hover:bg-blue-50/35 transition-colors duration-150"
+                      className="transition-colors duration-150"
                     >
                       <td className="py-3.5 px-5 align-middle font-semibold text-slate-900">
                         {dept.department}
@@ -692,11 +899,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         {/* 3. Doctor-Wise Volume */}
         <section
           aria-labelledby="doctor-volume-heading"
-          className="bg-white border border-slate-200/85 rounded-2xl shadow-[0_2px_10px_-3px_rgba(15,23,42,0.06)] overflow-hidden"
+          className="bg-white border border-slate-200/90 rounded-xl shadow-[0_1px_3px_rgba(15,23,42,0.04)] overflow-hidden"
         >
           <div className="px-4 sm:px-5 py-4 border-b border-slate-200/80 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
-              <div className="w-10 h-10 rounded-full bg-gradient-to-br from-violet-500 to-purple-600 text-white flex items-center justify-center shrink-0 shadow-sm shadow-violet-500/25">
+              <div className="w-10 h-10 rounded-lg bg-violet-50 border border-violet-200/80 text-violet-700 flex items-center justify-center shrink-0">
                 <Stethoscope className="w-5 h-5" />
               </div>
               <div className="min-w-0">
@@ -711,7 +918,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 </p>
               </div>
             </div>
-            <span className="px-2.5 py-1 rounded-lg bg-slate-100 text-xs font-semibold text-slate-700 tabular-nums whitespace-nowrap shrink-0">
+            <span className="px-2.5 py-1 rounded-md bg-slate-100 text-xs font-semibold text-slate-700 tabular-nums whitespace-nowrap shrink-0">
               {doctorVolume.length} Doctors
             </span>
           </div>
@@ -719,7 +926,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           <div className="hms-table-wrap flex-1">
             <table className="hms-table w-full text-left border-collapse">
               <thead>
-                <tr className="bg-[#f4f7fb] border-b border-slate-200 text-xs font-bold text-slate-700 tracking-[0.015em]">
+                <tr>
                   <th className="py-3.5 px-5 whitespace-nowrap">Doctor</th>
                   <th className="py-3.5 px-4 whitespace-nowrap w-[140px]">Patient Load</th>
                   <th className="py-3.5 px-5 text-right whitespace-nowrap w-[130px]">
@@ -727,7 +934,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   </th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 text-[13px]">
+              <tbody className="text-[13px]">
                 {doctorVolume.length === 0 ? (
                   <tr>
                     <td colSpan={3} className="py-12 text-center text-xs text-slate-400">
@@ -738,7 +945,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   doctorVolume.map((doc) => (
                     <tr
                       key={doc.doctorName}
-                      className="odd:bg-white even:bg-slate-50/40 hover:bg-blue-50/35 transition-colors duration-150"
+                      className="transition-colors duration-150"
                     >
                       <td className="py-3.5 px-5 align-middle">
                         <div className="font-semibold text-slate-900">{doc.doctorName}</div>
@@ -784,6 +991,28 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           </div>
         </section>
       </div>
+
+      {/* Interactive Report Records Popup */}
+      <ReportRecordsModal
+        open={activeReportCard !== null}
+        cardKey={activeReportCard}
+        appointments={appointments}
+        patients={patients}
+        hospitals={hospitals}
+        isAdmin={isAdmin}
+        scopedHospitalId={scopedHospitalId}
+        currentUserRole={currentUserRole}
+        initialFilters={{
+          hospitalFilter,
+          sourceFilter,
+          stageFilter,
+          startDate,
+          endDate,
+        }}
+        onClose={() => setActiveReportCard(null)}
+        onRefreshData={onRefreshData}
+        onViewDetails={onViewDetails}
+      />
     </div>
   );
 };

@@ -15,6 +15,7 @@ interface UnifiedFilterPanelProps {
   align?: 'right' | 'left';
   panelWidth?: number;
   resetLabel?: string;
+  applyLabel?: string;
 }
 
 export const UnifiedFilterPanel: React.FC<UnifiedFilterPanelProps> = ({
@@ -30,6 +31,7 @@ export const UnifiedFilterPanel: React.FC<UnifiedFilterPanelProps> = ({
   align = 'right',
   panelWidth = 520,
   resetLabel = 'Reset Filters',
+  applyLabel = 'Apply Filters',
 }) => {
   const buttonRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -151,7 +153,7 @@ export const UnifiedFilterPanel: React.FC<UnifiedFilterPanelProps> = ({
           <div className="p-4 sm:p-5 overflow-y-auto space-y-4">{children}</div>
 
           {/* Panel Footer Actions */}
-          <div className="px-4 sm:px-5 py-3 border-t border-slate-200/85 bg-slate-50/75 rounded-b-2xl flex items-center justify-between gap-2.5 shrink-0">
+          <div className="px-4 sm:px-5 py-3 border-t border-slate-200 bg-slate-50/80 rounded-b-2xl flex items-center justify-between gap-2.5 shrink-0">
             <button
               type="button"
               onClick={() => {
@@ -159,7 +161,7 @@ export const UnifiedFilterPanel: React.FC<UnifiedFilterPanelProps> = ({
                 onClose();
               }}
               data-testid="reset-filters-button"
-              className="h-9 inline-flex items-center gap-1.5 px-3.5 rounded-xl text-xs font-semibold text-slate-600 bg-white border border-slate-300 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer"
+              className="h-9 inline-flex items-center gap-1.5 px-3.5 rounded-lg text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               <span>{resetLabel}</span>
@@ -172,10 +174,10 @@ export const UnifiedFilterPanel: React.FC<UnifiedFilterPanelProps> = ({
                 onClose();
               }}
               data-testid="apply-filters-button"
-              className="h-9 inline-flex items-center gap-1.5 px-4 rounded-xl text-xs font-semibold text-white bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 shadow-sm shadow-blue-600/20 transition-all cursor-pointer"
+              className="h-9 inline-flex items-center gap-1.5 px-4 rounded-lg text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 transition-colors cursor-pointer"
             >
               <Check className="w-3.5 h-3.5" />
-              <span>Apply Filters</span>
+              <span>{applyLabel}</span>
             </button>
           </div>
         </div>,
@@ -195,10 +197,10 @@ export const UnifiedFilterPanel: React.FC<UnifiedFilterPanelProps> = ({
         aria-expanded={open}
         aria-haspopup="dialog"
         data-testid="unified-filter-button"
-        className={`h-[38px] inline-flex items-center gap-2 px-3.5 rounded-xl text-xs font-semibold border transition-all whitespace-nowrap cursor-pointer ${
+        className={`h-10 inline-flex items-center gap-2 px-3.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap cursor-pointer ${
           open || activeCount > 0
-            ? 'bg-blue-50/90 text-blue-800 border-blue-300 shadow-xs hover:bg-blue-100/80'
-            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50 hover:border-slate-400 shadow-2xs'
+            ? 'bg-blue-50 text-blue-800 border-blue-300 hover:bg-blue-100/70'
+            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50 hover:border-slate-400'
         }`}
       >
         <SlidersHorizontal
@@ -210,7 +212,7 @@ export const UnifiedFilterPanel: React.FC<UnifiedFilterPanelProps> = ({
         {activeCount > 0 && (
           <span
             data-testid="active-filter-count"
-            className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-blue-600 text-white text-[11px] font-bold tabular-nums leading-none"
+            className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-md bg-blue-600 text-white text-[11px] font-bold tabular-nums leading-none"
           >
             {activeCount}
           </span>

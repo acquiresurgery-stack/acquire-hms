@@ -159,6 +159,29 @@ export interface RescheduleOrigin {
   reason?: string;
 }
 
+export type SalesFollowUpCategory = 'overdue' | 'today' | 'upcoming';
+
+export type FollowUpDueState = 'overdue' | 'due' | 'scheduled' | 'completed' | 'none';
+
+export interface SalesFollowUpEntry {
+  id: string;
+  appointmentId: string;
+  followUpDate: string;
+  followUpTime: string;
+  remarks: string;
+  conversationNotes: string;
+  nextFollowUpDate: string;
+  nextFollowUpTime?: string;
+  status: 'pending' | 'completed';
+  completedAt?: string;
+  completedBy?: string;
+  createdAt: string;
+  createdBy: string;
+  createdByUserId?: string;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
 export interface Appointment {
   id: string;
   hospitalId: string;
@@ -186,6 +209,7 @@ export interface Appointment {
   chiefComplaint: string;
   remarks: string;
   followUpDate: string;
+  followUpTime?: string;
   surgeryDate: string;
   surgeryName: string;
   surgeonName: string;
@@ -201,6 +225,8 @@ export interface Appointment {
   leadClosedAt?: string;
   leadClosedBy?: string;
   isRevisit?: boolean;
+  visitType?: VisitType;
+  revisitReferenceId?: string;
   previousAppointmentId?: string;
   revenue?: number;
   occupation?: string;
@@ -222,6 +248,17 @@ export interface Appointment {
   acquireOpdMemberName?: string;
   staffName?: string;
   createdBy?: string;
+  lastFollowUpDate?: string;
+  lastFollowUpTime?: string;
+  nextFollowUpDate?: string;
+  nextFollowUpTime?: string;
+  followUpRemarks?: string;
+  followUpNotes?: string;
+  followUpConversationNotes?: string;
+  followUpStatus?: 'pending' | 'completed';
+  followUpCompletedAt?: string;
+  followUpCompletedBy?: string;
+  followUpHistory?: SalesFollowUpEntry[];
   statusHistory: StatusHistoryItem[];
   createdAt: string;
 }
@@ -241,16 +278,6 @@ export interface UserAccount {
   createdAt: string;
   createdBy?: string;
   updatedAt?: string;
-}
-
-export interface DemoAccountSummary {
-  role: UserRole;
-  label: string;
-  phone: string;
-  countryCode: string;
-  localPhone: string;
-  scope: string;
-  hospitalName?: string;
 }
 
 export interface Stats {
@@ -284,12 +311,12 @@ export type AdminTab =
   | 'overview'
   | 'hospitals'
   | 'appointments'
+  | 'pending-followups'
   | 'arrived-patients'
   | 'global-patient-registry'
   | 'patients'
   | 'doctors'
-  | 'reports'
-  | 'users';
+  | 'reports';
 
 export type HospitalTab =
   | 'overview'
@@ -302,8 +329,7 @@ export type HospitalTab =
   | 'registration'
   | 'doctors'
   | 'patients'
-  | 'reports'
-  | 'users';
+  | 'reports';
 
 export interface ToastMessage {
   id: string;
@@ -348,6 +374,7 @@ export const STATUS_LIST = [
   'Arrived',
   'Medication Done',
   'Package Proposal',
+  'Surgery Recommended',
   'Surgery Scheduled',
   'Follow-Up Surgery',
   'Surgery Lost',

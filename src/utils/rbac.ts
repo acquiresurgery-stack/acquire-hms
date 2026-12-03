@@ -24,23 +24,23 @@ export const ROLE_LABELS: Record<UserRole, string> = {
 export const ROLE_DESCRIPTIONS: Record<UserRole, string> = {
   admin: 'Full access to all Admin Dashboard modules, hospitals, users, and permissions.',
   sales:
-    'Restricted Sales Workspace: single Appointments view for own bookings, revisits, and full workflow tracking.',
+    'Restricted Sales Workspace: Appointments and Pending Follow-Ups views for own bookings, revisits, and follow-up tracking.',
   front_desk:
     'Restricted Hospital Dashboard: Appointments, Arrived Patients, and Patient Registry for assigned hospital.',
   hospital_admin:
-    'Full Hospital Dashboard access, reports, doctors, and hospital user management for assigned hospital.',
+    'Hospital Dashboard access: Overview, Pending Follow-Up, Appointments, Arrived Patients, Global Patient Registry, Doctors, and Global Search for assigned hospital.',
 };
 
 export const ALL_ADMIN_TABS: AdminTab[] = [
   'overview',
   'hospitals',
   'appointments',
+  'pending-followups',
   'arrived-patients',
   'global-patient-registry',
   'patients',
   'doctors',
   'reports',
-  'users',
 ];
 
 export const ALL_HOSPITAL_TABS: HospitalTab[] = [
@@ -55,13 +55,22 @@ export const ALL_HOSPITAL_TABS: HospitalTab[] = [
   'doctors',
   'patients',
   'reports',
-  'users',
 ];
 
-export const SALES_ALLOWED_ADMIN_TABS: AdminTab[] = ['appointments'];
+export const HOSPITAL_ADMIN_ALLOWED_HOSPITAL_TABS: HospitalTab[] = [
+  'overview',
+  'pending-followup',
+  'appointments',
+  'arrived-patients',
+  'global-patient-registry',
+  'doctors',
+];
+
+export const SALES_ALLOWED_ADMIN_TABS: AdminTab[] = ['appointments', 'pending-followups'];
 
 export const FRONT_DESK_ALLOWED_HOSPITAL_TABS: HospitalTab[] = [
   'appointments',
+  'pending-followup',
   'arrived-patients',
   'global-patient-registry',
 ];
@@ -154,7 +163,7 @@ export function getAllowedAdminTabs(role: UserRole): AdminTab[] {
 }
 
 export function getAllowedHospitalTabs(role: UserRole): HospitalTab[] {
-  if (role === 'hospital_admin') return ALL_HOSPITAL_TABS;
+  if (role === 'hospital_admin') return HOSPITAL_ADMIN_ALLOWED_HOSPITAL_TABS;
   if (role === 'front_desk') return FRONT_DESK_ALLOWED_HOSPITAL_TABS;
   return [];
 }
@@ -250,6 +259,11 @@ export function normalizePhoneNumber(
     digitsOnly.length === 11 && digitsOnly.startsWith('0')
       ? digitsOnly.slice(1)
       : digitsOnly;
+
+  // If caller already included the 2-digit Indian country code without '+' (e.g. 919876543210)
+  if (defaultDigits === '91' && localDigits.length === 12 && localDigits.startsWith('91')) {
+    return `+${localDigits}`;
+  }
 
   return `+${defaultDigits}${localDigits}`;
 }

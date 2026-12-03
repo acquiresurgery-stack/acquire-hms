@@ -36,6 +36,8 @@ import {
   getRegisteredPatientId,
   paginateItems,
   resolveDateRangeBounds,
+  resolveRecordSource,
+  formatBookedByDisplay,
 } from '../utils/hmsLogic';
 import { StatusBadge } from './StatusBadge';
 import { Pagination } from './Pagination';
@@ -72,6 +74,7 @@ interface AppointmentTableProps {
   onScheduleRevisit?: (apt: Appointment) => void;
   onExportCSV: (filtered: Appointment[]) => void;
   onBookNew: () => void;
+  viewerRole?: string;
 }
 
 export const AppointmentTable: React.FC<AppointmentTableProps> = ({
@@ -101,6 +104,7 @@ export const AppointmentTable: React.FC<AppointmentTableProps> = ({
   onScheduleRevisit,
   onExportCSV,
   onBookNew,
+  viewerRole,
 }) => {
   const todayDate = getLocalIsoDate();
   const initialDate = defaultDateFilter ?? '';
@@ -289,13 +293,13 @@ export const AppointmentTable: React.FC<AppointmentTableProps> = ({
   };
 
   return (
-    <div className="bg-white border border-slate-200/90 rounded-xl shadow-sm overflow-hidden">
+    <div className="bg-white border border-slate-200/90 rounded-xl shadow-[0_1px_3px_rgba(15,23,42,0.04)] overflow-hidden">
       {/* Toolbar & Unified Filter Button */}
       <div className="p-4 sm:px-5 border-b border-slate-200 bg-white">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           {/* Search Input */}
           <div className="relative flex-1 min-w-0 max-w-md">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={searchTerm}
@@ -305,7 +309,7 @@ export const AppointmentTable: React.FC<AppointmentTableProps> = ({
               }}
               placeholder="Search by patient name, ID, mobile, or doctor..."
               aria-label="Search appointments"
-              className="w-full h-[38px] pl-9 pr-8 text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600"
+              className="w-full h-10 pl-9 pr-8 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
             />
             {searchTerm && (
               <button
@@ -315,7 +319,7 @@ export const AppointmentTable: React.FC<AppointmentTableProps> = ({
                   setPage(1);
                 }}
                 aria-label="Clear search"
-                className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-600"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -448,7 +452,7 @@ export const AppointmentTable: React.FC<AppointmentTableProps> = ({
                       value={draftDate}
                       onChange={(e) => setDraftDate(e.target.value)}
                       aria-label="Appointment Date"
-                      className="w-full h-[38px] px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/30 focus:border-blue-600 tabular-nums"
+                      className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums"
                     />
                   </div>
 
@@ -564,7 +568,7 @@ export const AppointmentTable: React.FC<AppointmentTableProps> = ({
               <button
                 type="button"
                 onClick={() => onExportCSV(filtered)}
-                className="h-[38px] inline-flex items-center gap-1.5 px-3.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-xl transition-colors whitespace-nowrap cursor-pointer"
+                className="h-10 inline-flex items-center gap-1.5 px-3.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>Export CSV</span>
@@ -578,17 +582,18 @@ export const AppointmentTable: React.FC<AppointmentTableProps> = ({
       <div className="hms-table-wrap">
         <table className="hms-table w-full text-left border-collapse">
           <thead>
-            <tr className="bg-[#f4f7fb] border-b border-slate-200 text-xs font-bold text-slate-700 tracking-[0.015em]">
-              <th className="py-3.5 pl-3.5 pr-1.5 whitespace-nowrap">Patient ID</th>
-              <th className="py-3.5 px-1.5 whitespace-nowrap">Patient Name</th>
-              <th className="py-3.5 px-1.5 whitespace-nowrap">Mobile</th>
-              {isAdmin && <th className="py-3.5 px-1.5 whitespace-nowrap">Hospital</th>}
-              <th className="py-3.5 px-1.5 whitespace-nowrap">Treatment / Doctor</th>
-              <th className="py-3.5 px-1.5 whitespace-nowrap">Date & Time</th>
-              <th className="py-3.5 px-1.5 whitespace-nowrap">Source</th>
-              <th className="py-3.5 px-1.5 whitespace-nowrap">Visit Type</th>
-              <th className="py-3.5 px-1.5 whitespace-nowrap">Status</th>
-              <th className="py-3.5 pl-1.5 pr-3.5 text-right whitespace-nowrap w-[142px]">
+            <tr>
+              <th className="py-3.5 pl-4 pr-2 whitespace-nowrap">Patient ID</th>
+              <th className="py-3.5 px-2 whitespace-nowrap">Patient Name</th>
+              <th className="py-3.5 px-2 whitespace-nowrap">Mobile</th>
+              {isAdmin && <th className="py-3.5 px-2 whitespace-nowrap">Hospital</th>}
+              <th className="py-3.5 px-2 whitespace-nowrap">Booked By</th>
+              <th className="py-3.5 px-2 whitespace-nowrap">Treatment / Doctor</th>
+              <th className="py-3.5 px-2 whitespace-nowrap">Date & Time</th>
+              <th className="py-3.5 px-2 whitespace-nowrap">Source</th>
+              <th className="py-3.5 px-2 whitespace-nowrap">Visit Type</th>
+              <th className="py-3.5 px-2 whitespace-nowrap">Status</th>
+              <th className="py-3.5 pl-2 pr-4 text-right whitespace-nowrap w-[142px]">
                 Actions
               </th>
             </tr>
@@ -598,14 +603,14 @@ export const AppointmentTable: React.FC<AppointmentTableProps> = ({
             {loading ? (
               Array.from({ length: 5 }).map((_, i) => (
                 <tr key={i} className="animate-pulse">
-                  <td colSpan={isAdmin ? 10 : 9} className="py-4 px-5">
+                  <td colSpan={isAdmin ? 11 : 10} className="py-4 px-5">
                     <div className="h-4 bg-slate-100 rounded w-full" />
                   </td>
                 </tr>
               ))
             ) : paginated.items.length === 0 ? (
               <tr>
-                <td colSpan={isAdmin ? 10 : 9} className="py-14 px-4 text-center">
+                <td colSpan={isAdmin ? 11 : 10} className="py-14 px-4 text-center">
                   <div className="max-w-sm mx-auto space-y-2">
                     <Calendar className="w-9 h-9 text-slate-300 mx-auto" />
                     <p className="text-sm font-semibold text-slate-700">
@@ -620,7 +625,7 @@ export const AppointmentTable: React.FC<AppointmentTableProps> = ({
                       <button
                         type="button"
                         onClick={resetFilters}
-                        className="mt-2 px-3.5 py-1.5 text-xs font-semibold text-teal-700 bg-teal-50 hover:bg-teal-100 rounded-lg transition-colors"
+                        className="mt-2 h-9 px-3.5 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition-colors cursor-pointer"
                       >
                         {isFrontDesk ? 'Clear All' : 'Reset Filters'}
                       </button>
@@ -628,7 +633,7 @@ export const AppointmentTable: React.FC<AppointmentTableProps> = ({
                       <button
                         type="button"
                         onClick={onBookNew}
-                        className="mt-2 px-3.5 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors"
+                        className="mt-2 h-9 px-4 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors cursor-pointer"
                       >
                         Book First Appointment
                       </button>
@@ -657,7 +662,7 @@ export const AppointmentTable: React.FC<AppointmentTableProps> = ({
                 return (
                   <tr
                     key={apt.id}
-                    className="odd:bg-white even:bg-slate-50/45 hover:bg-sky-50/55 transition-colors duration-150"
+                    className="hover:bg-blue-50/40 transition-colors duration-150"
                   >
                     <td className="py-3.5 pl-3.5 pr-1.5 align-middle font-mono text-xs font-semibold text-slate-700 tabular-nums whitespace-nowrap">
                       {assignedPatientId}
@@ -692,6 +697,26 @@ export const AppointmentTable: React.FC<AppointmentTableProps> = ({
                         </div>
                       </td>
                     )}
+                    <td className="py-3.5 px-1.5 align-middle text-slate-700 whitespace-nowrap">
+                      <div
+                        className="max-w-[140px] truncate font-medium text-slate-900"
+                        title={formatBookedByDisplay(
+                          apt,
+                          allAppointmentsForVisitType || appointments,
+                          hospitals,
+                          linkedPatient,
+                          viewerRole || (isAdmin ? 'admin' : isFrontDesk ? 'front_desk' : 'hospital_admin')
+                        )}
+                      >
+                        {formatBookedByDisplay(
+                          apt,
+                          allAppointmentsForVisitType || appointments,
+                          hospitals,
+                          linkedPatient,
+                          viewerRole || (isAdmin ? 'admin' : isFrontDesk ? 'front_desk' : 'hospital_admin')
+                        )}
+                      </div>
+                    </td>
                     <td className="py-3.5 px-1.5 align-middle">
                       <div
                         className="font-semibold text-slate-900 max-w-[155px] truncate"
@@ -712,7 +737,13 @@ export const AppointmentTable: React.FC<AppointmentTableProps> = ({
                       <div className="text-xs text-slate-500">{apt.appointmentTime}</div>
                     </td>
                     <td className="py-3.5 px-1.5 align-middle text-xs font-medium text-slate-600 whitespace-nowrap">
-                      {apt.bookingSource}
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200">
+                        {resolveRecordSource(
+                          apt,
+                          linkedPatient,
+                          allAppointmentsForVisitType || appointments
+                        )}
+                      </span>
                     </td>
                     <td className="py-3.5 px-1.5 align-middle whitespace-nowrap">
                       <VisitTypeBadge visitType={visitType} />
@@ -735,88 +766,112 @@ export const AppointmentTable: React.FC<AppointmentTableProps> = ({
                     </td>
                     <td className="py-3.5 pl-1.5 pr-3.5 align-middle text-right whitespace-nowrap">
                       <div className="inline-flex items-center justify-end gap-1">
-                        {canRegisterArrival && actualStatus !== 'Arrived' && !apt.registrationCompleted && (
-                          <IconButtonWithTooltip
-                            tooltip={isFrontDesk ? 'Arrived' : 'Mark Arrived'}
-                            icon={UserCheck}
-                            variant="teal"
-                            onClick={() => onQuickArrival(apt)}
-                          />
-                        )}
-                        {onEditAppointment &&
-                          (!canEditAppointment || canEditAppointment(apt)) && (
+                        {isFrontDesk ? (
+                          <>
+                            {onEditAppointment &&
+                              (!canEditAppointment || canEditAppointment(apt)) && (
+                                <IconButtonWithTooltip
+                                  tooltip="Edit"
+                                  icon={Pencil}
+                                  variant="indigo"
+                                  onClick={() => onEditAppointment(apt)}
+                                />
+                              )}
+                            {canRegisterArrival && actualStatus !== 'Arrived' && !apt.registrationCompleted && (
+                              <IconButtonWithTooltip
+                                tooltip="Arrived"
+                                icon={UserCheck}
+                                variant="teal"
+                                onClick={() => onQuickArrival(apt)}
+                              />
+                            )}
+                          </>
+                        ) : (
+                          <>
+                            {canRegisterArrival && actualStatus !== 'Arrived' && !apt.registrationCompleted && (
+                              <IconButtonWithTooltip
+                                tooltip="Mark Arrived"
+                                icon={UserCheck}
+                                variant="teal"
+                                onClick={() => onQuickArrival(apt)}
+                              />
+                            )}
+                            {onEditAppointment &&
+                              (!canEditAppointment || canEditAppointment(apt)) && (
+                                <IconButtonWithTooltip
+                                  tooltip="Edit Record"
+                                  icon={Pencil}
+                                  variant="indigo"
+                                  onClick={() => onEditAppointment(apt)}
+                                />
+                              )}
                             <IconButtonWithTooltip
-                              tooltip="Edit Record"
-                              icon={Pencil}
-                              variant="indigo"
-                              onClick={() => onEditAppointment(apt)}
+                              tooltip="Update Status"
+                              icon={RefreshCw}
+                              variant="teal"
+                              onClick={() => onUpdateStatus(apt)}
                             />
-                          )}
-                        <IconButtonWithTooltip
-                          tooltip="Update Status"
-                          icon={RefreshCw}
-                          variant="teal"
-                          onClick={() => onUpdateStatus(apt)}
-                        />
-                        <ActionMenu
-                          ariaLabel={`More actions for ${apt.patientName}`}
-                          items={[
-                            (canRegisterArrival &&
-                              actualStatus !== 'Arrived' &&
-                              !apt.registrationCompleted) && {
-                              label: 'Mark Arrived',
-                              icon: UserCheck,
-                              onClick: () => onQuickArrival(apt),
-                            },
-                            (onEditAppointment &&
-                              (!canEditAppointment || canEditAppointment(apt))) && {
-                              label: 'Edit Record',
-                              icon: Pencil,
-                              onClick: () => onEditAppointment(apt),
-                            },
-                            {
-                              label: 'View Patient History',
-                              icon: History,
-                              onClick: () => onViewPatientHistory(apt),
-                            },
-                            onScheduleRevisit && {
-                              label: 'Schedule Revisit',
-                              icon: RotateCcw,
-                              onClick: () => onScheduleRevisit(apt),
-                            },
-                            (canRegisterArrival &&
-                              apt.status === 'Arrived' &&
-                              !apt.registrationCompleted) && {
-                              label: 'Complete Registration',
-                              icon: UserCheck,
-                              onClick: () => onQuickArrival(apt),
-                            },
-                            ((apt.status === 'Scheduled' || apt.status === 'Revisit') &&
-                              Boolean(onRescheduleAppointment)) && {
-                              label: 'Reschedule',
-                              icon: CalendarClock,
-                              onClick: () => onRescheduleAppointment!(apt),
-                            },
-                            ((apt.status === 'Scheduled' || apt.status === 'Revisit') &&
-                              Boolean(onMarkNotArrived)) && {
-                              label: 'Mark Not Arrived',
-                              icon: UserX,
-                              variant: 'danger' as const,
-                              onClick: () => onMarkNotArrived!(apt),
-                            },
-                            {
-                              label: 'Print Slip',
-                              icon: Printer,
-                              onClick: () => onViewDetails(apt),
-                            },
-                            (apt.status !== 'Cancelled' && apt.status !== 'Not Arrived') && {
-                              label: 'Cancel Appointment',
-                              icon: XCircle,
-                              variant: 'danger' as const,
-                              onClick: () => onCancelAppointment(apt),
-                            },
-                          ].filter(Boolean) as any[]}
-                        />
+                            <ActionMenu
+                              ariaLabel={`More actions for ${apt.patientName}`}
+                              items={[
+                                (canRegisterArrival &&
+                                  actualStatus !== 'Arrived' &&
+                                  !apt.registrationCompleted) && {
+                                  label: 'Mark Arrived',
+                                  icon: UserCheck,
+                                  onClick: () => onQuickArrival(apt),
+                                },
+                                (onEditAppointment &&
+                                  (!canEditAppointment || canEditAppointment(apt))) && {
+                                  label: 'Edit Record',
+                                  icon: Pencil,
+                                  onClick: () => onEditAppointment(apt),
+                                },
+                                {
+                                  label: 'View Patient History',
+                                  icon: History,
+                                  onClick: () => onViewPatientHistory(apt),
+                                },
+                                onScheduleRevisit && {
+                                  label: 'Schedule Revisit',
+                                  icon: RotateCcw,
+                                  onClick: () => onScheduleRevisit(apt),
+                                },
+                                (canRegisterArrival &&
+                                  apt.status === 'Arrived' &&
+                                  !apt.registrationCompleted) && {
+                                  label: 'Complete Registration',
+                                  icon: UserCheck,
+                                  onClick: () => onQuickArrival(apt),
+                                },
+                                ((apt.status === 'Scheduled' || apt.status === 'Revisit') &&
+                                  Boolean(onRescheduleAppointment)) && {
+                                  label: 'Reschedule',
+                                  icon: CalendarClock,
+                                  onClick: () => onRescheduleAppointment!(apt),
+                                },
+                                ((apt.status === 'Scheduled' || apt.status === 'Revisit') &&
+                                  Boolean(onMarkNotArrived)) && {
+                                  label: 'Mark Not Arrived',
+                                  icon: UserX,
+                                  variant: 'danger' as const,
+                                  onClick: () => onMarkNotArrived!(apt),
+                                },
+                                {
+                                  label: 'Print Slip',
+                                  icon: Printer,
+                                  onClick: () => onViewDetails(apt),
+                                },
+                                (apt.status !== 'Cancelled' && apt.status !== 'Not Arrived') && {
+                                  label: 'Cancel Appointment',
+                                  icon: XCircle,
+                                  variant: 'danger' as const,
+                                  onClick: () => onCancelAppointment(apt),
+                                },
+                              ].filter(Boolean) as any[]}
+                            />
+                          </>
+                        )}
                       </div>
                     </td>
                   </tr>

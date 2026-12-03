@@ -1,46 +1,25 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
-  ArrowRight,
-  Building2,
+  ArrowLeft,
   CheckCircle2,
   Eye,
   EyeOff,
   KeyRound,
   Lock,
+  Mail,
   Phone,
   ShieldCheck,
-  Stethoscope,
-  User,
-  UserCheck,
-  Users,
 } from 'lucide-react';
-import {
-  COUNTRY_CODES,
-  type DemoAccountSummary,
-  type Hospital,
-  type UserAccount,
-  type UserRole,
-} from '../types/hms';
-import {
-  isValidPhoneNumber,
-  ROLE_DESCRIPTIONS,
-  ROLE_LABELS,
-} from '../utils/rbac';
+import { type Hospital, type UserAccount } from '../types/hms';
+import { isValidPhoneNumber, normalizePhoneNumber } from '../utils/rbac';
 import { apiFetch, setAuthToken } from '../utils/api';
+import { getSupabaseClient } from '../utils/supabaseClient';
+import { AcquireLogo } from '../components/AcquireLogo';
+import healthcareBackdropImg from '../assets/images/hms_login_healthcare_backdrop_1796204966970.jpg';
 
 interface LoginPortalProps {
-  needsBootstrap: boolean;
-  hasEnvAdminPasscode: boolean;
-  demoAccountsReady: boolean;
-  demoManagedByEnv: boolean;
-  demoAccounts: DemoAccountSummary[];
   checkingSession: boolean;
-  onDemoConfigured: (status: {
-    demoAccountsReady: boolean;
-    demoManagedByEnv: boolean;
-    demoAccounts: DemoAccountSummary[];
-  }) => void;
   onAuthenticated: (payload: {
     user: UserAccount;
     hospital: Hospital | null;
@@ -48,153 +27,186 @@ interface LoginPortalProps {
   }) => void;
 }
 
-const DEMO_ROLE_META: Record<
-  UserRole,
-  {
-    icon: React.ComponentType<{ className?: string }>;
-    accent: string;
-    badge: string;
-  }
-> = {
-  admin: {
-    icon: ShieldCheck,
-    accent: 'text-teal-300 bg-teal-500/15 border-teal-500/30',
-    badge: 'text-teal-200 bg-teal-500/20 border-teal-400/30',
-  },
-  sales: {
-    icon: Users,
-    accent: 'text-sky-300 bg-sky-500/15 border-sky-500/30',
-    badge: 'text-sky-200 bg-sky-500/20 border-sky-400/30',
-  },
-  front_desk: {
-    icon: UserCheck,
-    accent: 'text-amber-300 bg-amber-500/15 border-amber-500/30',
-    badge: 'text-amber-200 bg-amber-500/20 border-amber-400/30',
-  },
-  hospital_admin: {
-    icon: Building2,
-    accent: 'text-violet-300 bg-violet-500/15 border-violet-500/30',
-    badge: 'text-violet-200 bg-violet-500/20 border-violet-400/30',
-  },
-};
+type PortalView = 'signin' | 'forgot-password' | 'reset-password';
+
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function detectIdentifierType(value: string): 'email' | 'phone' {
+  const trimmed = value.trim();
+  if (trimmed.includes('@')) return 'email';
+  if (/[a-zA-Z]/.test(trimmed)) return 'email';
+  return 'phone';
+}
 
 export const LoginPortal: React.FC<LoginPortalProps> = ({
-  needsBootstrap,
-  hasEnvAdminPasscode,
-  demoAccountsReady,
-  demoManagedByEnv,
-  demoAccounts,
   checkingSession,
-  onDemoConfigured,
   onAuthenticated,
 }) => {
-  // First-Run Setup state (Phone Number + Password)
-  const [setupName, setSetupName] = useState('');
-  const [setupCountryCode, setSetupCountryCode] = useState('+91');
-  const [setupPhone, setSetupPhone] = useState('');
-  const [setupPassword, setSetupPassword] = useState('');
-  const [setupConfirmPassword, setSetupConfirmPassword] = useState('');
-  const [showSetupPassword, setShowSetupPassword] = useState(false);
+  const [portalView, setPortalView] = useState<PortalView>('signin');
 
-  // Standard Phone + Password Login state
-  const [countryCode, setCountryCode] = useState('+91');
-  const [phone, setPhone] = useState('');
+  // Single Login Form State (two fields only: Email / Phone Number + Password)
+  const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
-  // Controlled Demo Accounts setup & transient demo password state (never hardcoded or persisted)
-  const [demoSetupPassword, setDemoSetupPassword] = useState('');
-  const [showDemoSetupPassword, setShowDemoSetupPassword] = useState(false);
-  const [demoPassword, setDemoPassword] = useState('');
-  const [showDemoPassword, setShowDemoPassword] = useState(false);
-  const [demoSubmitting, setDemoSubmitting] = useState(false);
-  const [activeDemoRole, setActiveDemoRole] = useState<UserRole | null>(null);
-  const [demoError, setDemoError] = useState('');
-  const [demoNotice, setDemoNotice] = useState('');
+  // Forgot Password & Recovery State
+  const [resetEmail, setResetEmail] = useState('');
+  const [resetSuccessMessage, setResetSuccessMessage] = useState('');
+  const [recoveryAccessToken, setRecoveryAccessToken] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [recoveryCompleteMessage, setRecoveryCompleteMessage] = useState('');
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
-  const loginPasswordRef = useRef<HTMLInputElement>(null);
-  const demoPasswordRef = useRef<HTMLInputElement>(null);
+  const passwordInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const hash = window.location.hash || '';
+    if (hash.includes('access_token=')) {
+      const params = new URLSearchParams(hash.replace(/^#/, ''));
+      const token = params.get('access_token');
+      const type = params.get('type');
+      if (token && type === 'recovery') {
+        setRecoveryAccessToken(token);
+        setPortalView('reset-password');
+        setError('');
+        window.history.replaceState(null, '', window.location.pathname);
+      }
+    }
+
+    const supa = getSupabaseClient();
+    if (!supa) return;
+
+    const { data: listener } = supa.auth.onAuthStateChange((event) => {
+      if (event === 'PASSWORD_RECOVERY') {
+        setPortalView('reset-password');
+        setError('');
+      }
+    });
+
+    return () => {
+      listener?.subscription.unsubscribe();
+    };
+  }, []);
 
   const clearTransientPasswords = () => {
-    setSetupPassword('');
-    setSetupConfirmPassword('');
     setPassword('');
-    setDemoSetupPassword('');
-    setDemoPassword('');
+    setNewPassword('');
+    setConfirmNewPassword('');
   };
 
-  const performPhoneLogin = async (
-    loginCountryCode: string,
-    loginPhone: string,
-    loginPassword: string
-  ) => {
-    const res = await apiFetch('/api/auth/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        countryCode: loginCountryCode,
-        phone: loginPhone,
-        password: loginPassword,
-      }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      return { ok: false as const, error: data?.error || 'Invalid phone number or password.' };
-    }
-    if (data?.token) {
-      setAuthToken(data.token);
-    }
-    clearTransientPasswords();
-    onAuthenticated({
-      user: data.user,
-      hospital: data.hospital ?? null,
-      token: data.token ?? null,
-    });
-    return { ok: true as const };
+  const openForgotPassword = () => {
+    setError('');
+    setResetSuccessMessage('');
+    const trimmed = identifier.trim();
+    setResetEmail(trimmed.includes('@') ? trimmed : '');
+    setPortalView('forgot-password');
   };
 
-  const handleBootstrapSubmit = async (e: React.FormEvent) => {
+  const backToSignIn = () => {
+    setError('');
+    setResetSuccessMessage('');
+    setRecoveryCompleteMessage('');
+    setPortalView('signin');
+  };
+
+  const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submitting) return;
     setError('');
 
-    const cleanName = setupName.trim();
-    const cleanPhone = setupPhone.trim();
-    if (!cleanName) {
-      setError('Full name is required to create the Master Admin account.');
-      return;
-    }
-    if (!cleanPhone || !isValidPhoneNumber(cleanPhone, setupCountryCode)) {
-      setError('Please enter a valid phone number (e.g. 10 digits for India +91).');
-      return;
-    }
-    if (setupPassword.length < 6) {
-      setError('Password must be at least 6 characters.');
-      return;
-    }
-    if (setupPassword !== setupConfirmPassword) {
-      setError('Passwords do not match.');
+    const cleanIdentifier = identifier.trim();
+    if (!cleanIdentifier) {
+      setError('Email or phone number is required.');
       return;
     }
 
+    const detectedType = detectIdentifierType(cleanIdentifier);
+
+    if (detectedType === 'email') {
+      const cleanEmail = cleanIdentifier.toLowerCase();
+      if (!EMAIL_PATTERN.test(cleanEmail)) {
+        setError('Please enter a valid email address or phone number.');
+        return;
+      }
+      if (!password) {
+        setError('Password is required.');
+        passwordInputRef.current?.focus();
+        return;
+      }
+      if (password.length < 6) {
+        setError('Password must be at least 6 characters.');
+        return;
+      }
+
+      setSubmitting(true);
+      try {
+        const res = await apiFetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            mode: 'email',
+            email: cleanEmail,
+            password,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setError(data?.error || 'Invalid email address or password.');
+          return;
+        }
+        if (data?.token) {
+          setAuthToken(data.token);
+        }
+        clearTransientPasswords();
+        onAuthenticated({
+          user: data.user,
+          hospital: data.hospital ?? null,
+          token: data.token ?? null,
+        });
+      } catch {
+        setError('Unable to reach the authentication server. Please try again.');
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    // Auto-detected Phone Number (supports +91 default and explicit +countryCode)
+    if (!isValidPhoneNumber(cleanIdentifier, '+91')) {
+      setError('Please enter a valid phone number (e.g. 10-digit Indian mobile or +91...).');
+      return;
+    }
+    if (!password) {
+      setError('Password is required.');
+      passwordInputRef.current?.focus();
+      return;
+    }
+    if (password.length < 6) {
+      setError('Password must be at least 6 characters.');
+      return;
+    }
+
+    const normalizedPhone = normalizePhoneNumber(cleanIdentifier, '+91');
+
     setSubmitting(true);
     try {
-      const res = await apiFetch('/api/auth/bootstrap', {
+      const res = await apiFetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          name: cleanName,
-          countryCode: setupCountryCode,
-          phone: cleanPhone,
-          password: setupPassword,
+          mode: 'phone',
+          countryCode: '+91',
+          phone: normalizedPhone,
+          password,
         }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setError(data?.error || 'Unable to complete initial setup.');
+        setError(data?.error || 'Invalid phone number or password.');
         return;
       }
       if (data?.token) {
@@ -207,668 +219,499 @@ export const LoginPortal: React.FC<LoginPortalProps> = ({
         token: data.token ?? null,
       });
     } catch {
-      setError('Network error while setting up Master Admin.');
+      setError('Unable to reach the authentication server. Please try again.');
     } finally {
       setSubmitting(false);
     }
   };
 
-  const handleLoginSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleDemoLogin = async (role: string) => {
     if (submitting) return;
     setError('');
-    setDemoError('');
-
-    const cleanPhone = phone.trim();
-    if (!cleanPhone) {
-      setError('Phone number is required.');
-      return;
-    }
-    if (!isValidPhoneNumber(cleanPhone, countryCode)) {
-      setError('Please enter a valid phone number for the selected country code.');
-      return;
-    }
-    if (!password) {
-      setError('Password is required.');
-      return;
-    }
-
     setSubmitting(true);
     try {
-      const result = await performPhoneLogin(countryCode, cleanPhone, password);
-      if (!result.ok) {
-        setError(result.error);
-      }
-    } catch {
-      setError('Network error while signing in.');
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleDemoSetupSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (demoSubmitting) return;
-    setDemoError('');
-    setDemoNotice('');
-
-    if (demoSetupPassword.length < 6) {
-      setDemoError('Demo testing passcode must be at least 6 characters.');
-      return;
-    }
-
-    setDemoSubmitting(true);
-    try {
-      const res = await apiFetch('/api/auth/demo-setup', {
+      const res = await apiFetch('/api/auth/demo-login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: demoSetupPassword }),
+        body: JSON.stringify({ role }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setDemoError(data?.error || 'Unable to initialize demo testing accounts.');
+        setError(data?.error || 'Could not sign in with demo role.');
         return;
       }
-
-      // Keep entered passcode only in transient component memory until user logs in
-      setDemoPassword(demoSetupPassword);
-      setDemoSetupPassword('');
-      onDemoConfigured({
-        demoAccountsReady: Boolean(data.demoAccountsReady),
-        demoManagedByEnv: Boolean(data.demoManagedByEnv),
-        demoAccounts: Array.isArray(data.demoAccounts) ? data.demoAccounts : [],
+      if (data?.token) {
+        setAuthToken(data.token);
+      }
+      clearTransientPasswords();
+      onAuthenticated({
+        user: data.user,
+        hospital: data.hospital ?? null,
+        token: data.token ?? null,
       });
-      setDemoNotice(
-        'All 4 demo role accounts are active. Click any demo account card below to sign in.'
-      );
     } catch {
-      setDemoError('Network error while configuring demo testing accounts.');
+      setError('Unable to reach authentication server for demo login.');
     } finally {
-      setDemoSubmitting(false);
-    }
-  };
-
-  const handleDemoAccountSelect = async (account: DemoAccountSummary) => {
-    if (submitting || demoSubmitting) return;
-    setError('');
-    setDemoError('');
-    setDemoNotice('');
-
-    const candidatePassword = demoPassword || (!needsBootstrap ? password : '');
-    if (!candidatePassword) {
-      setCountryCode(account.countryCode);
-      setPhone(account.localPhone);
-      setDemoNotice(
-        `Selected ${account.label} (${account.phone}). Enter your demo passcode above or password on the left.`
-      );
-      if (demoPasswordRef.current) {
-        demoPasswordRef.current.focus();
-      } else {
-        loginPasswordRef.current?.focus();
-      }
-      return;
-    }
-
-    setActiveDemoRole(account.role);
-    setSubmitting(true);
-    try {
-      const result = await performPhoneLogin(
-        account.countryCode,
-        account.localPhone,
-        candidatePassword
-      );
-      if (!result.ok) {
-        setDemoError(result.error);
-      }
-    } catch {
-      setDemoError('Network error while signing into demo account.');
-    } finally {
-      setActiveDemoRole(null);
       setSubmitting(false);
     }
   };
 
+  const handleForgotPasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (submitting) return;
+    setError('');
+    setResetSuccessMessage('');
+
+    const cleanResetEmail = resetEmail.trim().toLowerCase();
+    if (!cleanResetEmail || !EMAIL_PATTERN.test(cleanResetEmail)) {
+      setError('Please enter your registered email address.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const res = await apiFetch('/api/auth/forgot-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: cleanResetEmail }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data?.error || 'Unable to process password reset request.');
+        return;
+      }
+      setResetSuccessMessage(
+        data?.message ||
+          'If an account exists for that email address, a password reset link has been sent.'
+      );
+    } catch {
+      setError('Network error while requesting password reset.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleResetPasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (submitting) return;
+    setError('');
+    setRecoveryCompleteMessage('');
+
+    if (newPassword.length < 6) {
+      setError('New password must be at least 6 characters.');
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setError('Passwords do not match.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      if (recoveryAccessToken) {
+        const res = await apiFetch('/api/auth/reset-password', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            accessToken: recoveryAccessToken,
+            password: newPassword,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok) {
+          setRecoveryAccessToken('');
+          clearTransientPasswords();
+          setRecoveryCompleteMessage(
+            data?.message || 'Your password has been updated. You can now sign in.'
+          );
+          return;
+        }
+        if (res.status !== 503) {
+          setError(data?.error || 'Unable to update password.');
+          return;
+        }
+      }
+
+      const supa = getSupabaseClient();
+      if (supa) {
+        const { error: updateError } = await supa.auth.updateUser({ password: newPassword });
+        if (updateError) {
+          setError(updateError.message || 'Recovery session expired. Please request a new reset link.');
+          return;
+        }
+        await supa.auth.signOut();
+        setRecoveryAccessToken('');
+        clearTransientPasswords();
+        setRecoveryCompleteMessage('Your password has been updated. You can now sign in.');
+        return;
+      }
+
+      setError('Recovery link is invalid or expired. Please request a new password reset.');
+    } catch {
+      setError('Network error while updating password.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const isPhoneInput =
+    identifier.trim().length > 0 && detectIdentifierType(identifier) === 'phone';
+
   return (
-    <div className="min-h-screen bg-[#f4f7fc] flex flex-col justify-center items-center p-4 sm:p-6">
-      <div className="w-full max-w-5xl grid grid-cols-1 lg:grid-cols-12 bg-white border border-slate-200/90 rounded-2xl shadow-lg overflow-hidden">
-        {/* Left Auth Form Column */}
-        <div className="lg:col-span-6 p-6 sm:p-8 flex flex-col justify-between">
-          <div>
-            {/* Brand Header */}
-            <div className="flex items-center gap-3.5 pb-6 border-b border-slate-100">
-              <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-blue-600 to-teal-600 text-white flex items-center justify-center shrink-0 shadow-sm">
-                <Stethoscope className="w-6 h-6" />
-              </div>
-              <div>
-                <h1 className="font-display text-xl font-bold text-slate-900 tracking-tight">
-                  MedFlow HMS
-                </h1>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Role-Based Hospital Operations &amp; Patient Registry Portal
-                </p>
-              </div>
-            </div>
+    <div className="relative min-h-screen w-full overflow-x-hidden bg-gradient-to-br from-sky-50 via-white to-teal-50 flex items-center">
+      {/* Full-Screen Responsive Healthcare Background Image */}
+      <div className="fixed inset-0 z-0 pointer-events-none" aria-hidden="true">
+        <img
+          src={healthcareBackdropImg}
+          alt="Modern hospital atrium with healthcare professionals"
+          referrerPolicy="no-referrer"
+          className="w-full h-full object-cover object-center"
+        />
+        {/* Bright, welcoming white/blue healthcare veil for clear readability */}
+        <div className="absolute inset-0 bg-gradient-to-br from-sky-100/75 via-white/80 to-teal-50/85 md:bg-gradient-to-r md:from-sky-900/20 md:via-white/65 md:to-white/95" />
+      </div>
 
-            {checkingSession ? (
-              <div className="py-16 text-center space-y-2">
-                <div className="w-8 h-8 border-2 border-blue-600 border-t-transparent rounded-full animate-spin mx-auto" />
-                <p className="text-xs font-medium text-slate-500">Verifying active session...</p>
-              </div>
-            ) : needsBootstrap ? (
-              <form onSubmit={handleBootstrapSubmit} className="mt-6 space-y-4" noValidate>
-                <div className="p-3.5 rounded-xl bg-blue-50/80 border border-blue-200 text-xs text-blue-900 flex items-start gap-2.5">
-                  <ShieldCheck className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
-                  <div>
-                    <div className="font-bold">Initial Master Admin Setup</div>
-                    <p className="text-blue-800/90 mt-0.5 leading-relaxed">
-                      Create the primary Master Admin account with your phone number, or enable the
-                      4 Demo Testing Accounts on the right.
-                    </p>
-                  </div>
-                </div>
-
-                {error && (
-                  <div
-                    role="alert"
-                    className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-medium text-rose-800 flex items-center gap-2"
-                  >
-                    <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-                    <span>{error}</span>
-                  </div>
-                )}
-
-                <div>
-                  <label
-                    htmlFor="setup-name"
-                    className="block text-xs font-bold text-slate-700 mb-1.5"
-                  >
-                    Admin Full Name
-                  </label>
-                  <div className="relative">
-                    <User className="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
-                    <input
-                      id="setup-name"
-                      type="text"
-                      value={setupName}
-                      onChange={(e) => setSetupName(e.target.value)}
-                      placeholder="e.g. Dr. Elena Vance"
-                      required
-                      className="w-full h-10 pl-9 pr-3 text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600/25 focus:border-blue-600"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="setup-phone"
-                    className="block text-xs font-bold text-slate-700 mb-1.5"
-                  >
-                    Phone Number
-                  </label>
-                  <div className="flex gap-2">
-                    <select
-                      id="setup-country-code"
-                      aria-label="Country code"
-                      value={setupCountryCode}
-                      onChange={(e) => setSetupCountryCode(e.target.value)}
-                      className="h-10 px-2.5 text-xs font-semibold bg-slate-50 border border-slate-300 rounded-xl text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-600/25 focus:border-blue-600 shrink-0"
-                    >
-                      {COUNTRY_CODES.map((c) => (
-                        <option key={c.code} value={c.code}>
-                          {c.code}
-                        </option>
-                      ))}
-                    </select>
-                    <div className="relative flex-1">
-                      <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
-                      <input
-                        id="setup-phone"
-                        type="tel"
-                        inputMode="tel"
-                        value={setupPhone}
-                        onChange={(e) => setSetupPhone(e.target.value)}
-                        placeholder="9876543210"
-                        autoComplete="tel-national"
-                        required
-                        className="w-full h-10 pl-9 pr-3 text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600/25 focus:border-blue-600"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label
-                      htmlFor="setup-password"
-                      className="block text-xs font-bold text-slate-700 mb-1.5"
-                    >
-                      Password
-                    </label>
-                    <div className="relative">
-                      <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
-                      <input
-                        id="setup-password"
-                        type={showSetupPassword ? 'text' : 'password'}
-                        value={setupPassword}
-                        onChange={(e) => setSetupPassword(e.target.value)}
-                        placeholder="Min 6 characters"
-                        required
-                        className="w-full h-10 pl-9 pr-9 text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600/25 focus:border-blue-600"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowSetupPassword((prev) => !prev)}
-                        aria-label={showSetupPassword ? 'Hide password' : 'Show password'}
-                        className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-600 cursor-pointer"
-                      >
-                        {showSetupPassword ? (
-                          <EyeOff className="w-4 h-4" />
-                        ) : (
-                          <Eye className="w-4 h-4" />
-                        )}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div>
-                    <label
-                      htmlFor="setup-confirm-password"
-                      className="block text-xs font-bold text-slate-700 mb-1.5"
-                    >
-                      Confirm Password
-                    </label>
-                    <div className="relative">
-                      <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
-                      <input
-                        id="setup-confirm-password"
-                        type={showSetupPassword ? 'text' : 'password'}
-                        value={setupConfirmPassword}
-                        onChange={(e) => setSetupConfirmPassword(e.target.value)}
-                        placeholder="Repeat password"
-                        required
-                        className="w-full h-10 pl-9 pr-3 text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600/25 focus:border-blue-600"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="w-full h-10.5 bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 text-white text-sm font-semibold rounded-xl shadow-sm shadow-blue-600/20 transition-all disabled:opacity-60 cursor-pointer"
-                >
-                  {submitting ? 'Creating Master Admin...' : 'Create Master Admin & Login'}
-                </button>
-              </form>
-            ) : (
-              <form onSubmit={handleLoginSubmit} className="mt-6 space-y-4" noValidate>
-                <div>
-                  <h2 className="text-base font-bold text-slate-900">Sign In with Phone Number</h2>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Enter your registered phone number and password to access your role dashboard.
+      {/* Centered Content Container */}
+      <div className="relative z-10 w-full max-w-[1220px] mx-auto px-4 py-8 sm:px-6 lg:px-10">
+        <div className="flex justify-center items-center min-h-[560px]">
+          {/* Centered Login Card */}
+          <div className="w-full max-w-[440px] bg-white border border-slate-200/90 rounded-2xl shadow-[0_18px_48px_-14px_rgba(15,23,42,0.16)] overflow-hidden">
+              <div className="px-6 pt-8 pb-6 sm:px-8 sm:pt-9 sm:pb-7">
+                {/* Official Acquire HMS Logo & Welcome Heading */}
+                <div className="flex flex-col items-center text-center mb-7">
+                  <AcquireLogo className="h-14 sm:h-16 w-auto max-w-[240px] mb-4" />
+                  <h1 className="font-display text-[22px] sm:text-2xl font-bold text-slate-900 tracking-tight leading-snug">
+                    {portalView === 'forgot-password'
+                      ? 'Reset Your Password'
+                      : portalView === 'reset-password'
+                        ? 'Set New Password'
+                        : 'Welcome to Acquire HMS'}
+                  </h1>
+                  <p className="text-sm text-slate-500 mt-1.5 leading-relaxed">
+                    {portalView === 'forgot-password'
+                      ? 'Enter your registered email to receive a password recovery link.'
+                      : portalView === 'reset-password'
+                        ? 'Create a strong password for your Acquire HMS account.'
+                        : 'Sign in to access your Hospital Management System.'}
                   </p>
                 </div>
 
-                {hasEnvAdminPasscode && (
-                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600">
-                    Environment Master Admin phone passcode sign-in is enabled.
-                  </div>
-                )}
-
-                {error && (
-                  <div
-                    role="alert"
-                    className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-medium text-rose-800 flex items-center gap-2"
-                  >
-                    <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-                    <span>{error}</span>
-                  </div>
-                )}
-
-                <div>
-                  <label
-                    htmlFor="login-phone"
-                    className="block text-xs font-bold text-slate-700 mb-1.5"
-                  >
-                    Phone Number
-                  </label>
-                  <div className="flex gap-2">
-                    <select
-                      id="login-country-code"
-                      aria-label="Country code"
-                      value={countryCode}
-                      onChange={(e) => setCountryCode(e.target.value)}
-                      className="h-10 px-2.5 text-xs font-semibold bg-slate-50 border border-slate-300 rounded-xl text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-600/25 focus:border-blue-600 shrink-0"
-                    >
-                      {COUNTRY_CODES.map((c) => (
-                        <option key={c.code} value={c.code}>
-                          {c.label}
-                        </option>
-                      ))}
-                    </select>
-                    <div className="relative flex-1">
-                      <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
-                      <input
-                        id="login-phone"
-                        type="tel"
-                        inputMode="tel"
-                        value={phone}
-                        onChange={(e) => setPhone(e.target.value)}
-                        placeholder="9876543210"
-                        autoComplete="tel-national"
-                        required
-                        className="w-full h-10 pl-9 pr-3 text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600/25 focus:border-blue-600"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="login-password"
-                    className="block text-xs font-bold text-slate-700 mb-1.5"
-                  >
-                    Password
-                  </label>
-                  <div className="relative">
-                    <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
-                    <input
-                      ref={loginPasswordRef}
-                      id="login-password"
-                      type={showPassword ? 'text' : 'password'}
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="Enter your password"
-                      autoComplete="current-password"
-                      required
-                      className="w-full h-10 pl-9 pr-9 text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600/25 focus:border-blue-600"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword((prev) => !prev)}
-                      aria-label={showPassword ? 'Hide password' : 'Show password'}
-                      className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-600 cursor-pointer"
-                    >
-                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="w-full h-10.5 bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 text-white text-sm font-semibold rounded-xl shadow-sm shadow-blue-600/20 transition-all disabled:opacity-60 cursor-pointer"
-                >
-                  {submitting ? 'Logging in...' : 'Login'}
-                </button>
-              </form>
-            )}
-          </div>
-
-          <div className="mt-6 pt-4 border-t border-slate-100 text-[11px] text-slate-400 flex items-center justify-between gap-2">
-            <span>Protected by role-based access enforcement</span>
-            <span className="font-mono">Phone Auth + HttpOnly Session</span>
-          </div>
-        </div>
-
-        {/* Right Demo Login Accounts & Role Scope Column */}
-        <div className="lg:col-span-6 bg-slate-900 text-white p-6 sm:p-8 flex flex-col justify-between">
-          <div className="space-y-4">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <div className="text-[11px] font-bold uppercase tracking-wider text-teal-400">
-                  Demo Login Accounts
-                </div>
-                <h2 className="font-display text-lg font-bold text-white mt-1">
-                  Quick Role Testing
-                </h2>
-                <p className="text-xs text-slate-300 mt-1 leading-relaxed">
-                  Test Admin, Sales, Front Desk, and Hospital Admin portals with real phone
-                  credentials and strict data scoping.
-                </p>
-              </div>
-              {demoAccountsReady && (
-                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shrink-0">
-                  <CheckCircle2 className="w-3 h-3" />
-                  <span>{demoManagedByEnv ? 'Env Active' : 'Ready'}</span>
-                </span>
-              )}
-            </div>
-
-            {demoError && (
-              <div
-                role="alert"
-                className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/35 text-xs font-medium text-rose-200 flex items-center gap-2"
-              >
-                <AlertCircle className="w-4 h-4 text-rose-300 shrink-0" />
-                <span>{demoError}</span>
-              </div>
-            )}
-
-            {demoNotice && (
-              <div className="p-3 rounded-xl bg-teal-500/15 border border-teal-500/35 text-xs font-medium text-teal-100 flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 text-teal-300 shrink-0" />
-                <span>{demoNotice}</span>
-              </div>
-            )}
-
-            {demoAccountsReady ? (
-              <>
-                <div className="p-3 rounded-xl bg-slate-800/90 border border-slate-700/80 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <label
-                      htmlFor="demo-passcode"
-                      className="text-[11px] font-bold text-slate-200"
-                    >
-                      Demo Testing Passcode
-                    </label>
-                    <span className="text-[10px] text-slate-400">Not stored in browser code</span>
-                  </div>
-                  <div className="relative">
-                    <KeyRound className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
-                    <input
-                      ref={demoPasswordRef}
-                      id="demo-passcode"
-                      type={showDemoPassword ? 'text' : 'password'}
-                      value={demoPassword}
-                      onChange={(e) => setDemoPassword(e.target.value)}
-                      placeholder="Enter your demo passcode for 1-click login"
-                      autoComplete="off"
-                      className="w-full h-9 pl-8 pr-9 text-xs bg-slate-900/90 text-white placeholder:text-slate-500 border border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500/35 focus:border-teal-400"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowDemoPassword((prev) => !prev)}
-                      aria-label={showDemoPassword ? 'Hide demo passcode' : 'Show demo passcode'}
-                      className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-200 cursor-pointer"
-                    >
-                      {showDemoPassword ? (
-                        <EyeOff className="w-3.5 h-3.5" />
-                      ) : (
-                        <Eye className="w-3.5 h-3.5" />
-                      )}
-                    </button>
-                  </div>
-                </div>
-
-                <div className="space-y-2.5">
-                  {demoAccounts.map((account) => {
-                    const meta = DEMO_ROLE_META[account.role];
-                    const Icon = meta.icon;
-                    const isBusy = activeDemoRole === account.role && submitting;
-                    return (
-                      <button
-                        key={account.role}
-                        type="button"
-                        disabled={submitting}
-                        onClick={() => handleDemoAccountSelect(account)}
-                        className="w-full text-left p-3 rounded-xl bg-slate-800/80 hover:bg-slate-800 border border-slate-700/80 hover:border-teal-500/50 transition-all flex items-start gap-3 group disabled:opacity-60 cursor-pointer"
-                      >
-                        <div className={`p-2 rounded-lg border shrink-0 ${meta.accent}`}>
-                          <Icon className="w-4 h-4" />
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-bold text-white">{account.label}</span>
-                            <span
-                              className={`text-[10px] font-semibold px-2 py-0.5 rounded border shrink-0 ${meta.badge}`}
-                            >
-                              {ROLE_LABELS[account.role]}
-                            </span>
-                          </div>
-                          <p className="text-[11px] text-slate-300 mt-0.5">{account.scope}</p>
-                          <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px]">
-                            <span className="font-mono text-teal-300">{account.phone}</span>
-                            <span className="inline-flex items-center gap-1 text-slate-300 group-hover:text-teal-300 font-semibold shrink-0">
-                              <span>
-                                {isBusy
-                                  ? 'Signing in...'
-                                  : demoPassword || (!needsBootstrap && password)
-                                    ? 'Login as Demo'
-                                    : 'Select Phone'}
-                              </span>
-                              <ArrowRight className="w-3 h-3" />
-                            </span>
-                          </div>
-                          {account.hospitalName && (
-                            <div className="text-[10px] text-slate-400 mt-0.5 truncate">
-                              Assigned Hospital: {account.hospitalName}
-                            </div>
-                          )}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </>
-            ) : needsBootstrap ? (
-              <div className="space-y-3">
-                <form
-                  onSubmit={handleDemoSetupSubmit}
-                  className="p-3.5 rounded-xl bg-slate-800/90 border border-teal-500/35 space-y-3"
-                  noValidate
-                >
-                  <div>
-                    <div className="text-xs font-bold text-white">
-                      Controlled Demo Testing Setup
-                    </div>
-                    <p className="text-[11px] text-slate-300 mt-0.5 leading-relaxed">
-                      Set a testing passcode to create all 4 hashed demo role accounts on the
-                      server. No passwords are stored in browser source code.
+                {checkingSession ? (
+                  <div className="py-12 text-center space-y-3">
+                    <div className="w-7 h-7 border-2 border-blue-600 border-t-transparent rounded-full animate-spin mx-auto" />
+                    <p className="text-xs font-medium text-slate-500">
+                      Verifying active session...
                     </p>
                   </div>
-
-                  <div>
-                    <label
-                      htmlFor="demo-setup-passcode"
-                      className="block text-[11px] font-bold text-slate-200 mb-1"
-                    >
-                      Create Demo Passcode (min 6 characters)
-                    </label>
-                    <div className="relative">
-                      <KeyRound className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
-                      <input
-                        id="demo-setup-passcode"
-                        type={showDemoSetupPassword ? 'text' : 'password'}
-                        value={demoSetupPassword}
-                        onChange={(e) => setDemoSetupPassword(e.target.value)}
-                        placeholder="Choose a testing passcode"
-                        autoComplete="new-password"
-                        className="w-full h-9 pl-8 pr-9 text-xs bg-slate-900/90 text-white placeholder:text-slate-500 border border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500/35 focus:border-teal-400"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowDemoSetupPassword((prev) => !prev)}
-                        aria-label={
-                          showDemoSetupPassword ? 'Hide demo setup passcode' : 'Show demo setup passcode'
-                        }
-                        className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-200 cursor-pointer"
-                      >
-                        {showDemoSetupPassword ? (
-                          <EyeOff className="w-3.5 h-3.5" />
-                        ) : (
-                          <Eye className="w-3.5 h-3.5" />
-                        )}
-                      </button>
-                    </div>
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={demoSubmitting}
-                    className="w-full h-9 rounded-lg bg-teal-500 hover:bg-teal-400 text-slate-950 text-xs font-bold transition-colors disabled:opacity-60 cursor-pointer"
-                  >
-                    {demoSubmitting ? 'Provisioning Demo Accounts...' : 'Enable 4 Demo Accounts'}
-                  </button>
-                </form>
-
-                <div className="space-y-2">
-                  {demoAccounts.map((account) => {
-                    const meta = DEMO_ROLE_META[account.role];
-                    const Icon = meta.icon;
-                    return (
+                ) : portalView === 'forgot-password' ? (
+                  <div className="space-y-5">
+                    {error && (
                       <div
-                        key={account.role}
-                        className="p-2.5 rounded-xl bg-slate-800/60 border border-slate-700/60 flex items-center justify-between gap-2.5"
+                        role="alert"
+                        className="p-3.5 rounded-lg bg-rose-50 border border-rose-200 text-xs font-medium text-rose-800 flex items-start gap-2.5"
                       >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <div className={`p-1.5 rounded-lg border shrink-0 ${meta.accent}`}>
-                            <Icon className="w-3.5 h-3.5" />
-                          </div>
-                          <div className="min-w-0">
-                            <div className="text-xs font-semibold text-white truncate">
-                              {account.label}
-                            </div>
-                            <div className="text-[10px] text-slate-400 truncate">
-                              {account.scope}
-                            </div>
+                        <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                        <span>{error}</span>
+                      </div>
+                    )}
+
+                    {resetSuccessMessage && (
+                      <div className="p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs font-medium text-emerald-900 flex items-start gap-2.5">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                        <span>{resetSuccessMessage}</span>
+                      </div>
+                    )}
+
+                    <form onSubmit={handleForgotPasswordSubmit} className="space-y-4" noValidate>
+                      <div>
+                        <label
+                          htmlFor="reset-email"
+                          className="block text-xs font-semibold text-slate-700 mb-1.5 text-left"
+                        >
+                          Email Address
+                        </label>
+                        <div className="relative">
+                          <Mail className="w-[18px] h-[18px] text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <input
+                            id="reset-email"
+                            type="email"
+                            value={resetEmail}
+                            onChange={(e) => setResetEmail(e.target.value)}
+                            placeholder="Enter your registered email"
+                            autoComplete="email"
+                            required
+                            className="w-full h-11 pl-11 pr-4 text-sm bg-slate-50/60 border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 transition-colors"
+                          />
+                        </div>
+                      </div>
+
+                      <button
+                        type="submit"
+                        disabled={submitting}
+                        className="w-full h-11 bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold rounded-lg shadow-xs transition-colors disabled:opacity-60 cursor-pointer"
+                      >
+                        {submitting ? 'Sending Reset Link...' : 'Send Reset Link'}
+                      </button>
+                    </form>
+
+                    <button
+                      type="button"
+                      onClick={backToSignIn}
+                      className="w-full h-10 inline-flex items-center justify-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5" />
+                      <span>Back to Sign In</span>
+                    </button>
+                  </div>
+                ) : portalView === 'reset-password' ? (
+                  <div className="space-y-5">
+                    {error && (
+                      <div
+                        role="alert"
+                        className="p-3.5 rounded-lg bg-rose-50 border border-rose-200 text-xs font-medium text-rose-800 flex items-start gap-2.5"
+                      >
+                        <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                        <span>{error}</span>
+                      </div>
+                    )}
+
+                    {recoveryCompleteMessage ? (
+                      <div className="space-y-5">
+                        <div className="p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs font-medium text-emerald-900 flex items-start gap-2.5">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                          <span>{recoveryCompleteMessage}</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={backToSignIn}
+                          className="w-full h-11 bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold rounded-lg shadow-xs transition-colors cursor-pointer"
+                        >
+                          Continue to Sign In
+                        </button>
+                      </div>
+                    ) : (
+                      <form onSubmit={handleResetPasswordSubmit} className="space-y-4" noValidate>
+                        <div>
+                          <label
+                            htmlFor="new-password"
+                            className="block text-xs font-semibold text-slate-700 mb-1.5 text-left"
+                          >
+                            New Password
+                          </label>
+                          <div className="relative">
+                            <Lock className="w-[18px] h-[18px] text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                            <input
+                              id="new-password"
+                              type={showNewPassword ? 'text' : 'password'}
+                              value={newPassword}
+                              onChange={(e) => setNewPassword(e.target.value)}
+                              placeholder="Enter new password"
+                              autoComplete="new-password"
+                              required
+                              className="w-full h-11 pl-11 pr-11 text-sm bg-slate-50/60 border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 transition-colors"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setShowNewPassword((prev) => !prev)}
+                              aria-label={showNewPassword ? 'Hide password' : 'Show password'}
+                              className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+                            >
+                              {showNewPassword ? (
+                                <EyeOff className="w-[18px] h-[18px]" />
+                              ) : (
+                                <Eye className="w-[18px] h-[18px]" />
+                              )}
+                            </button>
                           </div>
                         </div>
-                        <span className="font-mono text-[11px] text-slate-300 shrink-0">
-                          {account.phone}
-                        </span>
+
+                        <div>
+                          <label
+                            htmlFor="confirm-new-password"
+                            className="block text-xs font-semibold text-slate-700 mb-1.5 text-left"
+                          >
+                            Confirm New Password
+                          </label>
+                          <div className="relative">
+                            <KeyRound className="w-[18px] h-[18px] text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                            <input
+                              id="confirm-new-password"
+                              type={showNewPassword ? 'text' : 'password'}
+                              value={confirmNewPassword}
+                              onChange={(e) => setConfirmNewPassword(e.target.value)}
+                              placeholder="Re-enter new password"
+                              autoComplete="new-password"
+                              required
+                              className="w-full h-11 pl-11 pr-4 text-sm bg-slate-50/60 border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 transition-colors"
+                            />
+                          </div>
+                        </div>
+
+                        <button
+                          type="submit"
+                          disabled={submitting}
+                          className="w-full h-11 bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold rounded-lg shadow-xs transition-colors disabled:opacity-60 cursor-pointer"
+                        >
+                          {submitting ? 'Updating Password...' : 'Update Password'}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={backToSignIn}
+                          className="w-full h-10 inline-flex items-center justify-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
+                        >
+                          <ArrowLeft className="w-3.5 h-3.5" />
+                          <span>Back to Sign In</span>
+                        </button>
+                      </form>
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-5">
+                    {error && (
+                      <div
+                        role="alert"
+                        className="p-3.5 rounded-lg bg-rose-50 border border-rose-200 text-xs font-medium text-rose-800 flex items-start gap-2.5"
+                      >
+                        <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                        <span>{error}</span>
                       </div>
-                    );
-                  })}
-                </div>
-              </div>
-            ) : (
-              <div className="space-y-2.5">
-                <div className="p-3 rounded-xl bg-slate-800/80 border border-slate-700/80 text-xs text-slate-300 leading-relaxed">
-                  Demo testing accounts have not been enabled by the Master Admin yet. Sign in as
-                  Admin and open <strong className="text-white">Users &amp; Permissions</strong> to
-                  configure Demo Accounts.
-                </div>
-                {(['admin', 'sales', 'front_desk', 'hospital_admin'] as const).map((role) => {
-                  const meta = DEMO_ROLE_META[role];
-                  const Icon = meta.icon;
-                  return (
-                    <div
-                      key={role}
-                      className="p-3 rounded-xl bg-slate-800/70 border border-slate-700/70 flex items-start gap-3"
-                    >
-                      <div className={`p-2 rounded-lg border shrink-0 ${meta.accent}`}>
-                        <Icon className="w-4 h-4" />
+                    )}
+
+                    <form onSubmit={handleLoginSubmit} className="space-y-4" noValidate>
+                      {/* Field 1: Email / Phone Number */}
+                      <div>
+                        <label
+                          htmlFor="login-identifier"
+                          className="block text-xs font-semibold text-slate-700 mb-1.5 text-left"
+                        >
+                          Email / Phone Number
+                        </label>
+                        <div className="relative">
+                          {isPhoneInput ? (
+                            <Phone className="w-[18px] h-[18px] text-blue-600 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          ) : (
+                            <Mail className="w-[18px] h-[18px] text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          )}
+                          <input
+                            id="login-identifier"
+                            type="text"
+                            value={identifier}
+                            onChange={(e) => setIdentifier(e.target.value)}
+                            placeholder="Enter your email or phone number"
+                            autoComplete="username"
+                            required
+                            className="w-full h-11 pl-11 pr-4 text-sm bg-slate-50/60 border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 transition-colors"
+                          />
+                        </div>
                       </div>
-                      <div className="min-w-0">
-                        <div className="text-xs font-bold text-white">{ROLE_LABELS[role]}</div>
-                        <p className="text-[11px] text-slate-300 mt-0.5 leading-relaxed">
-                          {ROLE_DESCRIPTIONS[role]}
-                        </p>
+
+                      {/* Field 2: Password */}
+                      <div>
+                        <div className="flex items-center justify-between gap-2 mb-1.5">
+                          <label
+                            htmlFor="login-password"
+                            className="text-xs font-semibold text-slate-700"
+                          >
+                            Password
+                          </label>
+                          <button
+                            type="button"
+                            onClick={openForgotPassword}
+                            className="text-xs font-semibold text-blue-600 hover:text-blue-700 transition-colors cursor-pointer"
+                          >
+                            Forgot Password?
+                          </button>
+                        </div>
+                        <div className="relative">
+                          <Lock className="w-[18px] h-[18px] text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <input
+                            ref={passwordInputRef}
+                            id="login-password"
+                            type={showPassword ? 'text' : 'password'}
+                            value={password}
+                            onChange={(e) => setPassword(e.target.value)}
+                            placeholder="Enter your password"
+                            autoComplete="current-password"
+                            required
+                            className="w-full h-11 pl-11 pr-11 text-sm bg-slate-50/60 border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 transition-colors"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowPassword((prev) => !prev)}
+                            aria-label={showPassword ? 'Hide password' : 'Show password'}
+                            className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+                          >
+                            {showPassword ? (
+                              <EyeOff className="w-[18px] h-[18px]" />
+                            ) : (
+                              <Eye className="w-[18px] h-[18px]" />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+
+                      <button
+                        type="submit"
+                        disabled={submitting}
+                        className="w-full h-11 bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold rounded-lg shadow-xs transition-colors disabled:opacity-60 cursor-pointer"
+                      >
+                        {submitting ? 'Signing In...' : 'Sign In'}
+                      </button>
+                    </form>
+
+                    <div className="pt-4 border-t border-slate-200/80 space-y-2.5">
+                      <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-400 text-center">
+                        Quick Demo Logins (4 Roles)
+                      </span>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          disabled={submitting}
+                          onClick={() => handleDemoLogin('admin')}
+                          className="h-10 px-3 text-xs font-semibold text-blue-900 bg-blue-50/80 border border-blue-200 hover:bg-blue-100 rounded-lg transition-colors cursor-pointer disabled:opacity-60"
+                        >
+                          Master Admin
+                        </button>
+                        <button
+                          type="button"
+                          disabled={submitting}
+                          onClick={() => handleDemoLogin('sales')}
+                          className="h-10 px-3 text-xs font-semibold text-indigo-900 bg-indigo-50/80 border border-indigo-200 hover:bg-indigo-100 rounded-lg transition-colors cursor-pointer disabled:opacity-60"
+                        >
+                          Sales Executive
+                        </button>
+                        <button
+                          type="button"
+                          disabled={submitting}
+                          onClick={() => handleDemoLogin('front_desk')}
+                          className="h-10 px-3 text-xs font-semibold text-teal-900 bg-teal-50/80 border border-teal-200 hover:bg-teal-100 rounded-lg transition-colors cursor-pointer disabled:opacity-60"
+                        >
+                          Front Desk
+                        </button>
+                        <button
+                          type="button"
+                          disabled={submitting}
+                          onClick={() => handleDemoLogin('hospital_admin')}
+                          className="h-10 px-3 text-xs font-semibold text-purple-900 bg-purple-50/80 border border-purple-200 hover:bg-purple-100 rounded-lg transition-colors cursor-pointer disabled:opacity-60"
+                        >
+                          Hospital Admin
+                        </button>
                       </div>
                     </div>
-                  );
-                })}
+                  </div>
+                )}
               </div>
-            )}
-          </div>
 
-          <div className="mt-6 pt-4 border-t border-slate-800 text-[11px] text-slate-400">
-            All logins authenticate against hashed server credentials and auto-route to the
-            account&apos;s permitted dashboard.
+              {/* Clean Footer */}
+              <div className="px-6 py-4 sm:px-8 bg-slate-50/85 border-t border-slate-100 text-center">
+                <p className="text-xs text-slate-500">
+                  &copy; Acquire HMS. All rights reserved.
+                </p>
+              </div>
+            </div>
           </div>
         </div>
       </div>
-    </div>
   );
 };

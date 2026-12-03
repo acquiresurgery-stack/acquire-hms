@@ -321,11 +321,11 @@ export const RevisitModal: React.FC<RevisitModalProps> = ({
       aria-modal="true"
       aria-labelledby="revisit-modal-title"
     >
-      <div className="bg-white border border-slate-200 rounded-xl shadow-2xl max-w-xl w-full max-h-[92vh] flex flex-col">
+      <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl max-w-xl w-full max-h-[90vh] flex flex-col overflow-hidden">
         {/* Header */}
-        <div className="flex items-start justify-between gap-3 px-5 sm:px-6 py-4 border-b border-slate-200 shrink-0">
+        <div className="flex items-start justify-between gap-3 px-5 sm:px-6 py-4 border-b border-slate-200 bg-white shrink-0">
           <div className="min-w-0">
-            <h2 id="revisit-modal-title" className="text-lg font-semibold text-slate-900">
+            <h2 id="revisit-modal-title" className="text-base sm:text-lg font-bold text-slate-900">
               Old Patient – Schedule Revisit
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
@@ -337,27 +337,28 @@ export const RevisitModal: React.FC<RevisitModalProps> = ({
             onClick={onClose}
             disabled={submitting}
             aria-label="Close revisit modal"
-            className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 shrink-0"
+            className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 shrink-0 cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="overflow-y-auto px-5 sm:px-6 py-5 space-y-4" noValidate>
-          {/* Linked Existing Patient Summary */}
-          <div className="p-3.5 rounded-lg bg-cyan-50/60 border border-cyan-200/90 text-xs space-y-1">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-bold text-slate-900 text-sm">{patient.name}</span>
-              <span className="font-mono font-semibold text-cyan-900 tabular-nums">
-                {patient.patientId}
-              </span>
+        <form onSubmit={handleSubmit} className="flex-1 min-h-0 flex flex-col" noValidate>
+          <div className="overflow-y-auto p-5 sm:p-6 space-y-4">
+            {/* Linked Existing Patient Summary */}
+            <div className="p-3.5 rounded-lg bg-blue-50/60 border border-blue-200/80 text-xs space-y-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold text-slate-900 text-sm">{patient.name}</span>
+                <span className="font-mono font-semibold text-blue-800 tabular-nums">
+                  {patient.patientId}
+                </span>
+              </div>
+              <div className="text-slate-600 tabular-nums">
+                {patient.mobile} · {patient.age != null ? `${patient.age} yrs` : 'Age —'} /{' '}
+                {patient.gender || 'Gender —'} · {priorVisits.length} previous{' '}
+                {priorVisits.length === 1 ? 'visit' : 'visits'} preserved
+              </div>
             </div>
-            <div className="text-slate-600 tabular-nums">
-              {patient.mobile} · {patient.age != null ? `${patient.age} yrs` : 'Age —'} /{' '}
-              {patient.gender || 'Gender —'} · {priorVisits.length} previous{' '}
-              {priorVisits.length === 1 ? 'visit' : 'visits'} preserved
-            </div>
-          </div>
 
           {serverError && (
             <div
@@ -521,7 +522,7 @@ export const RevisitModal: React.FC<RevisitModalProps> = ({
                     appointmentTime: '',
                   }));
                 }}
-                className={`w-full h-[38px] px-3 text-sm bg-white border rounded-lg tabular-nums focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600 ${
+                className={`w-full h-10 px-3 text-sm bg-white border rounded-lg tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 ${
                   errors.appointmentDate ? 'border-rose-400' : 'border-slate-300'
                 }`}
               />
@@ -572,7 +573,7 @@ export const RevisitModal: React.FC<RevisitModalProps> = ({
             </div>
 
             {/* Revisit Registration Details */}
-            <div className="sm:col-span-2 p-3.5 rounded-xl bg-slate-50/85 border border-slate-200 space-y-3">
+            <div className="sm:col-span-2 p-4 rounded-xl bg-slate-50/85 border border-slate-200 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-bold text-slate-800">
                   Revisit Patient Registration Details
@@ -586,7 +587,7 @@ export const RevisitModal: React.FC<RevisitModalProps> = ({
                 <div>
                   <label
                     htmlFor="revisit-age"
-                    className="block text-xs font-semibold text-slate-700 mb-1"
+                    className="block text-xs font-semibold text-slate-700 mb-1.5"
                   >
                     Age{' '}
                     {patient.age == null && sourceAppointment?.age == null && (
@@ -604,7 +605,7 @@ export const RevisitModal: React.FC<RevisitModalProps> = ({
                       setAge(e.target.value);
                       setErrors((prev) => ({ ...prev, age: '' }));
                     }}
-                    className={`w-full h-[36px] px-3 text-sm bg-white border rounded-lg tabular-nums focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600 ${
+                    className={`w-full h-10 px-3 text-sm bg-white border rounded-lg tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 ${
                       errors.age ? 'border-rose-400' : 'border-slate-300'
                     }`}
                   />
@@ -614,7 +615,7 @@ export const RevisitModal: React.FC<RevisitModalProps> = ({
                 <div>
                   <label
                     htmlFor="revisit-gender"
-                    className="block text-xs font-semibold text-slate-700 mb-1"
+                    className="block text-xs font-semibold text-slate-700 mb-1.5"
                   >
                     Gender{' '}
                     {!(patient.gender || sourceAppointment?.gender || '').trim() && (
@@ -628,7 +629,7 @@ export const RevisitModal: React.FC<RevisitModalProps> = ({
                       setGender(e.target.value);
                       setErrors((prev) => ({ ...prev, gender: '' }));
                     }}
-                    className={`w-full h-[36px] px-3 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600 ${
+                    className={`w-full h-10 px-3 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 ${
                       errors.gender ? 'border-rose-400' : 'border-slate-300'
                     }`}
                   >
@@ -643,7 +644,7 @@ export const RevisitModal: React.FC<RevisitModalProps> = ({
                 <div>
                   <label
                     htmlFor="revisit-occupation"
-                    className="block text-xs font-semibold text-slate-700 mb-1"
+                    className="block text-xs font-semibold text-slate-700 mb-1.5"
                   >
                     Occupation
                   </label>
@@ -653,14 +654,14 @@ export const RevisitModal: React.FC<RevisitModalProps> = ({
                     placeholder="e.g. Engineer, Teacher"
                     value={occupation}
                     onChange={(e) => setOccupation(e.target.value)}
-                    className="w-full h-[36px] px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600"
+                    className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
                   />
                 </div>
 
                 <div>
                   <label
                     htmlFor="revisit-insurance"
-                    className="block text-xs font-semibold text-slate-700 mb-1"
+                    className="block text-xs font-semibold text-slate-700 mb-1.5"
                   >
                     Health Insurance
                   </label>
@@ -673,7 +674,7 @@ export const RevisitModal: React.FC<RevisitModalProps> = ({
                       if (val !== 'Yes') setInsuranceCompany('');
                       setErrors((prev) => ({ ...prev, insuranceCompany: '' }));
                     }}
-                    className="w-full h-[36px] px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600"
+                    className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
                   >
                     <option value="">Not specified</option>
                     <option value="No">No</option>
@@ -685,7 +686,7 @@ export const RevisitModal: React.FC<RevisitModalProps> = ({
                   <div className="sm:col-span-2">
                     <label
                       htmlFor="revisit-insurance-company"
-                      className="block text-xs font-semibold text-slate-700 mb-1"
+                      className="block text-xs font-semibold text-slate-700 mb-1.5"
                     >
                       Insurance Company Name <span className="text-rose-600">*</span>
                     </label>
@@ -698,7 +699,7 @@ export const RevisitModal: React.FC<RevisitModalProps> = ({
                         setInsuranceCompany(e.target.value);
                         setErrors((prev) => ({ ...prev, insuranceCompany: '' }));
                       }}
-                      className={`w-full h-[36px] px-3 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600 ${
+                      className={`w-full h-10 px-3 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 ${
                         errors.insuranceCompany ? 'border-rose-400' : 'border-slate-300'
                       }`}
                     />
@@ -724,24 +725,25 @@ export const RevisitModal: React.FC<RevisitModalProps> = ({
                 placeholder="Optional notes for this returning visit (e.g. post-op review, recurring symptom)..."
                 value={remarks}
                 onChange={(e) => setRemarks(e.target.value)}
-                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600"
+                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
               />
+            </div>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-end gap-2.5 pt-4 border-t border-slate-200">
+          <div className="flex flex-wrap items-center justify-end gap-2.5 px-5 sm:px-6 py-3.5 border-t border-slate-200 bg-slate-50/80 shrink-0">
             <button
               type="button"
               disabled={submitting}
               onClick={onClose}
-              className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
+              className="h-9 px-4 text-xs sm:text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={submitting}
-              className="inline-flex items-center gap-1.5 px-5 py-2 text-sm font-semibold text-white bg-cyan-700 hover:bg-cyan-800 rounded-lg transition-colors disabled:opacity-50"
+              className="h-9 inline-flex items-center gap-1.5 px-5 text-xs sm:text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors shadow-xs disabled:opacity-50 cursor-pointer whitespace-nowrap"
             >
               <RotateCcw className="w-4 h-4" />
               <span>{submitting ? 'Scheduling Revisit...' : 'Schedule Revisit Appointment'}</span>

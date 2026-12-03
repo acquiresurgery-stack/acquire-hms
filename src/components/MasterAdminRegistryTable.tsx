@@ -12,6 +12,7 @@ import {
   UserCheck,
   Users,
   X,
+  RotateCcw,
 } from 'lucide-react';
 import {
   STATUS_LIST,
@@ -26,6 +27,7 @@ import {
   getPatientInitials,
   paginateItems,
   resolveDateRangeBounds,
+  formatBookedByDisplay,
   type MasterAdminPatientRow,
   type MasterAdminSortDirection,
   type MasterAdminSortField,
@@ -44,10 +46,13 @@ interface MasterAdminRegistryTableProps {
   hospitals: Hospital[];
   loading: boolean;
   isFrontDesk?: boolean;
+  viewerRole?: string;
   onViewDetails: (row: MasterAdminPatientRow) => void;
   onEditRow?: (row: MasterAdminPatientRow) => void;
   canEditRow?: (row: MasterAdminPatientRow) => boolean;
   onUpdateRowStatus?: (row: MasterAdminPatientRow, newStatus: string) => Promise<void> | void;
+  onRevisitSchedule?: (row: MasterAdminPatientRow) => void;
+  onRevisitArrived?: (row: MasterAdminPatientRow) => void;
 }
 
 const COLUMNS: Array<{
@@ -62,6 +67,7 @@ const COLUMNS: Array<{
   { key: 'bookedBy', label: 'Booked By', minWidthClass: 'min-w-[155px]' },
   { key: 'bookingDate', label: 'Booking Date', minWidthClass: 'w-[125px]' },
   { key: 'appointmentDate', label: 'Appointment Date', minWidthClass: 'w-[140px]' },
+  { key: 'source', label: 'Source', minWidthClass: 'min-w-[130px]' },
   { key: 'visitType', label: 'Visit Type', minWidthClass: 'w-[105px]' },
   { key: 'currentStatus', label: 'Current Status', minWidthClass: 'min-w-[150px]' },
 ];
@@ -72,16 +78,20 @@ export const MasterAdminRegistryTable: React.FC<MasterAdminRegistryTableProps> =
   hospitals,
   loading,
   isFrontDesk = false,
+  viewerRole,
   onViewDetails,
   onEditRow,
   canEditRow,
   onUpdateRowStatus,
+  onRevisitSchedule,
+  onRevisitArrived,
 }) => {
   const todayDate = getLocalIsoDate();
   const isArrivedMode = mode === 'arrived';
-  const defaultFrontDeskPreset: DateRangePreset = mode === 'global' ? 'today' : 'all';
+  const defaultFrontDeskPreset: DateRangePreset = 'all';
 
   const [searchTerm, setSearchTerm] = useState('');
+  const [revisitPopupRow, setRevisitPopupRow] = useState<MasterAdminPatientRow | null>(null);
   const [hospitalFilter, setHospitalFilter] = useState('All');
   const [appointmentDateFilter, setAppointmentDateFilter] = useState('');
   const [bookingDateFilter, setBookingDateFilter] = useState('');
@@ -252,7 +262,7 @@ export const MasterAdminRegistryTable: React.FC<MasterAdminRegistryTableProps> =
   const renderStatusCell = (status: string) => {
     if (status === 'Not Arrived') {
       return (
-        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11.5px] font-bold border border-transparent bg-rose-600 text-white whitespace-nowrap shadow-2xs">
+        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[11.5px] font-semibold border border-rose-200 bg-rose-50 text-rose-800 whitespace-nowrap">
           <span>Not Arrived</span>
         </span>
       );
@@ -272,11 +282,11 @@ export const MasterAdminRegistryTable: React.FC<MasterAdminRegistryTableProps> =
   };
 
   return (
-    <div className="bg-white border border-slate-200/90 rounded-2xl shadow-[0_2px_10px_-3px_rgba(15,23,42,0.06)] overflow-hidden">
+    <div className="bg-white border border-slate-200/90 rounded-xl shadow-[0_1px_3px_rgba(15,23,42,0.04)] overflow-hidden">
       {/* Toolbar */}
       <div className="p-4 sm:px-5 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="relative flex-1 min-w-0 max-w-lg">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
+          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
             value={searchTerm}
@@ -290,7 +300,7 @@ export const MasterAdminRegistryTable: React.FC<MasterAdminRegistryTableProps> =
                 : 'Search patient ID, name, mobile, hospital, booked by, or status...'
             }
             aria-label={isArrivedMode ? 'Search arrived patients' : 'Search global patient registry'}
-            className="w-full h-[38px] pl-9 pr-8 text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600"
+            className="w-full h-10 pl-9 pr-8 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
           />
           {searchTerm && (
             <button
@@ -300,7 +310,7 @@ export const MasterAdminRegistryTable: React.FC<MasterAdminRegistryTableProps> =
                 setPage(1);
               }}
               aria-label="Clear search"
-              className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-600"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -322,7 +332,7 @@ export const MasterAdminRegistryTable: React.FC<MasterAdminRegistryTableProps> =
                 setSortBy(e.target.value as MasterAdminSortField);
                 setPage(1);
               }}
-              className="h-[38px] bg-white border border-slate-300 rounded-xl px-2.5 text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-600/25 focus:border-blue-600"
+              className="h-10 bg-white border border-slate-300 rounded-lg px-2.5 text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 cursor-pointer"
             >
               {COLUMNS.map((col) => (
                 <option key={col.key} value={col.key}>
@@ -335,7 +345,7 @@ export const MasterAdminRegistryTable: React.FC<MasterAdminRegistryTableProps> =
               onClick={() => setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'))}
               aria-label={`Sort direction: ${sortDir === 'asc' ? 'Ascending' : 'Descending'}`}
               title={sortDir === 'asc' ? 'Ascending order' : 'Descending order'}
-              className="h-[38px] w-[38px] inline-flex items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer"
+              className="h-10 w-10 inline-flex items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer"
             >
               {sortDir === 'asc' ? (
                 <ArrowUp className="w-4 h-4 text-blue-600" />
@@ -471,7 +481,7 @@ export const MasterAdminRegistryTable: React.FC<MasterAdminRegistryTableProps> =
                     value={draftAppointmentDate}
                     onChange={(e) => setDraftAppointmentDate(e.target.value)}
                     aria-label="Appointment Date Filter"
-                    className="w-full h-[38px] px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/30 focus:border-blue-600 tabular-nums"
+                    className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums"
                   />
                 </div>
 
@@ -510,7 +520,7 @@ export const MasterAdminRegistryTable: React.FC<MasterAdminRegistryTableProps> =
                     value={draftBookingDate}
                     onChange={(e) => setDraftBookingDate(e.target.value)}
                     aria-label="Booking Date Filter"
-                    className="w-full h-[38px] px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/30 focus:border-blue-600 tabular-nums"
+                    className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums"
                   />
                 </div>
 
@@ -627,10 +637,20 @@ export const MasterAdminRegistryTable: React.FC<MasterAdminRegistryTableProps> =
                 const allowEdit =
                   Boolean(onEditRow) &&
                   (canEditRow ? canEditRow(row) : row.canEdit !== false);
+                const allowStatusEdit =
+                  Boolean(onUpdateRowStatus) &&
+                  (canEditRow ? canEditRow(row) : row.canEdit !== false);
+                const bookedByDisplay = formatBookedByDisplay(
+                  row.appointment,
+                  [],
+                  hospitals,
+                  row.patient,
+                  viewerRole || (isFrontDesk ? 'front_desk' : 'admin')
+                );
                 return (
                 <tr
                   key={row.id}
-                  className="odd:bg-white even:bg-slate-50/45 hover:bg-sky-50/55 transition-colors duration-150 group"
+                  className="hover:bg-blue-50/40 transition-colors duration-150 group"
                 >
                   <td className="py-3.5 pl-5 pr-3 font-mono text-xs font-semibold text-slate-700 tabular-nums whitespace-nowrap">
                     {row.patientId}
@@ -669,14 +689,9 @@ export const MasterAdminRegistryTable: React.FC<MasterAdminRegistryTableProps> =
                     </div>
                   </td>
                   <td className="py-3.5 px-3.5">
-                    <div className="font-medium text-slate-800 max-w-[165px] truncate" title={row.bookedBy}>
-                      {row.bookedBy || '—'}
+                    <div className="font-medium text-slate-800 max-w-[165px] truncate" title={bookedByDisplay}>
+                      {bookedByDisplay}
                     </div>
-                    {row.bookedByRole && (
-                      <div className="text-[11px] text-slate-500 truncate max-w-[165px]">
-                        {row.bookedByRole}
-                      </div>
-                    )}
                   </td>
                   <td className="py-3.5 px-3.5 text-slate-700 tabular-nums whitespace-nowrap">
                     {row.bookingDate || '—'}
@@ -689,14 +704,19 @@ export const MasterAdminRegistryTable: React.FC<MasterAdminRegistryTableProps> =
                       <div className="text-[11px] text-slate-500">{row.appointmentTime}</div>
                     )}
                   </td>
+                  <td className="py-3.5 px-3.5 whitespace-nowrap text-xs font-medium text-slate-700">
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200">
+                      {row.source || '—'}
+                    </span>
+                  </td>
                   <td className="py-3.5 px-3.5 whitespace-nowrap">
                     <VisitTypeBadge visitType={row.visitType} />
                   </td>
                   <td className="py-3.5 px-3.5 whitespace-nowrap">
-                    {isArrivedMode && allowEdit && onUpdateRowStatus ? (
+                    {isArrivedMode && allowStatusEdit && onUpdateRowStatus ? (
                       <select
                         aria-label={`Workflow status for ${row.patientName}`}
-                        value={row.currentStatus}
+                        value={row.currentStatus === 'Follow-Up' ? 'Follow Up' : row.currentStatus}
                         onChange={(e) => onUpdateRowStatus(row, e.target.value)}
                         className="h-[32px] px-2.5 text-xs font-semibold bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600 cursor-pointer"
                       >
@@ -712,6 +732,17 @@ export const MasterAdminRegistryTable: React.FC<MasterAdminRegistryTableProps> =
                   </td>
                   <td className="py-3.5 pl-2.5 pr-5 text-right whitespace-nowrap">
                     <div className="inline-flex items-center justify-end gap-1.5">
+                      {mode === 'global' && (
+                        <button
+                          type="button"
+                          onClick={() => setRevisitPopupRow(row)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-teal-700 bg-teal-50 border border-teal-200 hover:bg-teal-100 cursor-pointer shadow-2xs"
+                          title="Patient Revisit"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>Revisit</span>
+                        </button>
+                      )}
                       <IconButtonWithTooltip
                         tooltip="View Details"
                         icon={Eye}
@@ -736,7 +767,7 @@ export const MasterAdminRegistryTable: React.FC<MasterAdminRegistryTableProps> =
       </div>
 
       {/* Responsive Mobile Cards */}
-      <div className="md:hidden bg-[#e8edf5] p-3 space-y-3">
+      <div className="md:hidden divide-y divide-slate-100">
         {loading ? (
           Array.from({ length: 3 }).map((_, i) => (
             <div
@@ -780,10 +811,20 @@ export const MasterAdminRegistryTable: React.FC<MasterAdminRegistryTableProps> =
             const allowEdit =
               Boolean(onEditRow) &&
               (canEditRow ? canEditRow(row) : row.canEdit !== false);
+            const allowStatusEdit =
+              Boolean(onUpdateRowStatus) &&
+              (canEditRow ? canEditRow(row) : row.canEdit !== false);
+            const bookedByDisplay = formatBookedByDisplay(
+              row.appointment,
+              [],
+              hospitals,
+              row.patient,
+              viewerRole || (isFrontDesk ? 'front_desk' : 'admin')
+            );
             return (
             <div
               key={row.id}
-              className="w-full text-left bg-white border border-slate-200/90 rounded-2xl p-4 shadow-xs space-y-3"
+              className="w-full text-left bg-white p-4 space-y-3"
             >
               <div className="flex items-start justify-between gap-2">
                 <div className="flex items-center gap-2.5 min-w-0">
@@ -807,10 +848,10 @@ export const MasterAdminRegistryTable: React.FC<MasterAdminRegistryTableProps> =
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2">
-                {isArrivedMode && allowEdit && onUpdateRowStatus ? (
+                {isArrivedMode && allowStatusEdit && onUpdateRowStatus ? (
                   <select
                     aria-label={`Workflow status for ${row.patientName}`}
-                    value={row.currentStatus}
+                    value={row.currentStatus === 'Follow-Up' ? 'Follow Up' : row.currentStatus}
                     onChange={(e) => onUpdateRowStatus(row, e.target.value)}
                     className="h-[32px] px-2.5 text-xs font-semibold bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600 cursor-pointer"
                   >
@@ -839,12 +880,9 @@ export const MasterAdminRegistryTable: React.FC<MasterAdminRegistryTableProps> =
                 </div>
                 <div>
                   <div className="text-[11px] text-slate-400 font-medium">Booked By</div>
-                  <div className="font-semibold text-slate-800 mt-0.5 truncate">
-                    {row.bookedBy || '—'}
+                  <div className="font-semibold text-slate-800 mt-0.5 truncate" title={bookedByDisplay}>
+                    {bookedByDisplay}
                   </div>
-                  {row.bookedByRole && (
-                    <div className="text-[10.5px] text-slate-500 truncate">{row.bookedByRole}</div>
-                  )}
                 </div>
                 <div>
                   <div className="text-[11px] text-slate-400 font-medium">Booking Date</div>
@@ -860,9 +898,25 @@ export const MasterAdminRegistryTable: React.FC<MasterAdminRegistryTableProps> =
                     {row.appointmentTime ? ` · ${row.appointmentTime}` : ''}
                   </div>
                 </div>
+                <div className="col-span-2">
+                  <div className="text-[11px] text-slate-400 font-medium">Source</div>
+                  <div className="font-medium text-slate-800 mt-0.5">
+                    {row.source || '—'}
+                  </div>
+                </div>
               </div>
 
               <div className="pt-2.5 border-t border-slate-100 flex items-center justify-end gap-2">
+                {mode === 'global' && (
+                  <button
+                    type="button"
+                    onClick={() => setRevisitPopupRow(row)}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold text-teal-700 bg-teal-50 border border-teal-200 hover:bg-teal-100 cursor-pointer shadow-2xs"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Revisit</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => onViewDetails(row)}
@@ -901,6 +955,78 @@ export const MasterAdminRegistryTable: React.FC<MasterAdminRegistryTableProps> =
           setPage(1);
         }}
       />
+
+      {revisitPopupRow && (
+        <div className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-900/50 backdrop-blur-[1px] p-4" role="dialog" aria-modal="true">
+          <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl max-w-sm w-full p-6 space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+              <div>
+                <h3 className="font-display text-base font-bold text-slate-900">
+                  Patient Revisit
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {revisitPopupRow.patientName} ({revisitPopupRow.patientId})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRevisitPopupRow(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-600">
+              Select the revisit action you would like to perform for this patient:
+            </p>
+
+            <div className="grid grid-cols-2 gap-3 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  const row = revisitPopupRow;
+                  setRevisitPopupRow(null);
+                  onRevisitArrived?.(row);
+                }}
+                className="flex flex-col items-center justify-center p-4 rounded-xl border border-emerald-200 bg-emerald-50/60 hover:bg-emerald-100 text-emerald-900 transition-colors cursor-pointer group shadow-2xs"
+              >
+                <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center mb-2 shadow-sm group-hover:scale-105 transition-transform">
+                  <UserCheck className="w-5 h-5" />
+                </div>
+                <span className="font-display text-sm font-bold">Arrived</span>
+                <span className="text-[11px] text-emerald-700 mt-0.5 text-center">Register arrival popup</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const row = revisitPopupRow;
+                  setRevisitPopupRow(null);
+                  onRevisitSchedule?.(row);
+                }}
+                className="flex flex-col items-center justify-center p-4 rounded-xl border border-blue-200 bg-blue-50/60 hover:bg-blue-100 text-blue-900 transition-colors cursor-pointer group shadow-2xs"
+              >
+                <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center mb-2 shadow-sm group-hover:scale-105 transition-transform">
+                  <Calendar className="w-5 h-5" />
+                </div>
+                <span className="font-display text-sm font-bold">Schedule</span>
+                <span className="text-[11px] text-blue-700 mt-0.5 text-center">Book future revisit</span>
+              </button>
+            </div>
+
+            <div className="pt-2 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setRevisitPopupRow(null)}
+                className="h-9 px-4 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

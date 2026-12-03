@@ -1,11 +1,11 @@
 import React from 'react';
 import {
-  HeartPulse,
   PanelLeftClose,
   PanelLeftOpen,
   X,
   LogOut,
 } from 'lucide-react';
+import { AcquireLogo } from './AcquireLogo';
 
 export interface SidebarNavItem {
   id: string;
@@ -51,20 +51,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
     const isCollapsed = isMobileDrawer ? false : collapsed;
 
     return (
-      <div className="flex flex-col h-full bg-white/95 backdrop-blur-sm border-r border-slate-200/80 select-none">
+      <div className="flex flex-col h-full bg-white border-r border-slate-200/90 select-none">
         {/* Brand Header */}
         <div
-          className={`h-[72px] flex items-center border-b border-slate-100 px-4 shrink-0 ${
+          className={`h-[72px] flex items-center border-b border-slate-200/80 px-4 shrink-0 ${
             isCollapsed ? 'justify-center' : 'justify-between'
           }`}
         >
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-blue-500 to-blue-700 text-white flex items-center justify-center shrink-0 shadow-sm shadow-blue-600/20">
-              <HeartPulse className="w-5 h-5" />
-            </div>
+          <div className="flex items-center gap-2.5 min-w-0">
+            <AcquireLogo
+              className={
+                isCollapsed
+                  ? 'h-8 w-10 shrink-0'
+                  : 'h-9 w-auto max-w-[104px] shrink-0'
+              }
+            />
             {!isCollapsed && (
               <div className="min-w-0">
-                <div className="font-display font-bold text-[15px] text-slate-900 tracking-tight truncate">
+                <div className="font-display font-bold text-[14.5px] text-slate-900 tracking-tight truncate">
                   {brandTitle}
                 </div>
                 <div className="text-[11.5px] font-medium text-slate-500 truncate">
@@ -79,7 +83,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               type="button"
               onClick={onCloseMobile}
               aria-label="Close navigation menu"
-              className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+              className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-800 cursor-pointer"
             >
               <X className="w-5 h-5" />
             </button>
@@ -90,7 +94,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 onClick={onToggleCollapse}
                 aria-label="Collapse sidebar"
                 title="Collapse sidebar"
-                className="p-1.5 rounded-lg text-slate-400 hover:bg-blue-50 hover:text-blue-700 transition-colors"
+                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition-colors cursor-pointer"
               >
                 <PanelLeftClose className="w-4 h-4" />
               </button>
@@ -106,7 +110,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               onClick={onToggleCollapse}
               aria-label="Expand sidebar"
               title="Expand sidebar"
-              className="p-2 rounded-lg text-slate-500 hover:bg-blue-50 hover:text-blue-700 transition-colors"
+              className="p-2 rounded-lg text-slate-500 hover:bg-slate-100 hover:text-blue-700 transition-colors cursor-pointer"
             >
               <PanelLeftOpen className="w-4 h-4" />
             </button>
@@ -121,7 +125,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {groups.map((group) => (
             <div key={group.heading}>
               {!isCollapsed ? (
-                <div className="px-2.5 mb-2 text-[11px] font-bold tracking-wider text-slate-400 uppercase">
+                <div className="px-3 mb-1.5 text-[11px] font-semibold tracking-wide text-slate-400">
                   {group.heading}
                 </div>
               ) : (
@@ -148,14 +152,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           hasBadge ? `${item.label} (${item.badge} pending)` : item.label
                         }
                         data-pulsing={isPulsing ? 'true' : 'false'}
-                        className={`w-full flex items-center gap-3 rounded-xl text-[13.5px] transition-[background-color,border-color,box-shadow] duration-150 whitespace-nowrap ${
-                          isCollapsed ? 'justify-center p-2.5' : 'px-3.5 py-2.5'
+                        className={`w-full flex items-center gap-2.5 rounded-lg text-[13.5px] transition-colors duration-150 whitespace-nowrap cursor-pointer ${
+                          isCollapsed ? 'justify-center p-2.5' : 'px-3 py-2.5'
                         } ${
                           isActive
-                            ? 'bg-gradient-to-r from-blue-600 to-blue-700 text-white font-semibold shadow-md shadow-blue-600/20'
+                            ? 'bg-blue-600 text-white font-semibold shadow-xs'
                             : isPulsing
-                            ? 'hms-followup-pulse text-rose-950 font-semibold hover:text-rose-950'
-                            : 'text-slate-600 font-medium hover:bg-blue-50/70 hover:text-blue-900'
+                            ? 'hms-followup-pulse text-amber-950 font-semibold'
+                            : 'text-slate-600 font-medium hover:bg-slate-100/80 hover:text-slate-900'
                         }`}
                       >
                         <Icon
@@ -163,8 +167,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             isActive
                               ? 'text-white'
                               : isPulsing
-                              ? 'text-orange-600'
-                              : 'text-slate-500 group-hover:text-blue-700'
+                              ? 'text-amber-600'
+                              : 'text-slate-400 group-hover:text-blue-600'
                           }`}
                         />
                         {!isCollapsed && (
@@ -175,26 +179,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             {isPulsing && (
                               <span
                                 data-testid={`sidebar-pulse-dot-${item.id}`}
-                                className="relative flex h-2 w-2"
+                                className={`inline-flex rounded-full h-1.5 w-1.5 ${
+                                  isActive ? 'bg-amber-300' : 'bg-rose-500'
+                                }`}
                                 aria-hidden="true"
-                              >
-                                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-orange-500 opacity-75" />
-                                <span
-                                  className={`relative inline-flex rounded-full h-2 w-2 ${
-                                    isActive ? 'bg-amber-300' : 'bg-rose-500'
-                                  }`}
-                                />
-                              </span>
+                              />
                             )}
                             <span
                               data-testid={`sidebar-badge-${item.id}`}
-                              className={`px-2 py-0.5 rounded-md text-[11px] font-bold tabular-nums ${
+                              className={`px-2 py-0.5 rounded text-[11px] font-bold tabular-nums ${
                                 isActive
                                   ? isPulsing
-                                    ? 'bg-rose-500 text-white shadow-xs'
+                                    ? 'bg-rose-500 text-white'
                                     : 'bg-white/20 text-white'
                                   : isPulsing
-                                  ? 'bg-gradient-to-r from-rose-500 to-orange-500 text-white shadow-xs'
+                                  ? 'bg-rose-600 text-white'
                                   : 'bg-amber-100 text-amber-800 border border-amber-200/80'
                               }`}
                             >
@@ -206,15 +205,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           <span
                             data-testid={`sidebar-badge-${item.id}`}
                             className={`absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full text-white text-[10px] font-bold tabular-nums flex items-center justify-center shadow-xs ${
-                              isPulsing
-                                ? 'bg-gradient-to-r from-rose-500 to-orange-500'
-                                : 'bg-amber-600'
+                              isPulsing ? 'bg-rose-600' : 'bg-amber-600'
                             }`}
                           >
                             {isPulsing && (
                               <span
                                 data-testid={`sidebar-pulse-dot-${item.id}`}
-                                className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-500 opacity-60"
+                                className="sr-only"
                                 aria-hidden="true"
                               />
                             )}
@@ -242,9 +239,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </nav>
 
         {/* Bottom User & Sign Out action */}
-        <div className="p-3 border-t border-slate-100 bg-gradient-to-t from-blue-50/50 to-transparent shrink-0 space-y-2">
+        <div className="p-3 border-t border-slate-200/80 bg-slate-50/70 shrink-0 space-y-2">
           {!isCollapsed && userSummary && (
-            <div className="px-2.5 py-2 rounded-xl bg-slate-50 border border-slate-200/80">
+            <div className="px-3 py-2 rounded-lg bg-white border border-slate-200/90">
               <div className="text-xs font-bold text-slate-900 truncate">{userSummary.name}</div>
               <div className="text-[11px] font-medium text-blue-700 truncate">
                 {userSummary.roleLabel}
@@ -256,8 +253,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
               type="button"
               onClick={onSwitchPortal}
               aria-label="Sign Out"
-              className={`w-full flex items-center gap-3 rounded-xl text-[13.5px] font-medium text-slate-700 bg-white border border-slate-200/90 hover:border-rose-200 hover:bg-rose-50/60 hover:text-rose-800 shadow-2xs transition-colors whitespace-nowrap cursor-pointer ${
-                isCollapsed ? 'justify-center p-2.5' : 'px-3.5 py-2.5'
+              className={`w-full flex items-center gap-2.5 rounded-lg text-[13.5px] font-medium text-slate-700 bg-white border border-slate-200 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700 transition-colors whitespace-nowrap cursor-pointer ${
+                isCollapsed ? 'justify-center p-2.5' : 'px-3 py-2.5'
               }`}
             >
               <LogOut className="w-4 h-4 shrink-0 text-slate-500" />
@@ -280,13 +277,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   return (
     <>
       {/* Desktop persistent collapsible sidebar */}
-      <aside
-        className={`hidden lg:block shrink-0 transition-[width] duration-200 ${
-          collapsed ? 'w-[72px]' : 'w-64'
-        }`}
-      >
-        <div className="sticky top-0 h-screen">{renderNavContent(false)}</div>
-      </aside>
+      {!collapsed && (
+        <aside className="hidden lg:block shrink-0 w-64 transition-all duration-200">
+          <div className="sticky top-0 h-screen">{renderNavContent(false)}</div>
+        </aside>
+      )}
 
       {/* Mobile slide-out drawer */}
       {mobileOpen && (

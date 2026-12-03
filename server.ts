@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import path from 'path';
@@ -5,21 +6,419 @@ import fs from 'fs';
 import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import {
-  getBookedByRoleLabelForUserRole,
-  isAppointmentOwnedBySalesUser,
-  isValidPhoneNumber,
-  isValidUserRole,
-  normalizePhoneNumber,
-  ROLE_PERMISSION_MATRIX,
-  splitPhoneWithCountryCode,
-} from './src/utils/rbac.ts';
-import { DEMO_PRIMARY_COMPLAINTS } from './src/types/hms.ts';
+  createSupabaseUserScopedClient,
+  getSupabaseAdminClient,
+  getSupabasePublicServerClient,
+} from './supabaseServer.ts';
 
 type UserRole = 'admin' | 'sales' | 'front_desk' | 'hospital_admin';
 type UserStatus = 'active' | 'inactive';
 
+const USER_ROLES: UserRole[] = ['admin', 'sales', 'front_desk', 'hospital_admin'];
+
+function isValidUserRole(value: unknown): value is UserRole {
+  return typeof value === 'string' && (USER_ROLES as readonly string[]).includes(value);
+}
+
+function getBookedByRoleLabelForUserRole(role: UserRole): string {
+  switch (role) {
+    case 'sales':
+      return 'Sales Team';
+    case 'front_desk':
+      return 'Front Office';
+    case 'hospital_admin':
+      return 'Hospital Admin';
+    case 'admin':
+    default:
+      return 'Admin';
+  }
+}
+
+function normalizePhoneNumber(rawPhone: string, defaultCountryCode = '+91'): string {
+  const trimmed = String(rawPhone || '').trim();
+  if (!trimmed) return '';
+
+  const defaultDigits = String(defaultCountryCode || '+91').replace(/\D/g, '') || '91';
+  const cleaned = trimmed.replace(/[\s\-().]/g, '');
+
+  if (cleaned.startsWith('+')) {
+    const digits = cleaned.slice(1).replace(/\D/g, '');
+    return digits ? `+${digits}` : '';
+  }
+
+  if (cleaned.startsWith('00')) {
+    const digits = cleaned.slice(2).replace(/\D/g, '');
+    return digits ? `+${digits}` : '';
+  }
+
+  const digitsOnly = cleaned.replace(/\D/g, '');
+  if (!digitsOnly) return '';
+
+  const localDigits =
+    digitsOnly.length === 11 && digitsOnly.startsWith('0')
+      ? digitsOnly.slice(1)
+      : digitsOnly;
+
+  if (defaultDigits === '91' && localDigits.length === 12 && localDigits.startsWith('91')) {
+    return `+${localDigits}`;
+  }
+
+  return `+${defaultDigits}${localDigits}`;
+}
+
+function isValidPhoneNumber(rawPhone: string, defaultCountryCode = '+91'): boolean {
+  const normalized = normalizePhoneNumber(rawPhone, defaultCountryCode);
+  if (!normalized.startsWith('+')) return false;
+  const digits = normalized.slice(1);
+  if (digits.length < 7 || digits.length > 15) return false;
+  if (normalized.startsWith('+91') && digits.length !== 12) return false;
+  return true;
+}
+
+function splitPhoneWithCountryCode(
+  fullPhone: string,
+  knownCodes: string[] = ['+971', '+91', '+65', '+61', '+44', '+1']
+): { countryCode: string; localPhone: string } {
+  const clean = String(fullPhone || '').trim();
+  const sortedCodes = [...knownCodes].sort((a, b) => b.length - a.length);
+  for (const code of sortedCodes) {
+    if (clean.startsWith(code)) {
+      return {
+        countryCode: code,
+        localPhone: clean.slice(code.length).trim(),
+      };
+    }
+  }
+  return {
+    countryCode: '+91',
+    localPhone: clean.replace(/^\+/, '').trim(),
+  };
+}
+
+function isAppointmentOwnedBySalesUser(
+  apt: any,
+  user: { id?: string; name?: string; email?: string; role: string }
+): boolean {
+  if (user.role !== 'sales') return true;
+  const ownerUserId = String(apt.bookedByUserId || '').trim();
+  const originalOwnerUserId = String(apt.originalBookedByUserId || '').trim();
+  if (ownerUserId || originalOwnerUserId) {
+    return Boolean(
+      user.id && (ownerUserId === user.id || originalOwnerUserId === user.id)
+    );
+  }
+  const userNameNorm = String(user.name || '').trim().toLowerCase();
+  const userEmailNorm = String(user.email || '').trim().toLowerCase();
+  const candidates = [
+    apt.salespersonName,
+    apt.salesPersonName,
+    apt.originalBookedBy,
+    apt.bookedBy,
+    apt.createdBy,
+  ]
+    .map((s) => String(s || '').trim().toLowerCase())
+    .filter(Boolean);
+
+  if (userNameNorm && candidates.some((c) => c === userNameNorm)) return true;
+  if (userEmailNorm && candidates.some((c) => c === userEmailNorm)) return true;
+  return false;
+}
+
+const ROLE_PERMISSION_MATRIX = [
+  {
+    section: 'Admin Dashboard',
+    admin: 'Full',
+    sales: 'Restricted',
+    front_desk: 'No',
+    hospital_admin: 'No',
+  },
+  {
+    section: 'Hospital Dashboard',
+    admin: 'No',
+    sales: 'No',
+    front_desk: 'Restricted',
+    hospital_admin: 'Full',
+  },
+  {
+    section: 'Appointments',
+    admin: 'Full',
+    sales: 'Own Leads & Full Workflow',
+    front_desk: 'Own Hospital',
+    hospital_admin: 'Own Hospital (Full)',
+  },
+  {
+    section: 'Arrived Patients',
+    admin: 'Full (All Hospitals)',
+    sales: 'No',
+    front_desk: 'Own Hospital',
+    hospital_admin: 'Own Hospital',
+  },
+  {
+    section: 'Global Patient Registry',
+    admin: 'Full (All Hospitals)',
+    sales: 'No',
+    front_desk: 'Own Hospital',
+    hospital_admin: 'Own Hospital',
+  },
+  {
+    section: 'Other Admin Modules',
+    admin: 'Full',
+    sales: 'No',
+    front_desk: 'No',
+    hospital_admin: 'No',
+  },
+  {
+    section: 'Other Hospital Modules',
+    admin: 'No',
+    sales: 'No',
+    front_desk: 'No',
+    hospital_admin: 'Full',
+  },
+];
+
+const DEMO_PRIMARY_COMPLAINTS = [
+  'Piles',
+  'Fissure',
+  'Fistula',
+  'Hernia',
+  'Gallstones',
+  'Kidney Stones',
+  'Appendix',
+  'Uterine Fibroids',
+  'Endometriosis',
+  'Other',
+] as const;
+
+function getLocalIsoDate(date: Date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+type SalesFollowUpCategory = 'overdue' | 'today' | 'upcoming';
+type FollowUpDueState = 'overdue' | 'due' | 'scheduled' | 'completed' | 'none';
+
+function parseFollowUpTimeParts(rawTime: string): { hours: number; minutes: number } | null {
+  const clean = String(rawTime || '').trim();
+  if (!clean) return null;
+
+  const ampmMatch = clean.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+  if (ampmMatch) {
+    let hours = Number(ampmMatch[1]);
+    const minutes = Number(ampmMatch[2]);
+    const period = ampmMatch[3].toUpperCase();
+    if (hours < 1 || hours > 12 || minutes < 0 || minutes > 59) return null;
+    if (period === 'AM' && hours === 12) hours = 0;
+    if (period === 'PM' && hours !== 12) hours += 12;
+    return { hours, minutes };
+  }
+
+  const h24Match = clean.match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
+  if (h24Match) {
+    const hours = Number(h24Match[1]);
+    const minutes = Number(h24Match[2]);
+    if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) return null;
+    return { hours, minutes };
+  }
+
+  return null;
+}
+
+function normalizeFollowUpTime24(rawTime: string): string {
+  const parts = parseFollowUpTimeParts(rawTime);
+  if (!parts) return '';
+  return `${String(parts.hours).padStart(2, '0')}:${String(parts.minutes).padStart(2, '0')}`;
+}
+
+function parseLocalFollowUpDateTimeMs(dateStr: string, timeStr?: string): number | null {
+  const cleanDate = String(dateStr || '').trim().slice(0, 10);
+  const dateMatch = cleanDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!dateMatch) return null;
+  const year = Number(dateMatch[1]);
+  const month = Number(dateMatch[2]);
+  const day = Number(dateMatch[3]);
+  const timeParts = timeStr ? parseFollowUpTimeParts(timeStr) : null;
+  const hours = timeParts ? timeParts.hours : 0;
+  const minutes = timeParts ? timeParts.minutes : 0;
+  const dt = new Date(year, month - 1, day, hours, minutes, 0, 0);
+  if (
+    dt.getFullYear() !== year ||
+    dt.getMonth() !== month - 1 ||
+    dt.getDate() !== day
+  ) {
+    return null;
+  }
+  return dt.getTime();
+}
+
+function getEffectiveSalesFollowUpDate(apt: any): string {
+  if (apt.followUpStatus === 'completed') return '';
+  const statusClean = String(apt.status || '').trim();
+  if (
+    statusClean === 'Cancelled' ||
+    statusClean === 'Surgery Cancelled' ||
+    statusClean === 'Not Arrived'
+  ) {
+    return '';
+  }
+  const raw = String(apt.nextFollowUpDate || apt.followUpDate || '').trim();
+  if (raw) {
+    return raw.length >= 10 ? raw.slice(0, 10) : raw;
+  }
+  if (statusClean === 'Follow Up' || statusClean === 'Follow-Up') {
+    const fallback = String(apt.appointmentDate || '').trim();
+    return fallback.length >= 10 ? fallback.slice(0, 10) : fallback;
+  }
+  return '';
+}
+
+function getEffectiveSalesFollowUpTime(apt: any): string {
+  if (apt.followUpStatus === 'completed') return '';
+  return String(apt.nextFollowUpTime || apt.followUpTime || '').trim();
+}
+
+function getFollowUpDueState(apt: any, now: Date = new Date()): FollowUpDueState {
+  if (apt.followUpStatus === 'completed') return 'completed';
+  const statusClean = String(apt.status || '').trim();
+  if (
+    statusClean === 'Cancelled' ||
+    statusClean === 'Surgery Cancelled' ||
+    statusClean === 'Not Arrived'
+  ) {
+    return 'none';
+  }
+  const dateStr = getEffectiveSalesFollowUpDate(apt);
+  if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return 'none';
+  const todayDate = getLocalIsoDate(now);
+  if (dateStr < todayDate) return 'overdue';
+  if (dateStr > todayDate) return 'scheduled';
+
+  const timeStr = getEffectiveSalesFollowUpTime(apt);
+  if (!timeStr) return 'due';
+  const scheduledMs = parseLocalFollowUpDateTimeMs(dateStr, timeStr);
+  if (scheduledMs === null) return 'due';
+  return scheduledMs > now.getTime() ? 'scheduled' : 'due';
+}
+
+function isSalesLeadPendingFollowUp(apt: any): boolean {
+  if (apt.followUpStatus === 'completed') return false;
+  return Boolean(getEffectiveSalesFollowUpDate(apt));
+}
+
+function getSalesFollowUpCategory(
+  nextFollowUpDate: string,
+  todayDate: string = getLocalIsoDate(),
+  nextFollowUpTime?: string,
+  now?: Date
+): SalesFollowUpCategory | null {
+  const raw = String(nextFollowUpDate || '').trim();
+  if (!raw) return null;
+  const normalized = raw.length >= 10 ? raw.slice(0, 10) : raw;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(normalized)) return null;
+  if (normalized < todayDate) return 'overdue';
+  if (normalized > todayDate) return 'upcoming';
+
+  if (nextFollowUpTime && now) {
+    const scheduledMs = parseLocalFollowUpDateTimeMs(normalized, nextFollowUpTime);
+    if (scheduledMs !== null && scheduledMs > now.getTime()) {
+      return 'upcoming';
+    }
+  }
+  return 'today';
+}
+
+function compareFollowUpsChronologically(a: any, b: any): number {
+  const dateA = getEffectiveSalesFollowUpDate(a);
+  const dateB = getEffectiveSalesFollowUpDate(b);
+  if (dateA !== dateB) return dateA.localeCompare(dateB);
+  const timeA = normalizeFollowUpTime24(getEffectiveSalesFollowUpTime(a)) || '23:59';
+  const timeB = normalizeFollowUpTime24(getEffectiveSalesFollowUpTime(b)) || '23:59';
+  if (timeA !== timeB) return timeA.localeCompare(timeB);
+  return String(a.patientName || '').localeCompare(String(b.patientName || ''), undefined, {
+    sensitivity: 'base',
+  });
+}
+
+function computeSalesFollowUpSummary(
+  appointments: any[],
+  todayDate: string = getLocalIsoDate(),
+  now?: Date
+): { totalPending: number; overdue: number; today: number; upcoming: number } {
+  const summary = {
+    totalPending: 0,
+    overdue: 0,
+    today: 0,
+    upcoming: 0,
+  };
+  for (const apt of appointments) {
+    if (!isSalesLeadPendingFollowUp(apt)) continue;
+    const nextDate = getEffectiveSalesFollowUpDate(apt);
+    const nextTime = getEffectiveSalesFollowUpTime(apt);
+    const category = getSalesFollowUpCategory(nextDate, todayDate, nextTime, now);
+    if (!category) continue;
+    summary.totalPending += 1;
+    summary[category] += 1;
+  }
+  return summary;
+}
+
+function getSalesPendingFollowUpAppointments(
+  appointments: any[],
+  todayDate: string = getLocalIsoDate(),
+  now?: Date
+): any[] {
+  const categoryOrder: Record<SalesFollowUpCategory, number> = {
+    overdue: 0,
+    today: 1,
+    upcoming: 2,
+  };
+  return appointments
+    .filter((apt) => {
+      if (!isSalesLeadPendingFollowUp(apt)) return false;
+      return (
+        getSalesFollowUpCategory(
+          getEffectiveSalesFollowUpDate(apt),
+          todayDate,
+          getEffectiveSalesFollowUpTime(apt),
+          now
+        ) !== null
+      );
+    })
+    .sort((a, b) => {
+      const dateA = getEffectiveSalesFollowUpDate(a);
+      const dateB = getEffectiveSalesFollowUpDate(b);
+      const catA =
+        getSalesFollowUpCategory(dateA, todayDate, getEffectiveSalesFollowUpTime(a), now) ||
+        'upcoming';
+      const catB =
+        getSalesFollowUpCategory(dateB, todayDate, getEffectiveSalesFollowUpTime(b), now) ||
+        'upcoming';
+      if (categoryOrder[catA] !== categoryOrder[catB]) {
+        return categoryOrder[catA] - categoryOrder[catB];
+      }
+      return compareFollowUpsChronologically(a, b);
+    });
+}
+
+function closeOpenFollowUpHistoryEntries(history: any[], nowIso: string, actorName: string): any[] {
+  return history.map((entry) =>
+    entry && entry.status !== 'completed'
+      ? {
+          ...entry,
+          status: 'completed',
+          completedAt: entry.completedAt || nowIso,
+          completedBy: entry.completedBy || actorName,
+          updatedAt: nowIso,
+          updatedBy: actorName,
+        }
+      : entry
+  );
+}
+
 interface StoredUser {
   id: string;
+  authUserId?: string | null;
   name: string;
   phone: string;
   email?: string;
@@ -47,8 +446,9 @@ const SESSION_TTL_MS = 1000 * 60 * 60 * 12;
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 const ENV_ADMIN_PASSCODE = (process.env.ADMIN_PASSCODE || '').trim();
 const ENV_ADMIN_PHONE = normalizePhoneNumber(process.env.ADMIN_PHONE || '', '+91');
-const ENV_ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'admin@medflow.hms').trim().toLowerCase();
-const ENV_DEMO_PASSCODE = (process.env.DEMO_PASSCODE || '').trim();
+const ENV_ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'masteradmin@acquirehms.com').trim().toLowerCase();
+const supabaseAdmin = getSupabaseAdminClient();
+const supabasePublic = getSupabasePublicServerClient();
 
 // Initial seed data
 const initialData = {
@@ -338,8 +738,10 @@ function saveDb() {
 
 const ALLOWED_CLINICAL_STATUSES = new Set([
   'Arrived',
+  'Not Arrived',
   'Medication Done',
   'Package Proposal',
+  'Surgery Recommended',
   'Surgery Scheduled',
   'Follow-Up Surgery',
   'Surgery Lost',
@@ -577,65 +979,6 @@ function sanitizeUser(user: StoredUser) {
   };
 }
 
-interface DemoAccountBlueprint {
-  id: string;
-  name: string;
-  label: string;
-  role: UserRole;
-  phone: string;
-  countryCode: string;
-  localPhone: string;
-  hospitalId: string | null;
-  scope: string;
-}
-
-const DEMO_ACCOUNT_BLUEPRINTS: DemoAccountBlueprint[] = [
-  {
-    id: 'demo-admin',
-    name: 'Admin Demo',
-    label: 'Admin Demo',
-    role: 'admin',
-    phone: '+919000000001',
-    countryCode: '+91',
-    localPhone: '9000000001',
-    hospitalId: null,
-    scope: 'Full Admin Dashboard access',
-  },
-  {
-    id: 'demo-sales',
-    name: 'Sales Demo',
-    label: 'Sales Demo',
-    role: 'sales',
-    phone: '+919000000002',
-    countryCode: '+91',
-    localPhone: '9000000002',
-    hospitalId: null,
-    scope: 'Restricted Admin Dashboard access',
-  },
-  {
-    id: 'demo-front-desk',
-    name: 'Front Desk Demo',
-    label: 'Front Desk Demo',
-    role: 'front_desk',
-    phone: '+919000000003',
-    countryCode: '+91',
-    localPhone: '9000000003',
-    hospitalId: 'hosp-1',
-    scope: 'Restricted Hospital Dashboard access',
-  },
-  {
-    id: 'demo-hospital-admin',
-    name: 'Hospital Admin Demo',
-    label: 'Hospital Admin Demo',
-    role: 'hospital_admin',
-    phone: '+919000000004',
-    countryCode: '+91',
-    localPhone: '9000000004',
-    hospitalId: 'hosp-1',
-    scope: 'Full Hospital Dashboard access',
-  },
-];
-
 function findUserByNormalizedPhone(users: StoredUser[], rawPhone: string, defaultCountryCode = '+91'): StoredUser | undefined {
   const targetNormalized = normalizePhoneNumber(rawPhone, defaultCountryCode);
   if (!targetNormalized) return undefined;
@@ -655,108 +998,33 @@ function findUserByNormalizedPhone(users: StoredUser[], rawPhone: string, defaul
   return localMatches.length === 1 ? localMatches[0] : undefined;
 }
 
-function getDemoStatusPayload() {
-  const users = (db.users || []) as StoredUser[];
-  const hospitals = (db.hospitals || []) as any[];
-  const demoAccountsReady = DEMO_ACCOUNT_BLUEPRINTS.every((bp) => {
-    const existing = users.find(
-      (u) => u.id === bp.id || normalizePhoneNumber(u.phone || '', '+91') === bp.phone
-    );
-    return Boolean(existing && existing.status === 'active');
-  });
-
-  const demoAccounts = DEMO_ACCOUNT_BLUEPRINTS.map((bp) => {
-    const assignedHosp = bp.hospitalId
-      ? hospitals.find((h) => h.id === bp.hospitalId)
-      : null;
-    const { countryCode, localPhone } = splitPhoneWithCountryCode(bp.phone);
-    return {
-      role: bp.role,
-      label: bp.label,
-      phone: `${countryCode} ${localPhone}`,
-      countryCode,
-      localPhone,
-      scope: bp.scope,
-      hospitalName: assignedHosp?.name || undefined,
-    };
-  });
-
-  return {
-    demoAccountsReady,
-    demoManagedByEnv: Boolean(ENV_DEMO_PASSCODE),
-    demoAccounts,
-  };
-}
-
-function provisionDemoAccountsWithPassword(plainPassword: string, createdBy: string) {
-  const users = (db.users || []) as StoredUser[];
-  const hospitals = (db.hospitals || []) as any[];
-  const fallbackHospitalId = hospitals[0]?.id || 'hosp-1';
-  const now = new Date().toISOString();
-
-  for (const bp of DEMO_ACCOUNT_BLUEPRINTS) {
-    const effectiveHospId = bp.hospitalId
-      ? hospitals.some((h) => h.id === bp.hospitalId)
-        ? bp.hospitalId
-        : fallbackHospitalId
-      : null;
-    const { hash, salt } = hashPassword(plainPassword);
-    const existingIdx = users.findIndex(
-      (u) => u.id === bp.id || normalizePhoneNumber(u.phone || '', '+91') === bp.phone
-    );
-
-    if (existingIdx !== -1) {
-      users[existingIdx] = {
-        ...users[existingIdx],
-        name: bp.name,
-        phone: bp.phone,
-        role: bp.role,
-        hospitalId: effectiveHospId,
-        status: 'active',
-        passwordHash: hash,
-        passwordSalt: salt,
-        updatedAt: now,
-      };
-    } else {
-      users.push({
-        id: bp.id,
-        name: bp.name,
-        phone: bp.phone,
-        email: '',
-        role: bp.role,
-        hospitalId: effectiveHospId,
-        status: 'active',
-        passwordHash: hash,
-        passwordSalt: salt,
-        createdAt: now,
-        createdBy,
-        updatedAt: now,
-      });
-    }
-  }
-
-  db.users = users as any;
-  saveDb();
-}
-
-if (ENV_DEMO_PASSCODE) {
-  provisionDemoAccountsWithPassword(ENV_DEMO_PASSCODE, 'Environment Demo Passcode');
-}
-
 interface SessionPayload {
   uid: string;
   role: UserRole;
   hospitalId: string | null;
+  authSource?: 'supabase' | 'local';
+  name?: string;
+  phone?: string;
+  email?: string;
+  createdAt?: string;
   iat: number;
   exp: number;
 }
 
-function signSessionToken(user: StoredUser): string {
+function signSessionToken(
+  user: Pick<StoredUser, 'id' | 'role' | 'hospitalId' | 'name' | 'phone' | 'email' | 'createdAt'>,
+  authSource: 'supabase' | 'local' = 'local'
+): string {
   const now = Date.now();
   const payload: SessionPayload = {
     uid: user.id,
     role: user.role,
     hospitalId: user.hospitalId ?? null,
+    authSource,
+    name: user.name,
+    phone: user.phone || '',
+    email: user.email || '',
+    createdAt: user.createdAt,
     iat: now,
     exp: now + SESSION_TTL_MS,
   };
@@ -844,6 +1112,7 @@ function clearSessionCookie(req: express.Request, res: express.Response) {
 }
 
 function needsAdminBootstrap(): boolean {
+  if (supabasePublic || supabaseAdmin) return false;
   if (ENV_ADMIN_PASSCODE) return false;
   const users = (db.users || []) as StoredUser[];
   return !users.some((u) => u.role === 'admin' && u.status === 'active');
@@ -892,6 +1161,47 @@ function resolveAuthSession(req: express.Request): {
     return { errorStatus: 401, errorMessage: 'Session expired or invalid. Please sign in again.' };
   }
 
+  if (payload.authSource === 'supabase') {
+    if (!isValidUserRole(payload.role)) {
+      return { errorStatus: 401, errorMessage: 'Session role is invalid.' };
+    }
+    const supaUser: StoredUser = {
+      id: payload.uid,
+      name: payload.name || 'User',
+      phone: payload.phone || '',
+      email: payload.email || '',
+      role: payload.role,
+      hospitalId: payload.hospitalId ?? null,
+      status: 'active',
+      passwordHash: '',
+      passwordSalt: '',
+      createdAt: payload.createdAt || new Date().toISOString(),
+    };
+    let hospital: any | null = null;
+    if (supaUser.role === 'front_desk' || supaUser.role === 'hospital_admin') {
+      hospital = (db.hospitals as any[]).find((h) => h.id === supaUser.hospitalId) || null;
+      if (hospital && hospital.status !== 'active') {
+        return { errorStatus: 403, errorMessage: `Hospital "${hospital.name}" portal access is currently ${hospital.status}.` };
+      }
+      if (!hospital && supaUser.hospitalId) {
+        hospital = {
+          id: supaUser.hospitalId,
+          name: 'Assigned Hospital',
+          code: 'HMS',
+          address: '',
+          phone: '',
+          email: '',
+          contactPerson: '',
+          status: 'active',
+        };
+      }
+      if (!hospital) {
+        return { errorStatus: 403, errorMessage: 'Assigned hospital no longer exists.' };
+      }
+    }
+    return { user: supaUser, hospital };
+  }
+
   const users = (db.users || []) as StoredUser[];
   const user = users.find((u) => u.id === payload.uid);
   if (!user || user.status !== 'active') {
@@ -912,7 +1222,249 @@ function resolveAuthSession(req: express.Request): {
   return { user, hospital };
 }
 
-function requireAuth(req: AuthenticatedRequest, res: express.Response, next: express.NextFunction) {
+async function hasSupabaseAdminAccount(): Promise<boolean> {
+  if (!supabaseAdmin) return false;
+  try {
+    const { data, error } = await supabaseAdmin
+      .from('hms_user_profiles')
+      .select('id')
+      .eq('role', 'admin')
+      .eq('status', 'active')
+      .limit(1);
+    if (error) return false;
+    return Array.isArray(data) && data.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+async function resolveSupabaseHospital(
+  client: NonNullable<ReturnType<typeof getSupabaseAdminClient>>,
+  hospitalId: string | null
+): Promise<{ hospital: any | null; error?: string; status?: number }> {
+  if (!hospitalId) {
+    return { hospital: null, error: 'No valid hospital is assigned to this account.', status: 403 };
+  }
+  try {
+    const { data: supaHosp } = await client
+      .from('hms_hospitals')
+      .select('id, name, code, address, phone, email, contact_person, status, created_at')
+      .eq('id', hospitalId)
+      .maybeSingle();
+
+    if (supaHosp) {
+      if (supaHosp.status !== 'active') {
+        return {
+          hospital: null,
+          error: `${supaHosp.name} access is currently ${supaHosp.status}.`,
+          status: 403,
+        };
+      }
+      return {
+        hospital: {
+          id: supaHosp.id,
+          name: supaHosp.name,
+          code: supaHosp.code,
+          address: supaHosp.address || '',
+          phone: supaHosp.phone || '',
+          email: supaHosp.email || '',
+          contactPerson: supaHosp.contact_person || '',
+          status: supaHosp.status,
+          createdAt: supaHosp.created_at,
+        },
+      };
+    }
+  } catch {
+    // Fall back to local hospital list if hms_hospitals query fails
+  }
+
+  const localHosp = (db.hospitals as any[]).find((h) => h.id === hospitalId) || null;
+  if (!localHosp) {
+    return { hospital: null, error: 'No valid hospital is assigned to this account.', status: 403 };
+  }
+  if (localHosp.status !== 'active') {
+    return { hospital: null, error: `${localHosp.name} access is currently ${localHosp.status}.`, status: 403 };
+  }
+  return { hospital: localHosp };
+}
+
+async function authenticateWithSupabase(params: {
+  mode: 'email' | 'phone';
+  email?: string;
+  phone?: string;
+  password: string;
+}): Promise<
+  | { handled: false }
+  | { handled: true; ok: false; status: number; error: string }
+  | { handled: true; ok: true; user: StoredUser; hospital: any | null }
+> {
+  const authClient = supabasePublic || supabaseAdmin;
+  if (!authClient) {
+    return { handled: false };
+  }
+
+  const credentials =
+    params.mode === 'email'
+      ? { email: params.email || '', password: params.password }
+      : { phone: params.phone || '', password: params.password };
+
+  let { data: authData, error: authError } = await authClient.auth.signInWithPassword(credentials);
+
+  if ((authError || !authData?.user) && params.mode === 'phone' && params.phone && supabaseAdmin) {
+    try {
+      const { data: phoneProfile } = await supabaseAdmin
+        .from('hms_user_profiles')
+        .select('id, auth_user_id, email')
+        .eq('phone_normalized', params.phone)
+        .maybeSingle();
+
+      if (phoneProfile?.email) {
+        const emailAttempt = await authClient.auth.signInWithPassword({
+          email: String(phoneProfile.email).trim().toLowerCase(),
+          password: params.password,
+        });
+        authData = emailAttempt.data;
+        authError = emailAttempt.error;
+      }
+    } catch {
+      // ignore lookup error and handle failure below
+    }
+  }
+
+  if (authError || !authData?.user) {
+    // Check if an account already exists in hms_user_profiles with auth_user_id so we don't fall back to stale local credentials
+    if (supabaseAdmin) {
+      try {
+        let profileQuery = supabaseAdmin
+          .from('hms_user_profiles')
+          .select('id, auth_user_id')
+          .not('auth_user_id', 'is', null)
+          .limit(1);
+        if (params.mode === 'email' && params.email) {
+          profileQuery = profileQuery.ilike('email', params.email);
+        } else if (params.mode === 'phone' && params.phone) {
+          profileQuery = profileQuery.eq('phone_normalized', params.phone);
+        }
+        const { data: existingSupa } = await profileQuery;
+        if (Array.isArray(existingSupa) && existingSupa.length > 0) {
+          return {
+            handled: true,
+            ok: false,
+            status: 401,
+            error:
+              params.mode === 'email'
+                ? 'Invalid email address or password.'
+                : 'Invalid phone number or password.',
+          };
+        }
+      } catch {
+        // ignore lookup error
+      }
+    }
+    return { handled: false };
+  }
+
+  const profileClient =
+    supabaseAdmin ||
+    (authData.session?.access_token ? createSupabaseUserScopedClient(authData.session.access_token) : null);
+
+  if (!profileClient) {
+    return {
+      handled: true,
+      ok: false,
+      status: 500,
+      error: 'Unable to verify user role profile in Supabase.',
+    };
+  }
+
+  let profile: any = null;
+  const { data: byAuth } = await profileClient
+    .from('hms_user_profiles')
+    .select('id, auth_user_id, name, phone, phone_normalized, email, role, hospital_id, status, created_at, updated_at')
+    .eq('auth_user_id', authData.user.id)
+    .maybeSingle();
+  profile = byAuth;
+
+  if (!profile && supabaseAdmin) {
+    if (params.mode === 'email' && params.email) {
+      const { data: byEmail } = await supabaseAdmin
+        .from('hms_user_profiles')
+        .select('id, auth_user_id, name, phone, phone_normalized, email, role, hospital_id, status, created_at, updated_at')
+        .ilike('email', params.email)
+        .maybeSingle();
+      profile = byEmail;
+    } else if (params.mode === 'phone' && params.phone) {
+      const { data: byPhone } = await supabaseAdmin
+        .from('hms_user_profiles')
+        .select('id, auth_user_id, name, phone, phone_normalized, email, role, hospital_id, status, created_at, updated_at')
+        .eq('phone_normalized', params.phone)
+        .maybeSingle();
+      profile = byPhone;
+    }
+
+    if (profile && !profile.auth_user_id) {
+      await supabaseAdmin
+        .from('hms_user_profiles')
+        .update({ auth_user_id: authData.user.id, updated_at: new Date().toISOString() })
+        .eq('id', profile.id);
+    }
+  }
+
+  if (!profile || !isValidUserRole(profile.role)) {
+    return {
+      handled: true,
+      ok: false,
+      status: 403,
+      error: 'No authorized HMS role is assigned to this account. Contact your administrator.',
+    };
+  }
+
+  if (profile.status !== 'active') {
+    return {
+      handled: true,
+      ok: false,
+      status: 403,
+      error: 'Your user account is inactive. Contact your administrator.',
+    };
+  }
+
+  let hospital: any | null = null;
+  if (isHospitalScopedRole(profile.role)) {
+    const resolvedHosp = await resolveSupabaseHospital(profileClient, profile.hospital_id);
+    if (resolvedHosp.error) {
+      return {
+        handled: true,
+        ok: false,
+        status: resolvedHosp.status || 403,
+        error: resolvedHosp.error,
+      };
+    }
+    hospital = resolvedHosp.hospital;
+  }
+
+  const resolvedUser: StoredUser = {
+    id: profile.id,
+    name: profile.name || authData.user.user_metadata?.name || 'HMS User',
+    phone: profile.phone || authData.user.phone || '',
+    email: profile.email || authData.user.email || '',
+    role: profile.role,
+    hospitalId: profile.hospital_id ?? null,
+    status: profile.status,
+    passwordHash: '',
+    passwordSalt: '',
+    createdAt: profile.created_at || new Date().toISOString(),
+    updatedAt: profile.updated_at || new Date().toISOString(),
+  };
+
+  return {
+    handled: true,
+    ok: true,
+    user: resolvedUser,
+    hospital,
+  };
+}
+
+async function requireAuth(req: AuthenticatedRequest, res: express.Response, next: express.NextFunction) {
   const resolved = resolveAuthSession(req);
   if (!resolved.user) {
     return res.status(resolved.errorStatus || 401).json({ error: resolved.errorMessage || 'Unauthorized' });
@@ -920,6 +1472,30 @@ function requireAuth(req: AuthenticatedRequest, res: express.Response, next: exp
   if (!isCsrfValidForCookieMutation(req)) {
     return res.status(403).json({ error: 'Cross-site mutation rejected.' });
   }
+
+  // Re-verify active status in Supabase if authenticated via Supabase
+  const authHeader = String(req.headers.authorization || '');
+  const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const cookies = parseCookies(req.headers.cookie);
+  const token = bearerToken || cookies[SESSION_COOKIE_NAME] || '';
+  const payload = verifySessionToken(token);
+  if (payload?.authSource === 'supabase' && supabaseAdmin) {
+    try {
+      const { data: liveProfile } = await supabaseAdmin
+        .from('hms_user_profiles')
+        .select('status, role, hospital_id')
+        .eq('id', payload.uid)
+        .maybeSingle();
+      if (!liveProfile || liveProfile.status !== 'active' || !isValidUserRole(liveProfile.role)) {
+        return res.status(401).json({ error: 'Account is inactive or no longer authorized.' });
+      }
+      resolved.user.role = liveProfile.role;
+      resolved.user.hospitalId = liveProfile.hospital_id ?? null;
+    } catch {
+      // keep verified token session if transient lookup fails
+    }
+  }
+
   req.authUser = resolved.user;
   req.authHospital = resolved.hospital ?? null;
   next();
@@ -1024,15 +1600,17 @@ function canUserEditPatientRecord(user: StoredUser, pat: any, linkedApts: any[] 
 // API Routes
 
 // Authentication & Session Endpoints
-app.get('/api/auth/status', (req, res) => {
-  const needsBootstrap = needsAdminBootstrap();
-  const demoStatus = getDemoStatusPayload();
+app.get('/api/auth/status', async (req, res) => {
+  let needsBootstrap = needsAdminBootstrap();
+  if (needsBootstrap && (await hasSupabaseAdminAccount())) {
+    needsBootstrap = false;
+  }
   const resolved = resolveAuthSession(req);
   if (resolved.user) {
     return res.json({
       needsBootstrap,
-      hasEnvAdminPasscode: Boolean(ENV_ADMIN_PASSCODE && ENV_ADMIN_PHONE),
-      ...demoStatus,
+      hasEnvAdminPasscode: Boolean(ENV_ADMIN_PASSCODE && (ENV_ADMIN_PHONE || ENV_ADMIN_EMAIL)),
+      supabaseAuthEnabled: Boolean(supabasePublic || supabaseAdmin),
       authenticated: true,
       user: sanitizeUser(resolved.user),
       hospital: resolved.hospital ?? null,
@@ -1040,16 +1618,16 @@ app.get('/api/auth/status', (req, res) => {
   }
   return res.json({
     needsBootstrap,
-    hasEnvAdminPasscode: Boolean(ENV_ADMIN_PASSCODE && ENV_ADMIN_PHONE),
-    ...demoStatus,
+    hasEnvAdminPasscode: Boolean(ENV_ADMIN_PASSCODE && (ENV_ADMIN_PHONE || ENV_ADMIN_EMAIL)),
+    supabaseAuthEnabled: Boolean(supabasePublic || supabaseAdmin),
     authenticated: false,
     user: null,
     hospital: null,
   });
 });
 
-app.post('/api/auth/bootstrap', (req, res) => {
-  if (!needsAdminBootstrap()) {
+app.post('/api/auth/bootstrap', async (req, res) => {
+  if (!needsAdminBootstrap() || (await hasSupabaseAdminAccount())) {
     return res.status(409).json({ error: 'System Admin account is already configured.' });
   }
   const name = String(req.body?.name || '').trim();
@@ -1083,7 +1661,7 @@ app.post('/api/auth/bootstrap', (req, res) => {
     id: `usr-${Date.now()}`,
     name,
     phone: cleanPhone,
-    email: email || '',
+    email: email || ENV_ADMIN_EMAIL,
     role: 'admin',
     hospitalId: null,
     status: 'active',
@@ -1098,7 +1676,7 @@ app.post('/api/auth/bootstrap', (req, res) => {
   db.users = users as any;
   saveDb();
 
-  const token = signSessionToken(adminUser);
+  const token = signSessionToken(adminUser, 'local');
   setSessionCookie(req, res, token);
   return res.json({
     token,
@@ -1107,59 +1685,196 @@ app.post('/api/auth/bootstrap', (req, res) => {
   });
 });
 
-app.post('/api/auth/demo-setup', (req, res) => {
-  if (ENV_DEMO_PASSCODE) {
-    return res.status(409).json({ error: 'Demo accounts are already managed by environment configuration.' });
+app.post('/api/auth/demo-login', async (req, res) => {
+  const role = String(req.body?.role || '').trim() as UserRole;
+  if (!['admin', 'sales', 'front_desk', 'hospital_admin'].includes(role)) {
+    return res.status(400).json({ error: 'Invalid demo role selected.' });
   }
 
-  const firstRunOpen = needsAdminBootstrap();
-  const demoStatus = getDemoStatusPayload();
-  if (!firstRunOpen) {
-    const resolved = resolveAuthSession(req);
-    if (!resolved.user || resolved.user.role !== 'admin') {
-      return res.status(403).json({
-        error: 'Only a signed-in Master Admin can configure demo accounts after initial setup.',
-      });
-    }
-    if (!isCsrfValidForCookieMutation(req)) {
-      return res.status(403).json({ error: 'Cross-site mutation rejected.' });
-    }
-  } else if (demoStatus.demoAccountsReady) {
-    return res.status(409).json({ error: 'Demo accounts are already initialized.' });
+  const users = (db.users || []) as StoredUser[];
+  let demoUser = users.find((u) => u.role === role && u.status === 'active');
+
+  const now = new Date().toISOString();
+  if (!demoUser) {
+    const defaultHospitalId = db.hospitals[0]?.id || 'hosp-1';
+    const profiles: Record<UserRole, { name: string; email: string; phone: string; hospitalId: string | null }> = {
+      admin: { name: 'Master Admin Demo', email: 'admin@acquirehms.com', phone: '+919999999999', hospitalId: null },
+      sales: { name: 'Rahul Verma (Sales)', email: 'sales@acquirehms.com', phone: '+919888888888', hospitalId: null },
+      front_desk: { name: 'Priya Nair (Front Desk)', email: 'frontdesk@acquirehms.com', phone: '+919777777777', hospitalId: defaultHospitalId },
+      hospital_admin: { name: 'Dr. Rao (Hospital Admin)', email: 'hospadmin@acquirehms.com', phone: '+919666666666', hospitalId: defaultHospitalId },
+    };
+
+    const p = profiles[role];
+    const { hash, salt } = hashPassword('demopass123');
+    demoUser = {
+      id: `usr-demo-${role}-${Date.now()}`,
+      name: p.name,
+      phone: p.phone,
+      email: p.email,
+      role,
+      hospitalId: p.hospitalId,
+      status: 'active',
+      passwordHash: hash,
+      passwordSalt: salt,
+      createdAt: now,
+      createdBy: 'Demo Quick Login',
+      updatedAt: now,
+    };
+    users.push(demoUser);
+    db.users = users as any;
+    saveDb();
   }
 
-  const password = String(req.body?.password || '');
-  if (password.length < 6) {
-    return res.status(400).json({ error: 'Demo passcode must be at least 6 characters.' });
+  let hospital: any | null = null;
+  if (isHospitalScopedRole(demoUser.role)) {
+    hospital = (db.hospitals as any[]).find((h) => h.id === demoUser.hospitalId) || db.hospitals[0] || null;
   }
 
-  provisionDemoAccountsWithPassword(
-    password,
-    firstRunOpen ? 'Controlled First-Run Demo Setup' : 'Master Admin Demo Setup'
-  );
-
+  const token = signSessionToken(demoUser, 'local');
+  setSessionCookie(req, res, token);
   return res.json({
-    success: true,
-    ...getDemoStatusPayload(),
+    token,
+    user: sanitizeUser(demoUser),
+    hospital,
   });
 });
 
-app.post('/api/auth/login', (req, res) => {
+app.post('/api/auth/login', async (req, res) => {
+  const modeParam = req.body?.mode === 'email' || req.body?.mode === 'phone' ? req.body.mode : null;
   const countryCode = String(req.body?.countryCode || '+91').trim() || '+91';
-  const rawPhone = String(req.body?.phone || '').trim();
+  const rawIdentifier = String(
+    req.body?.email || req.body?.identifier || req.body?.phone || ''
+  ).trim();
   const password = String(req.body?.password || '');
 
-  if (!rawPhone || !password) {
-    return res.status(400).json({ error: 'Phone number and password are required.' });
+  if (!rawIdentifier || !password) {
+    return res.status(400).json({ error: 'Credentials and password are required.' });
   }
-  if (!isValidPhoneNumber(rawPhone, countryCode)) {
+
+  const users = (db.users || []) as StoredUser[];
+  const isEmailLogin = modeParam === 'email' || (modeParam === null && rawIdentifier.includes('@'));
+
+  if (isEmailLogin) {
+    const cleanEmail = rawIdentifier.toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return res.status(400).json({ error: 'Please enter a valid email address.' });
+    }
+
+    // 1. Verify via Supabase Auth + hms_user_profiles
+    const supaResult = await authenticateWithSupabase({
+      mode: 'email',
+      email: cleanEmail,
+      password,
+    });
+    if (supaResult.handled) {
+      if (!supaResult.ok) {
+        return res.status(supaResult.status).json({ error: supaResult.error });
+      }
+      const token = signSessionToken(supaResult.user, 'supabase');
+      setSessionCookie(req, res, token);
+      return res.json({
+        token,
+        user: sanitizeUser(supaResult.user),
+        hospital: supaResult.hospital,
+      });
+    }
+
+    // 2. Fallback: environment passcode login for Master Admin by email
+    if (
+      ENV_ADMIN_PASSCODE &&
+      ENV_ADMIN_EMAIL &&
+      cleanEmail === ENV_ADMIN_EMAIL &&
+      verifyConstantString(password, ENV_ADMIN_PASSCODE)
+    ) {
+      let adminUser = users.find(
+        (u) => String(u.email || '').trim().toLowerCase() === cleanEmail && u.role === 'admin'
+      );
+      if (!adminUser) {
+        const { hash, salt } = hashPassword(password);
+        const now = new Date().toISOString();
+        adminUser = {
+          id: `usr-admin-env-${Date.now()}`,
+          name: 'Master Admin',
+          phone: ENV_ADMIN_PHONE || '',
+          email: cleanEmail,
+          role: 'admin',
+          hospitalId: null,
+          status: 'active',
+          passwordHash: hash,
+          passwordSalt: salt,
+          createdAt: now,
+          createdBy: 'Environment Passcode',
+          updatedAt: now,
+        };
+        users.push(adminUser);
+        db.users = users as any;
+        saveDb();
+      }
+      if (adminUser.status !== 'active') {
+        return res.status(403).json({ error: 'This admin account has been deactivated.' });
+      }
+      const token = signSessionToken(adminUser, 'local');
+      setSessionCookie(req, res, token);
+      return res.json({ token, user: sanitizeUser(adminUser), hospital: null });
+    }
+
+    // 3. Fallback: existing local registered users
+    const emailUser = users.find(
+      (u) => String(u.email || '').trim().toLowerCase() === cleanEmail
+    );
+    if (!emailUser || !verifyPassword(password, emailUser.passwordHash, emailUser.passwordSalt)) {
+      return res.status(401).json({ error: 'Invalid email address or password.' });
+    }
+    if (emailUser.status !== 'active') {
+      return res.status(403).json({ error: 'Your user account is inactive. Contact your administrator.' });
+    }
+
+    let hospital: any | null = null;
+    if (isHospitalScopedRole(emailUser.role)) {
+      hospital = (db.hospitals as any[]).find((h) => h.id === emailUser.hospitalId) || null;
+      if (!hospital) {
+        return res.status(403).json({ error: 'No valid hospital is assigned to this account.' });
+      }
+      if (hospital.status !== 'active') {
+        return res.status(403).json({ error: `${hospital.name} access is currently ${hospital.status}.` });
+      }
+    }
+
+    const token = signSessionToken(emailUser, 'local');
+    setSessionCookie(req, res, token);
+    return res.json({
+      token,
+      user: sanitizeUser(emailUser),
+      hospital,
+    });
+  }
+
+  if (!isValidPhoneNumber(rawIdentifier, countryCode)) {
     return res.status(400).json({ error: 'Please enter a valid phone number.' });
   }
 
-  const cleanPhone = normalizePhoneNumber(rawPhone, countryCode);
-  const users = (db.users || []) as StoredUser[];
+  const cleanPhone = normalizePhoneNumber(rawIdentifier, countryCode);
 
-  // Optional env passcode bootstrap login for Master Admin by phone
+  // 1. Verify via Supabase Auth + hms_user_profiles
+  const supaPhoneResult = await authenticateWithSupabase({
+    mode: 'phone',
+    phone: cleanPhone,
+    password,
+  });
+  if (supaPhoneResult.handled) {
+    if (!supaPhoneResult.ok) {
+      return res.status(supaPhoneResult.status).json({ error: supaPhoneResult.error });
+    }
+    const token = signSessionToken(supaPhoneResult.user, 'supabase');
+    setSessionCookie(req, res, token);
+    return res.json({
+      token,
+      user: sanitizeUser(supaPhoneResult.user),
+      hospital: supaPhoneResult.hospital,
+    });
+  }
+
+  // 2. Fallback: environment passcode login for Master Admin by phone
   if (
     ENV_ADMIN_PASSCODE &&
     ENV_ADMIN_PHONE &&
@@ -1193,11 +1908,12 @@ app.post('/api/auth/login', (req, res) => {
     if (adminUser.status !== 'active') {
       return res.status(403).json({ error: 'This admin account has been deactivated.' });
     }
-    const token = signSessionToken(adminUser);
+    const token = signSessionToken(adminUser, 'local');
     setSessionCookie(req, res, token);
     return res.json({ token, user: sanitizeUser(adminUser), hospital: null });
   }
 
+  // 3. Fallback: existing local registered users
   const user = findUserByNormalizedPhone(users, cleanPhone, countryCode);
   if (!user || !verifyPassword(password, user.passwordHash, user.passwordSalt)) {
     return res.status(401).json({ error: 'Invalid phone number or password.' });
@@ -1218,13 +1934,77 @@ app.post('/api/auth/login', (req, res) => {
     }
   }
 
-  const token = signSessionToken(user);
+  const token = signSessionToken(user, 'local');
   setSessionCookie(req, res, token);
   return res.json({
     token,
     user: sanitizeUser(user),
     hospital,
   });
+});
+
+app.post('/api/auth/forgot-password', async (req, res) => {
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return res.status(400).json({ error: 'Please enter a valid email address.' });
+  }
+
+  const authClient = supabasePublic || supabaseAdmin;
+  if (!authClient) {
+    return res.status(503).json({
+      error: 'Password reset emails require Supabase Auth configuration. Please contact your Master Admin.',
+    });
+  }
+
+  const requestOrigin = req.get('origin') || (process.env.APP_URL || '').trim();
+  const redirectTo = requestOrigin ? `${requestOrigin.replace(/\/+$/, '')}/login` : undefined;
+
+  const { error } = await authClient.auth.resetPasswordForEmail(
+    email,
+    redirectTo ? { redirectTo } : undefined
+  );
+
+  if (error) {
+    return res.status(400).json({ error: error.message || 'Unable to send password reset email.' });
+  }
+
+  return res.json({
+    success: true,
+    message: 'If an account is registered with that email address, a password reset link has been sent.',
+  });
+});
+
+app.post('/api/auth/reset-password', async (req, res) => {
+  const accessToken = String(req.body?.accessToken || '').trim();
+  const newPassword = String(req.body?.password || '');
+
+  if (!accessToken) {
+    return res.status(400).json({ error: 'Valid recovery session token is required.' });
+  }
+  if (newPassword.length < 6) {
+    return res.status(400).json({ error: 'New password must be at least 6 characters.' });
+  }
+
+  const authClient = supabasePublic || supabaseAdmin;
+  if (!authClient || !supabaseAdmin) {
+    return res.status(503).json({
+      error: 'Supabase Auth admin service is not configured on the server.',
+    });
+  }
+
+  const { data: userData, error: userErr } = await authClient.auth.getUser(accessToken);
+  if (userErr || !userData?.user) {
+    return res.status(401).json({ error: 'Recovery link is invalid or has expired. Request a new reset link.' });
+  }
+
+  const { error: updateErr } = await supabaseAdmin.auth.admin.updateUserById(userData.user.id, {
+    password: newPassword,
+  });
+  if (updateErr) {
+    return res.status(400).json({ error: updateErr.message || 'Unable to update password.' });
+  }
+
+  return res.json({ success: true, message: 'Password updated successfully. You can now sign in.' });
 });
 
 app.post('/api/auth/logout', (req, res) => {
@@ -1243,22 +2023,383 @@ app.get('/api/roles/permissions', requireAuth, (_req, res) => {
   res.json(ROLE_PERMISSION_MATRIX);
 });
 
-// User & Role Management
-app.get('/api/users', requireAuth, requireRoles(['admin', 'hospital_admin']), (req: AuthenticatedRequest, res) => {
-  const actor = req.authUser!;
-  const users = (db.users || []) as StoredUser[];
-  const visible =
-    actor.role === 'admin'
-      ? users
-      : users.filter(
-          (u) =>
-            u.hospitalId === actor.hospitalId &&
-            (u.role === 'front_desk' || u.role === 'hospital_admin')
-        );
-  res.json(visible.map(sanitizeUser));
+// Supabase + Local User & Hospital Access Synchronization Helpers
+async function syncHospitalToSupabase(hospital: any): Promise<void> {
+  if (!supabaseAdmin || !hospital?.id) return;
+  try {
+    await supabaseAdmin.from('hms_hospitals').upsert(
+      {
+        id: hospital.id,
+        name: hospital.name,
+        code: hospital.code || '',
+        address: hospital.address || '',
+        phone: hospital.phone || '',
+        email: hospital.email || '',
+        contact_person: hospital.contactPerson || '',
+        status: hospital.status || 'active',
+        created_at: hospital.createdAt || new Date().toISOString(),
+      },
+      { onConflict: 'id' }
+    );
+  } catch {
+    // Non-fatal if Supabase hospital table is not yet provisioned
+  }
+}
+
+async function loadMergedUsers(): Promise<StoredUser[]> {
+  const localUsers = ((db.users || []) as StoredUser[]).map((u) => ({ ...u }));
+  if (!supabaseAdmin) return localUsers;
+
+  try {
+    const { data, error } = await supabaseAdmin
+      .from('hms_user_profiles')
+      .select('id, auth_user_id, name, phone, phone_normalized, email, role, hospital_id, status, created_at, updated_at')
+      .order('created_at', { ascending: false });
+
+    if (error || !Array.isArray(data)) return localUsers;
+
+    const merged = [...localUsers];
+    for (const row of data) {
+      if (!row?.id || !isValidUserRole(row.role)) continue;
+      const rowEmail = String(row.email || '').trim().toLowerCase();
+      const rowPhone = String(row.phone_normalized || row.phone || '').trim();
+      const existingIdx = merged.findIndex(
+        (u) =>
+          u.id === row.id ||
+          (rowEmail && (u.email || '').trim().toLowerCase() === rowEmail) ||
+          (rowPhone && normalizePhoneNumber(u.phone || '', '+91') === normalizePhoneNumber(rowPhone, '+91'))
+      );
+
+      const supaUser: StoredUser = {
+        id: String(row.id),
+        authUserId: row.auth_user_id || null,
+        name: String(row.name || rowEmail || rowPhone || 'Staff Member'),
+        phone: rowPhone,
+        email: rowEmail,
+        role: row.role,
+        hospitalId: row.hospital_id ?? null,
+        status: row.status === 'inactive' ? 'inactive' : 'active',
+        passwordHash: existingIdx >= 0 ? merged[existingIdx].passwordHash : '',
+        passwordSalt: existingIdx >= 0 ? merged[existingIdx].passwordSalt : '',
+        createdAt: row.created_at || (existingIdx >= 0 ? merged[existingIdx].createdAt : new Date().toISOString()),
+        createdBy: existingIdx >= 0 ? merged[existingIdx].createdBy : undefined,
+        updatedAt: row.updated_at || new Date().toISOString(),
+      };
+
+      if (existingIdx >= 0) {
+        merged[existingIdx] = { ...merged[existingIdx], ...supaUser };
+      } else {
+        merged.push(supaUser);
+      }
+    }
+    return merged;
+  } catch {
+    return localUsers;
+  }
+}
+
+async function findExistingFrontDeskForHospital(
+  hospitalId: string,
+  excludeUserId?: string
+): Promise<{ id: string; name: string; status: UserStatus } | null> {
+  const localUsers = (db.users || []) as StoredUser[];
+  const localMatch = localUsers.find(
+    (u) => u.role === 'front_desk' && u.hospitalId === hospitalId && u.id !== excludeUserId
+  );
+  if (localMatch) {
+    return { id: localMatch.id, name: localMatch.name, status: localMatch.status };
+  }
+
+  if (supabaseAdmin) {
+    try {
+      const { data } = await supabaseAdmin
+        .from('hms_user_profiles')
+        .select('id, name, status')
+        .eq('role', 'front_desk')
+        .eq('hospital_id', hospitalId);
+
+      if (Array.isArray(data)) {
+        const remoteMatch = data.find((r) => r.id !== excludeUserId);
+        if (remoteMatch) {
+          return {
+            id: String(remoteMatch.id),
+            name: String(remoteMatch.name || 'Front Desk'),
+            status: remoteMatch.status === 'inactive' ? 'inactive' : 'active',
+          };
+        }
+      }
+    } catch {
+      // ignore if Supabase query fails; local check already enforced
+    }
+  }
+  return null;
+}
+
+async function findDuplicateUserIdentity(
+  cleanPhone: string,
+  email: string,
+  excludeUserId?: string
+): Promise<string | null> {
+  const localUsers = (db.users || []) as StoredUser[];
+  if (
+    cleanPhone &&
+    localUsers.some(
+      (u) => u.id !== excludeUserId && normalizePhoneNumber(u.phone || '', '+91') === cleanPhone
+    )
+  ) {
+    return 'A user with this phone number already exists.';
+  }
+  if (
+    email &&
+    localUsers.some(
+      (u) => u.id !== excludeUserId && (u.email || '').trim().toLowerCase() === email
+    )
+  ) {
+    return 'A user with this email address already exists.';
+  }
+
+  if (supabaseAdmin) {
+    try {
+      if (cleanPhone) {
+        const { data: phoneRows } = await supabaseAdmin
+          .from('hms_user_profiles')
+          .select('id')
+          .eq('phone_normalized', cleanPhone);
+        if (Array.isArray(phoneRows) && phoneRows.some((r) => r.id !== excludeUserId)) {
+          return 'A user with this phone number already exists.';
+        }
+      }
+      if (email) {
+        const { data: emailRows } = await supabaseAdmin
+          .from('hms_user_profiles')
+          .select('id')
+          .ilike('email', email);
+        if (Array.isArray(emailRows) && emailRows.some((r) => r.id !== excludeUserId)) {
+          return 'A user with this email address already exists.';
+        }
+      }
+    } catch {
+      // fall through to local duplicate validation
+    }
+  }
+  return null;
+}
+
+async function provisionSupabaseUserAccount(params: {
+  id: string;
+  name: string;
+  cleanPhone: string;
+  email: string;
+  password: string;
+  role: UserRole;
+  hospitalId: string | null;
+  status: UserStatus;
+  now: string;
+}): Promise<{ ok: true; authUserId: string | null } | { ok: false; status: number; error: string }> {
+  if (!supabaseAdmin) {
+    return { ok: true, authUserId: null };
+  }
+
+  let authUserId: string | null = null;
+  try {
+    const createPayload: Record<string, unknown> = {
+      password: params.password,
+      user_metadata: {
+        name: params.name,
+        role: params.role,
+        hospital_id: params.hospitalId,
+        phone: params.cleanPhone,
+      },
+    };
+    if (params.email) {
+      createPayload.email = params.email;
+      createPayload.email_confirm = true;
+    } else if (params.cleanPhone) {
+      createPayload.phone = params.cleanPhone;
+      createPayload.phone_confirm = true;
+    }
+
+    const { data: authData, error: authErr } = await supabaseAdmin.auth.admin.createUser(createPayload as any);
+    if (authErr) {
+      const msg = String(authErr.message || '');
+      if (/already|registered|exists|duplicate/i.test(msg)) {
+        return {
+          ok: false,
+          status: 409,
+          error: 'An authentication account with this email or phone already exists.',
+        };
+      }
+      return {
+        ok: false,
+        status: 500,
+        error: `Could not create Supabase Auth account: ${msg || 'Unknown error'}`,
+      };
+    }
+
+    authUserId = authData?.user?.id || null;
+
+    const { error: profileErr } = await supabaseAdmin.from('hms_user_profiles').upsert(
+      {
+        id: params.id,
+        auth_user_id: authUserId,
+        name: params.name,
+        phone: params.cleanPhone,
+        phone_normalized: params.cleanPhone,
+        email: params.email || '',
+        role: params.role,
+        hospital_id: params.hospitalId,
+        status: params.status,
+        created_at: params.now,
+        updated_at: params.now,
+      },
+      { onConflict: 'id' }
+    );
+
+    if (profileErr) {
+      // Roll back created auth user if profile insert fails due to constraint (e.g. unique front desk)
+      if (authUserId) {
+        await supabaseAdmin.auth.admin.deleteUser(authUserId).catch(() => {});
+      }
+      const errMsg = String(profileErr.message || '');
+      if (/unique|duplicate/i.test(errMsg)) {
+        return {
+          ok: false,
+          status: 409,
+          error: 'Duplicate user or Front Desk assignment rejected by database constraint.',
+        };
+      }
+      return {
+        ok: false,
+        status: 500,
+        error: `Could not persist user profile: ${errMsg || 'Unknown error'}`,
+      };
+    }
+
+    return { ok: true, authUserId };
+  } catch (err: any) {
+    return {
+      ok: false,
+      status: 500,
+      error: err?.message || 'Failed to provision Supabase Auth account.',
+    };
+  }
+}
+
+async function updateSupabaseUserAccount(
+  target: StoredUser,
+  next: {
+    name: string;
+    phone: string;
+    email: string;
+    role: UserRole;
+    hospitalId: string | null;
+    status: UserStatus;
+    updatedAt: string;
+  },
+  newPassword?: string
+): Promise<{ ok: true; authUserId: string | null } | { ok: false; status: number; error: string }> {
+  if (!supabaseAdmin) {
+    return { ok: true, authUserId: target.authUserId ?? null };
+  }
+
+  try {
+    let authUserId = target.authUserId || null;
+    if (!authUserId) {
+      const { data: existingProfile } = await supabaseAdmin
+        .from('hms_user_profiles')
+        .select('auth_user_id')
+        .eq('id', target.id)
+        .maybeSingle();
+      authUserId = existingProfile?.auth_user_id || null;
+    }
+
+    if (authUserId) {
+      const updatePayload: Record<string, unknown> = {
+        user_metadata: {
+          name: next.name,
+          role: next.role,
+          hospital_id: next.hospitalId,
+          phone: next.phone,
+        },
+      };
+      if (newPassword) {
+        updatePayload.password = newPassword;
+      }
+      if (next.email && next.email !== (target.email || '').trim().toLowerCase()) {
+        updatePayload.email = next.email;
+        updatePayload.email_confirm = true;
+      }
+      const { error: authUpdateErr } = await supabaseAdmin.auth.admin.updateUserById(
+        authUserId,
+        updatePayload as any
+      );
+      if (authUpdateErr) {
+        const msg = String(authUpdateErr.message || '');
+        if (/already|registered|exists|duplicate/i.test(msg)) {
+          return { ok: false, status: 409, error: 'Another auth account already uses this email address.' };
+        }
+        return { ok: false, status: 500, error: `Could not update Supabase Auth user: ${msg}` };
+      }
+    } else if (newPassword && (next.email || next.phone)) {
+      const createPayload: Record<string, unknown> = {
+        password: newPassword,
+        user_metadata: {
+          name: next.name,
+          role: next.role,
+          hospital_id: next.hospitalId,
+          phone: next.phone,
+        },
+      };
+      if (next.email) {
+        createPayload.email = next.email;
+        createPayload.email_confirm = true;
+      } else {
+        createPayload.phone = next.phone;
+        createPayload.phone_confirm = true;
+      }
+      const { data: createdAuth } = await supabaseAdmin.auth.admin.createUser(createPayload as any);
+      if (createdAuth?.user?.id) {
+        authUserId = createdAuth.user.id;
+      }
+    }
+
+    const { error: profileErr } = await supabaseAdmin.from('hms_user_profiles').upsert(
+      {
+        id: target.id,
+        auth_user_id: authUserId,
+        name: next.name,
+        phone: next.phone,
+        phone_normalized: next.phone,
+        email: next.email || '',
+        role: next.role,
+        hospital_id: next.hospitalId,
+        status: next.status,
+        created_at: target.createdAt || next.updatedAt,
+        updated_at: next.updatedAt,
+      },
+      { onConflict: 'id' }
+    );
+    if (profileErr) {
+      const errMsg = String(profileErr.message || '');
+      if (/unique|duplicate/i.test(errMsg)) {
+        return { ok: false, status: 409, error: 'Duplicate user or Front Desk assignment rejected.' };
+      }
+      return { ok: false, status: 500, error: `Could not update Supabase profile: ${errMsg}` };
+    }
+
+    return { ok: true, authUserId };
+  } catch (err: any) {
+    return { ok: false, status: 500, error: err?.message || 'Failed to update Supabase account.' };
+  }
+}
+
+// User & Role Management (Master Admin only)
+app.get('/api/users', requireAuth, requireRoles(['admin']), async (_req: AuthenticatedRequest, res) => {
+  const merged = await loadMergedUsers();
+  res.json(merged.map(sanitizeUser));
 });
 
-app.post('/api/users', requireAuth, requireRoles(['admin', 'hospital_admin']), (req: AuthenticatedRequest, res) => {
+app.post('/api/users', requireAuth, requireRoles(['admin']), async (req: AuthenticatedRequest, res) => {
   const actor = req.authUser!;
   const name = String(req.body?.name || '').trim();
   const countryCode = String(req.body?.countryCode || '+91').trim() || '+91';
@@ -1274,6 +2415,9 @@ app.post('/api/users', requireAuth, requireRoles(['admin', 'hospital_admin']), (
   if (!rawPhone || !isValidPhoneNumber(rawPhone, countryCode)) {
     return res.status(400).json({ error: 'Valid phone number is required.' });
   }
+  if ((roleInput === 'front_desk' || roleInput === 'sales') && !email) {
+    return res.status(400).json({ error: 'Email address is required.' });
+  }
   if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     return res.status(400).json({ error: 'Valid email address is required.' });
   }
@@ -1284,18 +2428,9 @@ app.post('/api/users', requireAuth, requireRoles(['admin', 'hospital_admin']), (
     return res.status(400).json({ error: 'Please select a valid role.' });
   }
 
-  if (actor.role === 'hospital_admin') {
-    if (roleInput !== 'front_desk' && roleInput !== 'hospital_admin') {
-      return res.status(403).json({ error: 'Hospital Admin can only create Front Desk or Hospital Admin users.' });
-    }
-    if (reqHospitalId && reqHospitalId !== actor.hospitalId) {
-      return res.status(403).json({ error: 'Cannot create users for another hospital.' });
-    }
-  }
-
   let effectiveHospitalId: string | null = null;
   if (roleInput === 'front_desk' || roleInput === 'hospital_admin') {
-    effectiveHospitalId = actor.role === 'hospital_admin' ? actor.hospitalId : reqHospitalId;
+    effectiveHospitalId = reqHospitalId;
     if (!effectiveHospitalId) {
       return res.status(400).json({ error: 'Assigned hospital is required for hospital roles.' });
     }
@@ -1305,15 +2440,44 @@ app.post('/api/users', requireAuth, requireRoles(['admin', 'hospital_admin']), (
     }
   }
 
-  const users = (db.users || []) as StoredUser[];
-  if (findUserByNormalizedPhone(users, cleanPhone)) {
-    return res.status(409).json({ error: 'A user with this phone number already exists.' });
+  // Strictly enforce ONE Front Desk account per hospital at database/backend level
+  if (roleInput === 'front_desk' && effectiveHospitalId) {
+    const existingFd = await findExistingFrontDeskForHospital(effectiveHospitalId);
+    if (existingFd) {
+      return res.status(409).json({
+        error: `This hospital already has a Front Desk account (${existingFd.name}). Each hospital can have only one Front Desk account — please edit or reactivate the existing account instead.`,
+      });
+    }
+  }
+
+  const dupError = await findDuplicateUserIdentity(cleanPhone, email);
+  if (dupError) {
+    return res.status(409).json({ error: dupError });
+  }
+
+  const userId = `usr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const now = new Date().toISOString();
+
+  // Provision through Supabase Auth & hms_user_profiles when Supabase is configured
+  const supaProvision = await provisionSupabaseUserAccount({
+    id: userId,
+    name,
+    cleanPhone,
+    email,
+    password,
+    role: roleInput,
+    hospitalId: effectiveHospitalId,
+    status: statusInput,
+    now,
+  });
+  if (!supaProvision.ok) {
+    return res.status(supaProvision.status).json({ error: supaProvision.error });
   }
 
   const { hash, salt } = hashPassword(password);
-  const now = new Date().toISOString();
   const newUser: StoredUser = {
-    id: `usr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    id: userId,
+    authUserId: supaProvision.authUserId,
     name,
     phone: cleanPhone,
     email: email || '',
@@ -1327,28 +2491,25 @@ app.post('/api/users', requireAuth, requireRoles(['admin', 'hospital_admin']), (
     updatedAt: now,
   };
 
+  const users = (db.users || []) as StoredUser[];
   users.push(newUser);
   db.users = users as any;
   saveDb();
   res.json(sanitizeUser(newUser));
 });
 
-app.put('/api/users/:id', requireAuth, requireRoles(['admin', 'hospital_admin']), (req: AuthenticatedRequest, res) => {
+app.put('/api/users/:id', requireAuth, requireRoles(['admin']), async (req: AuthenticatedRequest, res) => {
   const actor = req.authUser!;
   const { id } = req.params;
   const users = (db.users || []) as StoredUser[];
-  const idx = users.findIndex((u) => u.id === id);
-  if (idx === -1) return res.status(404).json({ error: 'User not found.' });
+  let idx = users.findIndex((u) => u.id === id);
+  let target: StoredUser | undefined = idx >= 0 ? users[idx] : undefined;
 
-  const target = users[idx];
-  if (actor.role === 'hospital_admin') {
-    if (
-      target.hospitalId !== actor.hospitalId ||
-      (target.role !== 'front_desk' && target.role !== 'hospital_admin')
-    ) {
-      return res.status(403).json({ error: 'Cannot manage users outside your assigned hospital.' });
-    }
+  if (!target && supabaseAdmin) {
+    const merged = await loadMergedUsers();
+    target = merged.find((u) => u.id === id);
   }
+  if (!target) return res.status(404).json({ error: 'User not found.' });
 
   const nextName = req.body?.name !== undefined ? String(req.body.name).trim() : target.name;
   const countryCode = String(req.body?.countryCode || '+91').trim() || '+91';
@@ -1374,17 +2535,10 @@ app.put('/api/users/:id', requireAuth, requireRoles(['admin', 'hospital_admin'])
   if (!isValidUserRole(nextRole)) {
     return res.status(400).json({ error: 'Invalid role selected.' });
   }
-  if (users.some((u) => u.id !== id && normalizePhoneNumber(u.phone || '', '+91') === nextPhone)) {
-    return res.status(409).json({ error: 'Another user already uses this phone number.' });
-  }
 
-  if (actor.role === 'hospital_admin') {
-    if (nextRole !== 'front_desk' && nextRole !== 'hospital_admin') {
-      return res.status(403).json({ error: 'Hospital Admin cannot assign Admin or Sales roles.' });
-    }
-    if (req.body?.hospitalId && String(req.body.hospitalId) !== actor.hospitalId) {
-      return res.status(403).json({ error: 'Cannot reassign user to another hospital.' });
-    }
+  const dupError = await findDuplicateUserIdentity(nextPhone, nextEmail, id);
+  if (dupError) {
+    return res.status(409).json({ error: dupError });
   }
 
   if (target.id === actor.id && (nextStatus !== 'active' || nextRole !== actor.role)) {
@@ -1403,30 +2557,55 @@ app.put('/api/users/:id', requireAuth, requireRoles(['admin', 'hospital_admin'])
   let nextHospitalId: string | null = null;
   if (nextRole === 'front_desk' || nextRole === 'hospital_admin') {
     nextHospitalId =
-      actor.role === 'hospital_admin'
-        ? actor.hospitalId
-        : req.body?.hospitalId !== undefined
-          ? String(req.body.hospitalId || '').trim()
-          : target.hospitalId;
+      req.body?.hospitalId !== undefined
+        ? String(req.body.hospitalId || '').trim()
+        : target.hospitalId;
     if (!nextHospitalId || !(db.hospitals as any[]).some((h) => h.id === nextHospitalId)) {
       return res.status(400).json({ error: 'Valid assigned hospital is required.' });
     }
+    if (nextRole === 'front_desk') {
+      const otherFd = await findExistingFrontDeskForHospital(nextHospitalId, id);
+      if (otherFd) {
+        return res.status(409).json({
+          error: `This hospital already has a Front Desk account (${otherFd.name}). Each hospital can only have one Front Desk account.`,
+        });
+      }
+    }
   }
 
+  const rawNewPass = req.body?.password !== undefined ? String(req.body.password) : '';
   let passwordHash = target.passwordHash;
   let passwordSalt = target.passwordSalt;
-  if (req.body?.password !== undefined && String(req.body.password) !== '') {
-    const newPass = String(req.body.password);
-    if (newPass.length < 6) {
+  if (rawNewPass !== '') {
+    if (rawNewPass.length < 6) {
       return res.status(400).json({ error: 'New password must be at least 6 characters.' });
     }
-    const hashed = hashPassword(newPass);
+    const hashed = hashPassword(rawNewPass);
     passwordHash = hashed.hash;
     passwordSalt = hashed.salt;
   }
 
-  users[idx] = {
+  const updatedAt = new Date().toISOString();
+  const supaUpdate = await updateSupabaseUserAccount(
+    target,
+    {
+      name: nextName,
+      phone: nextPhone,
+      email: nextEmail,
+      role: nextRole,
+      hospitalId: nextHospitalId,
+      status: nextStatus,
+      updatedAt,
+    },
+    rawNewPass || undefined
+  );
+  if (!supaUpdate.ok) {
+    return res.status(supaUpdate.status).json({ error: supaUpdate.error });
+  }
+
+  const updatedUser: StoredUser = {
     ...target,
+    authUserId: supaUpdate.authUserId ?? target.authUserId ?? null,
     name: nextName,
     phone: nextPhone,
     email: nextEmail,
@@ -1435,31 +2614,33 @@ app.put('/api/users/:id', requireAuth, requireRoles(['admin', 'hospital_admin'])
     status: nextStatus,
     passwordHash,
     passwordSalt,
-    updatedAt: new Date().toISOString(),
+    updatedAt,
   };
+
+  if (idx >= 0) {
+    users[idx] = updatedUser;
+  } else {
+    users.push(updatedUser);
+  }
 
   db.users = users as any;
   saveDb();
-  res.json(sanitizeUser(users[idx]));
+  res.json(sanitizeUser(updatedUser));
 });
 
-app.delete('/api/users/:id', requireAuth, requireRoles(['admin', 'hospital_admin']), (req: AuthenticatedRequest, res) => {
+app.delete('/api/users/:id', requireAuth, requireRoles(['admin']), async (req: AuthenticatedRequest, res) => {
   const actor = req.authUser!;
   const { id } = req.params;
   const users = (db.users || []) as StoredUser[];
-  const target = users.find((u) => u.id === id);
+  let target = users.find((u) => u.id === id);
+  if (!target && supabaseAdmin) {
+    const merged = await loadMergedUsers();
+    target = merged.find((u) => u.id === id);
+  }
   if (!target) return res.status(404).json({ error: 'User not found.' });
 
   if (target.id === actor.id) {
     return res.status(400).json({ error: 'You cannot delete your own active account.' });
-  }
-  if (actor.role === 'hospital_admin') {
-    if (
-      target.hospitalId !== actor.hospitalId ||
-      (target.role !== 'front_desk' && target.role !== 'hospital_admin')
-    ) {
-      return res.status(403).json({ error: 'Cannot delete users outside your assigned hospital.' });
-    }
   }
   if (target.role === 'admin' && target.status === 'active') {
     const otherActiveAdmins = users.filter(
@@ -1467,6 +2648,23 @@ app.delete('/api/users/:id', requireAuth, requireRoles(['admin', 'hospital_admin
     );
     if (otherActiveAdmins.length === 0) {
       return res.status(400).json({ error: 'Cannot delete the last active Admin account.' });
+    }
+  }
+
+  if (supabaseAdmin) {
+    try {
+      const { data: profileRow } = await supabaseAdmin
+        .from('hms_user_profiles')
+        .select('auth_user_id')
+        .eq('id', id)
+        .maybeSingle();
+      const authUid = target.authUserId || profileRow?.auth_user_id || null;
+      await supabaseAdmin.from('hms_user_profiles').delete().eq('id', id);
+      if (authUid) {
+        await supabaseAdmin.auth.admin.deleteUser(authUid).catch(() => {});
+      }
+    } catch {
+      // continue local cleanup
     }
   }
 
@@ -1484,34 +2682,114 @@ app.get('/api/hospitals', requireAuth, (req: AuthenticatedRequest, res) => {
   res.json(db.hospitals);
 });
 
-app.post('/api/hospitals', requireAuth, requireRoles(['admin']), (req: AuthenticatedRequest, res) => {
+app.post('/api/hospitals', requireAuth, requireRoles(['admin']), async (req: AuthenticatedRequest, res) => {
+  const name = String(req.body.name || '').trim();
+  const phone = String(req.body.phone || '').trim();
+  const email = String(req.body.email || '').trim().toLowerCase();
+  const adminEmail = String(req.body.adminEmail || '').trim().toLowerCase();
+  const adminPassword = String(req.body.adminPassword || '');
+  const adminName = String(req.body.adminName || `${name} Admin`).trim();
+  const adminPhone = String(req.body.adminPhone || phone).trim();
+
+  if (!name) return res.status(400).json({ error: 'Hospital name is required.' });
+  if (!phone) return res.status(400).json({ error: 'Hospital mobile number is required.' });
+
+  const hospitals = (db.hospitals || []) as any[];
+  if (hospitals.some((h) => h.name.toLowerCase() === name.toLowerCase() || h.phone === phone)) {
+    return res.status(409).json({ error: 'A hospital with this name or mobile number already exists.' });
+  }
+
+  const normAdminPhone = normalizePhoneNumber(adminPhone || phone, '+91');
+  if (adminEmail) {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(adminEmail)) {
+      return res.status(400).json({ error: 'Valid Hospital Admin email is required.' });
+    }
+    if (!adminPassword || adminPassword.length < 6) {
+      return res.status(400).json({ error: 'Hospital Admin password must be at least 6 characters.' });
+    }
+    const dupErr = await findDuplicateUserIdentity(normAdminPhone, adminEmail);
+    if (dupErr) {
+      return res.status(409).json({ error: dupErr });
+    }
+  }
+
+  const now = new Date().toISOString();
+  const hospId = 'hosp-' + Date.now();
   const newHosp = {
-    id: 'hosp-' + Date.now(),
-    name: req.body.name,
-    code: req.body.code || 'HOSP-' + Math.floor(100 + Math.random() * 900),
+    id: hospId,
+    name,
+    code: req.body.code || name.slice(0, 3).toUpperCase() + '-' + Math.floor(100 + Math.random() * 900),
     address: req.body.address || '',
-    phone: req.body.phone || '',
-    email: req.body.email || '',
-    contactPerson: req.body.contactPerson || '',
+    phone,
+    email: email || adminEmail,
+    contactPerson: req.body.contactPerson || adminName,
     status: req.body.status || 'active',
     treatments: [],
-    createdAt: new Date().toISOString()
+    createdAt: now,
   };
-  db.hospitals.push(newHosp);
+
+  let createdAdminUser: any = null;
+  let adminUserToStore: StoredUser | null = null;
+  if (adminEmail && adminPassword) {
+    const adminUserId = `usr-hospadmin-${Date.now()}`;
+    const supaProvision = await provisionSupabaseUserAccount({
+      id: adminUserId,
+      name: adminName,
+      cleanPhone: normAdminPhone || '+919999988888',
+      email: adminEmail,
+      password: adminPassword,
+      role: 'hospital_admin',
+      hospitalId: hospId,
+      status: 'active',
+      now,
+    });
+    if (!supaProvision.ok) {
+      return res.status(supaProvision.status).json({ error: supaProvision.error });
+    }
+
+    const { hash, salt } = hashPassword(adminPassword);
+    adminUserToStore = {
+      id: adminUserId,
+      authUserId: supaProvision.authUserId,
+      name: adminName,
+      phone: normAdminPhone || '+919999988888',
+      email: adminEmail,
+      role: 'hospital_admin',
+      hospitalId: hospId,
+      status: 'active',
+      passwordHash: hash,
+      passwordSalt: salt,
+      createdAt: now,
+      createdBy: req.authUser?.name || 'Master Admin',
+      updatedAt: now,
+    };
+    createdAdminUser = sanitizeUser(adminUserToStore);
+  }
+
+  hospitals.push(newHosp);
+  db.hospitals = hospitals as any;
+  if (adminUserToStore) {
+    const users = (db.users || []) as StoredUser[];
+    users.push(adminUserToStore);
+    db.users = users as any;
+  }
+
+  await syncHospitalToSupabase(newHosp);
   saveDb();
-  res.json(newHosp);
+  res.json({ hospital: newHosp, adminUser: createdAdminUser });
 });
 
-app.put('/api/hospitals/:id', requireAuth, requireRoles(['admin']), (req: AuthenticatedRequest, res) => {
+app.put('/api/hospitals/:id', requireAuth, requireRoles(['admin']), async (req: AuthenticatedRequest, res) => {
   const { id } = req.params;
-  const index = db.hospitals.findIndex(h => h.id === id);
+  const index = db.hospitals.findIndex((h) => h.id === id);
   if (index === -1) return res.status(404).json({ error: 'Hospital not found' });
-  
+
   db.hospitals[index] = {
     ...db.hospitals[index],
     ...req.body,
     id,
   };
+  await syncHospitalToSupabase(db.hospitals[index]);
   saveDb();
   res.json(db.hospitals[index]);
 });
@@ -2521,7 +3799,11 @@ app.post('/api/appointments', requireAuth, (req: AuthenticatedRequest, res) => {
     } | null,
     chiefComplaint: cleanComplaint,
     remarks: req.body.sourceDetails || req.body.remarks || '',
-    followUpDate: req.body.followUpDate || '',
+    followUpDate: req.body.followUpDate ? String(req.body.followUpDate).trim().slice(0, 10) : '',
+    followUpTime: req.body.followUpTime ? String(req.body.followUpTime).trim() : '',
+    nextFollowUpDate: req.body.followUpDate ? String(req.body.followUpDate).trim().slice(0, 10) : '',
+    nextFollowUpTime: req.body.followUpTime ? String(req.body.followUpTime).trim() : '',
+    ...(req.body.followUpDate ? { followUpStatus: 'pending' as const } : {}),
     surgeryDate: req.body.surgeryDate || '',
     surgeryName: req.body.surgeryName || '',
     surgeonName: req.body.surgeonName || '',
@@ -2557,13 +3839,13 @@ app.post('/api/appointments', requireAuth, (req: AuthenticatedRequest, res) => {
   res.json(newApt);
 });
 
-app.put('/api/appointments/:id/confirmation', requireAuth, (req: AuthenticatedRequest, res) => {
+app.put('/api/appointments/:id/confirmation', requireAuth, async (req: AuthenticatedRequest, res) => {
   const user = req.authUser!;
   const { id } = req.params;
   const aptIndex = db.appointments.findIndex(a => a.id === id);
   if (aptIndex === -1) return res.status(404).json({ error: 'Appointment not found' });
 
-  const current = db.appointments[aptIndex];
+  const current = db.appointments[aptIndex] as any;
   if (!canUserAccessAppointment(user, current)) {
     return res.status(403).json({ error: 'Access denied for this appointment.' });
   }
@@ -2580,7 +3862,7 @@ app.put('/api/appointments/:id/confirmation', requireAuth, (req: AuthenticatedRe
 
   const now = new Date().toISOString();
   const updatedBy = user.name || req.body.updatedBy || 'Hospital Staff';
-  const statusHistory = current.statusHistory || [];
+  const statusHistory = Array.isArray(current.statusHistory) ? [...current.statusHistory] : [];
   statusHistory.push({
     status: current.status,
     confirmationStatus,
@@ -2593,16 +3875,33 @@ app.put('/api/appointments/:id/confirmation', requireAuth, (req: AuthenticatedRe
         : notes || `Confirmation status updated to ${confirmationStatus}.`
   });
 
+  const existingFollowUpDate = String(current.nextFollowUpDate || current.followUpDate || '').trim();
+  const preservePendingFollowUp =
+    confirmationStatus === 'RNR' &&
+    (Boolean(existingFollowUpDate) ||
+      current.status === 'Follow Up' ||
+      current.status === 'Follow-Up');
+
   db.appointments[aptIndex] = {
     ...current,
     confirmationStatus,
     confirmationTimestamp: now,
     confirmedBy: updatedBy,
     confirmationNotes: notes || current.confirmationNotes || '',
+    ...(preservePendingFollowUp
+      ? {
+          followUpStatus: 'pending' as const,
+          followUpDate: existingFollowUpDate || current.appointmentDate || getLocalIsoDate(),
+          nextFollowUpDate: existingFollowUpDate || current.appointmentDate || getLocalIsoDate(),
+          followUpCompletedAt: '',
+          followUpCompletedBy: '',
+        }
+      : {}),
     statusHistory
   };
 
   saveDb();
+  await syncAppointmentStatusToSupabase(db.appointments[aptIndex]);
   res.json(db.appointments[aptIndex]);
 });
 
@@ -3270,6 +4569,16 @@ app.put('/api/appointments/:id/edit', requireAuth, (req: AuthenticatedRequest, r
     hasInsurance: cleanHasInsurance,
     insuranceCompany: cleanInsuranceCompany,
     followUpDate: cleanFollowUpDate,
+    nextFollowUpDate: cleanFollowUpDate
+      ? cleanFollowUpDate
+      : current.followUpStatus === 'completed'
+        ? ''
+        : (current.nextFollowUpDate && current.nextFollowUpDate === current.followUpDate
+            ? ''
+            : current.nextFollowUpDate || ''),
+    ...(cleanFollowUpDate && cleanFollowUpDate !== String(current.followUpDate || '').trim()
+      ? { followUpStatus: 'pending' as const }
+      : {}),
     remarks: cleanRemarks,
     bookedBy: current.bookedBy || preservedCreator,
     bookedByUserId: current.bookedByUserId,
@@ -3642,7 +4951,56 @@ app.put('/api/patients/:patientId/edit', requireAuth, (req: AuthenticatedRequest
   res.json({ patient: updatedPatient, appointment: updatedAppointment });
 });
 
-app.put('/api/appointments/:id', requireAuth, (req: AuthenticatedRequest, res) => {
+async function syncAppointmentStatusToSupabase(appointment: any) {
+  if (!supabaseAdmin || !appointment?.id) return;
+  const himasBookingStatus =
+    appointment.status === 'Follow Up' ? 'Follow-Up' : appointment.status;
+  try {
+    await supabaseAdmin
+      .from('hms_appointments')
+      .update({
+        status: appointment.status,
+        remarks: appointment.remarks || '',
+        follow_up_date: appointment.followUpDate || null,
+        follow_up_time: appointment.followUpTime || null,
+        next_follow_up_date: appointment.nextFollowUpDate || null,
+        next_follow_up_time: appointment.nextFollowUpTime || null,
+        last_follow_up_date: appointment.lastFollowUpDate || null,
+        last_follow_up_time: appointment.lastFollowUpTime || null,
+        follow_up_remarks: appointment.followUpRemarks || '',
+        follow_up_notes: appointment.followUpNotes || '',
+        follow_up_conversation_notes: appointment.followUpConversationNotes || '',
+        follow_up_status: appointment.followUpStatus || null,
+        follow_up_completed_at: appointment.followUpCompletedAt || null,
+        follow_up_completed_by: appointment.followUpCompletedBy || null,
+        follow_up_history: appointment.followUpHistory || [],
+        surgery_date: appointment.surgeryDate || null,
+        surgery_name: appointment.surgeryName || '',
+        package_amount: appointment.packageAmount ?? null,
+        surgery_budget: appointment.surgeryBudget ?? null,
+        package_remarks: appointment.packageRemarks || '',
+        final_surgery_amount: appointment.finalSurgeryAmount ?? null,
+        cancellation_reason: appointment.cancellationReason || '',
+        lead_status: appointment.leadStatus || 'Open',
+        status_history: appointment.statusHistory || [],
+      })
+      .eq('id', appointment.id);
+  } catch {
+    // Non-blocking fallback when remote table/columns are not yet provisioned
+  }
+  try {
+    await supabaseAdmin
+      .from('himas_appointments')
+      .update({
+        booking_status: himasBookingStatus,
+      })
+      .eq('id', appointment.id);
+  } catch {
+    // Optional table fallback
+  }
+}
+
+app.put('/api/appointments/:id', requireAuth, async (req: AuthenticatedRequest, res) => {
   const user = req.authUser!;
   const { id } = req.params;
   const aptIndex = db.appointments.findIndex(a => a.id === id);
@@ -3652,13 +5010,18 @@ app.put('/api/appointments/:id', requireAuth, (req: AuthenticatedRequest, res) =
   if (!canUserAccessAppointment(user, current)) {
     return res.status(403).json({ error: 'Access denied for updating this appointment.' });
   }
-  const newStatus = req.body.status || current.status;
+  const requestedStatusRaw = String(req.body.status || current.status || '').trim();
+  const newStatus =
+    requestedStatusRaw === 'Follow-Up' || requestedStatusRaw.toLowerCase() === 'follow-up'
+      ? 'Follow Up'
+      : requestedStatusRaw;
   if (user.role === 'sales' && newStatus === 'Arrived' && current.status !== 'Arrived') {
     return res.status(403).json({
       error: 'Sales accounts cannot mark appointments as Arrived. Hospital Front Desk registration is required.',
     });
   }
-  const rawRemarks = req.body.remarks !== undefined ? String(req.body.remarks) : String(current.remarks || '');
+  const hasRemarksInBody = req.body.remarks !== undefined;
+  const rawRemarks = hasRemarksInBody ? String(req.body.remarks) : String(current.remarks || '');
   const updatedBy = user.name || String(req.body.updatedBy || 'Hospital Staff').trim();
 
   if (newStatus === 'Not Arrived' && !rawRemarks.trim()) {
@@ -3673,7 +5036,7 @@ app.put('/api/appointments/:id', requireAuth, (req: AuthenticatedRequest, res) =
     return res.status(400).json({ error: 'Package Amount must be a valid non-negative number.' });
   }
   if (!parsedFinal.valid) {
-    return res.status(400).json({ error: 'Final Surgery Amount must be a valid non-negative number.' });
+    return res.status(400).json({ error: 'Discharge Total Amount must be a valid non-negative number.' });
   }
 
   const nextPackageAmount =
@@ -3682,14 +5045,73 @@ app.put('/api/appointments/:id', requireAuth, (req: AuthenticatedRequest, res) =
       : (current.packageAmount ?? current.surgeryBudget ?? null);
   const nextFinalSurgeryAmount =
     parsedFinal.value !== undefined ? parsedFinal.value : (current.finalSurgeryAmount ?? null);
+  const nextSurgeryName =
+    req.body.surgeryName !== undefined
+      ? String(req.body.surgeryName).trim()
+      : String(current.surgeryName || '').trim();
+  const nextSurgeryDate =
+    req.body.surgeryDate !== undefined
+      ? String(req.body.surgeryDate).trim()
+      : String(current.surgeryDate || '').trim();
 
   if (newStatus === 'Package Proposal') {
     if (nextPackageAmount === null || nextPackageAmount === undefined) {
       return res.status(400).json({ error: 'Package Amount is required for Package Proposal.' });
     }
+    if (!nextSurgeryName) {
+      return res.status(400).json({ error: 'Surgery / Procedure Name is required for Package Proposal.' });
+    }
     const cleanPkgRemarks = String(req.body.packageRemarks ?? rawRemarks).trim();
     if (!cleanPkgRemarks) {
-      return res.status(400).json({ error: 'Remarks are required for Package Proposal.' });
+      return res.status(400).json({ error: 'Clinical Remarks & Consultation Notes are required for Package Proposal.' });
+    }
+  }
+
+  if (newStatus === 'Surgery Recommended') {
+    if (!nextSurgeryName) {
+      return res.status(400).json({ error: 'Surgery / Procedure Name is required for Surgery Recommended.' });
+    }
+    if (!rawRemarks.trim()) {
+      return res.status(400).json({ error: 'Clinical Remarks & Consultation Notes are required for Surgery Recommended.' });
+    }
+  }
+
+  if (newStatus === 'Surgery Scheduled') {
+    if (nextPackageAmount === null || nextPackageAmount === undefined) {
+      return res.status(400).json({ error: 'Package Amount is required for Surgery Scheduled.' });
+    }
+    if (!nextSurgeryName) {
+      return res.status(400).json({ error: 'Surgery / Procedure Name is required for Surgery Scheduled.' });
+    }
+    if (!nextSurgeryDate) {
+      return res.status(400).json({ error: 'Surgery Date is required for Surgery Scheduled.' });
+    }
+    if (!rawRemarks.trim()) {
+      return res.status(400).json({ error: 'Clinical Remarks & Consultation Notes are required for Surgery Scheduled.' });
+    }
+  }
+
+  const cleanFollowUpDate = String(
+    req.body.nextFollowUpDate ?? req.body.followUpDate ?? ''
+  )
+    .trim()
+    .slice(0, 10);
+  const cleanFollowUpTime = String(
+    req.body.nextFollowUpTime ?? req.body.followUpTime ?? ''
+  ).trim();
+  const cleanFollowUpNotes = String(
+    req.body.followUpNotes ?? req.body.followUpRemarks ?? (hasRemarksInBody ? rawRemarks : '')
+  ).trim();
+
+  if (newStatus === 'Follow Up') {
+    if (!isValidIsoDateString(cleanFollowUpDate)) {
+      return res.status(400).json({ error: 'Follow-Up Date is required (YYYY-MM-DD).' });
+    }
+    if (!cleanFollowUpTime || !parseFollowUpTimeParts(cleanFollowUpTime)) {
+      return res.status(400).json({ error: 'Follow-Up Time is required.' });
+    }
+    if (!cleanFollowUpNotes) {
+      return res.status(400).json({ error: 'Follow-Up Notes are required.' });
     }
   }
 
@@ -3703,16 +5125,20 @@ app.put('/api/appointments/:id', requireAuth, (req: AuthenticatedRequest, res) =
   }
 
   if (newStatus === 'Surgery Completed' && nextFinalSurgeryAmount === null) {
-    return res.status(400).json({ error: 'Final Surgery Amount is required after surgery completion.' });
+    return res.status(400).json({ error: 'Discharge Total Amount is required after surgery completion.' });
   }
 
   const now = new Date().toISOString();
   const effectiveRemarks =
     newStatus === 'Surgery Cancelled'
-      ? rawRemarks.trim() || `Surgery cancelled: ${cleanCancellationReason}`
-      : rawRemarks;
+      ? (hasRemarksInBody && String(req.body.remarks).trim()) || current.remarks || `Surgery cancelled: ${cleanCancellationReason}`
+      : newStatus === 'Surgery Completed'
+        ? (hasRemarksInBody && String(req.body.remarks).trim()) || current.remarks || ''
+        : newStatus === 'Follow Up'
+          ? cleanFollowUpNotes
+          : rawRemarks;
   const effectivePackageRemarks =
-    newStatus === 'Package Proposal'
+    newStatus === 'Package Proposal' || newStatus === 'Surgery Scheduled'
       ? String(req.body.packageRemarks ?? rawRemarks).trim()
       : current.packageRemarks || '';
 
@@ -3728,18 +5154,24 @@ app.put('/api/appointments/:id', requireAuth, (req: AuthenticatedRequest, res) =
   if (newStatus !== current.status || effectiveRemarks !== current.remarks || req.body.forceHistory) {
     const historyNote =
       newStatus === 'Surgery Completed'
-        ? `${effectiveRemarks.trim()} (Lead automatically marked Closed)`.trim()
+        ? `Surgery Completed (Discharge Total: $${nextFinalSurgeryAmount}) — Lead automatically marked Closed`
         : newStatus === 'Package Proposal'
-          ? `Package Proposal ($${nextPackageAmount}): ${effectivePackageRemarks}`
-          : newStatus === 'Surgery Cancelled'
-            ? `Surgery Cancelled (${cleanCancellationReason})${rawRemarks.trim() ? ` — ${rawRemarks.trim()}` : ''}`
-            : effectiveRemarks;
+          ? `Package Proposal ($${nextPackageAmount}${nextSurgeryName ? ` · ${nextSurgeryName}` : ''}): ${effectivePackageRemarks}`
+          : newStatus === 'Surgery Recommended'
+            ? `Surgery Recommended (${nextSurgeryName}): ${rawRemarks.trim()}`
+            : newStatus === 'Surgery Scheduled'
+              ? `Surgery Scheduled (${nextSurgeryName} on ${nextSurgeryDate}, Package $${nextPackageAmount}): ${rawRemarks.trim()}`
+              : newStatus === 'Surgery Cancelled'
+                ? `Surgery Cancelled (${cleanCancellationReason})${hasRemarksInBody && String(req.body.remarks).trim() ? ` — ${String(req.body.remarks).trim()}` : ''}`
+                : newStatus === 'Follow Up'
+                  ? `Follow-Up scheduled for ${cleanFollowUpDate} at ${cleanFollowUpTime}: ${cleanFollowUpNotes}`
+                  : effectiveRemarks;
 
     statusHistory.push({
       status: newStatus,
       confirmationStatus: current.confirmationStatus || 'Pending Confirmation',
       leadStatus: nextLeadStatus,
-      ...(newStatus === 'Package Proposal' ? { packageAmount: nextPackageAmount } : {}),
+      ...(newStatus === 'Package Proposal' || newStatus === 'Surgery Scheduled' ? { packageAmount: nextPackageAmount } : {}),
       ...(newStatus === 'Surgery Cancelled' ? { cancellationReason: cleanCancellationReason } : {}),
       timestamp: now,
       updatedBy,
@@ -3747,24 +5179,119 @@ app.put('/api/appointments/:id', requireAuth, (req: AuthenticatedRequest, res) =
     });
   }
 
+  let followUpHistoryPatch: Record<string, unknown> = {};
+  let latestFollowUpEntry: any = null;
+  if (newStatus === 'Follow Up') {
+    const prevFollowUpHistory = Array.isArray(current.followUpHistory)
+      ? closeOpenFollowUpHistoryEntries(current.followUpHistory, now, updatedBy)
+      : [];
+    const todayLocal = getLocalIsoDate();
+    latestFollowUpEntry = {
+      id: `sfu-${crypto.randomUUID()}`,
+      appointmentId: current.id,
+      followUpDate: todayLocal,
+      followUpTime: cleanFollowUpTime,
+      remarks: cleanFollowUpNotes,
+      conversationNotes: current.followUpConversationNotes || '',
+      nextFollowUpDate: cleanFollowUpDate,
+      nextFollowUpTime: cleanFollowUpTime,
+      status: 'pending',
+      createdAt: now,
+      createdBy: updatedBy,
+      createdByUserId: user.id,
+    };
+    prevFollowUpHistory.push(latestFollowUpEntry);
+    followUpHistoryPatch = {
+      followUpDate: cleanFollowUpDate,
+      followUpTime: cleanFollowUpTime,
+      nextFollowUpDate: cleanFollowUpDate,
+      nextFollowUpTime: cleanFollowUpTime,
+      followUpRemarks: cleanFollowUpNotes,
+      followUpNotes: cleanFollowUpNotes,
+      followUpStatus: 'pending' as const,
+      followUpCompletedAt: '',
+      followUpCompletedBy: '',
+      followUpHistory: prevFollowUpHistory,
+    };
+  } else if (
+    newStatus === 'Cancelled' ||
+    newStatus === 'Surgery Cancelled' ||
+    newStatus === 'Not Arrived'
+  ) {
+    const prevFollowUpHistory = Array.isArray(current.followUpHistory)
+      ? closeOpenFollowUpHistoryEntries(current.followUpHistory, now, updatedBy)
+      : [];
+    followUpHistoryPatch = {
+      nextFollowUpDate: '',
+      nextFollowUpTime: '',
+      followUpDate: '',
+      followUpTime: '',
+      followUpStatus: 'completed' as const,
+      followUpCompletedAt: now,
+      followUpCompletedBy: updatedBy,
+      followUpHistory: prevFollowUpHistory,
+    };
+  } else if (req.body.followUpDate !== undefined) {
+    const optionalDate = String(req.body.followUpDate || '').trim().slice(0, 10);
+    const optionalTime = String(req.body.nextFollowUpTime ?? req.body.followUpTime ?? '').trim();
+    if (optionalDate && isValidIsoDateString(optionalDate)) {
+      followUpHistoryPatch = {
+        followUpDate: optionalDate,
+        nextFollowUpDate: optionalDate,
+        ...(optionalTime ? { followUpTime: optionalTime, nextFollowUpTime: optionalTime } : {}),
+        followUpStatus: 'pending' as const,
+        followUpCompletedAt: '',
+        followUpCompletedBy: '',
+      };
+    }
+  }
+
   const preservedOriginalCreator =
     current.originalBookedBy ||
     resolveServerAppointmentBookedBy(current, db.appointments, db.hospitals);
 
+  const sanitizedBody = { ...req.body };
+  delete sanitizedBody.id;
+  delete sanitizedBody.hospitalId;
+  delete sanitizedBody.bookedBy;
+  delete sanitizedBody.bookedByUserId;
+  delete sanitizedBody.bookedByRole;
+  delete sanitizedBody.originalBookedBy;
+  delete sanitizedBody.originalBookedByUserId;
+  delete sanitizedBody.salespersonName;
+  delete sanitizedBody.salesPersonName;
+  delete sanitizedBody.acquireOpdMemberName;
+  delete sanitizedBody.createdBy;
+  delete sanitizedBody.followUpDate;
+  delete sanitizedBody.followUpTime;
+  delete sanitizedBody.nextFollowUpDate;
+  delete sanitizedBody.nextFollowUpTime;
+  delete sanitizedBody.followUpStatus;
+  delete sanitizedBody.followUpNotes;
+  delete sanitizedBody.followUpRemarks;
+  delete sanitizedBody.followUpCompletedAt;
+  delete sanitizedBody.followUpCompletedBy;
+  delete sanitizedBody.followUpHistory;
+
   db.appointments[aptIndex] = {
     ...current,
-    ...req.body,
+    ...sanitizedBody,
     id: current.id,
     hospitalId: current.hospitalId,
     bookedByUserId: current.bookedByUserId,
     status: newStatus,
     remarks: effectiveRemarks,
+    surgeryName: nextSurgeryName,
+    surgeryDate: nextSurgeryDate,
     confirmationStatus: req.body.confirmationStatus || current.confirmationStatus || 'Pending Confirmation',
     leadStatus: nextLeadStatus,
     bookedBy: current.bookedBy || preservedOriginalCreator,
     bookedByRole: current.bookedByRole || req.body.bookedByRole,
     originalBookedBy: preservedOriginalCreator,
     originalBookedByUserId: current.originalBookedByUserId || current.bookedByUserId,
+    ...(current.salespersonName ? { salespersonName: current.salespersonName } : {}),
+    ...(current.salesPersonName ? { salesPersonName: current.salesPersonName } : {}),
+    ...(current.acquireOpdMemberName ? { acquireOpdMemberName: current.acquireOpdMemberName } : {}),
     bookingDate: current.bookingDate || resolveServerBookingDate(current),
     ...(newStatus === 'Arrived' && !current.arrivedAt
       ? { arrivalDate: now.split('T')[0], arrivedAt: now }
@@ -3775,7 +5302,7 @@ app.put('/api/appointments/:id', requireAuth, (req: AuthenticatedRequest, res) =
           leadClosedBy: updatedBy,
         }
       : {}),
-    ...(newStatus === 'Package Proposal'
+    ...(newStatus === 'Package Proposal' || newStatus === 'Surgery Scheduled'
       ? {
           packageAmount: nextPackageAmount,
           packageRemarks: effectivePackageRemarks,
@@ -3801,6 +5328,7 @@ app.put('/api/appointments/:id', requireAuth, (req: AuthenticatedRequest, res) =
       : {}),
     surgeryBudget: nextPackageAmount,
     finalSurgeryAmount: nextFinalSurgeryAmount,
+    ...followUpHistoryPatch,
     statusHistory,
   };
 
@@ -3820,7 +5348,7 @@ app.put('/api/appointments/:id', requireAuth, (req: AuthenticatedRequest, res) =
       patientPatch.leadClosedAt = now;
       patientPatch.leadClosedBy = updatedBy;
     }
-    if (newStatus === 'Package Proposal') {
+    if (newStatus === 'Package Proposal' || newStatus === 'Surgery Scheduled') {
       patientPatch.packageAmount = nextPackageAmount;
       patientPatch.packageRemarks = effectivePackageRemarks;
       patientPatch.packageUpdatedAt = now;
@@ -3839,6 +5367,10 @@ app.put('/api/appointments/:id', requireAuth, (req: AuthenticatedRequest, res) =
   }
 
   saveDb();
+  await syncAppointmentStatusToSupabase(db.appointments[aptIndex]);
+  if (latestFollowUpEntry) {
+    await syncSalesFollowUpToSupabase(db.appointments[aptIndex], latestFollowUpEntry);
+  }
   res.json(db.appointments[aptIndex]);
 });
 
@@ -4173,6 +5705,7 @@ app.get('/api/admin/arrived-patients', requireAuth, (req: AuthenticatedRequest, 
         'arrived',
         'medication done',
         'package proposal',
+        'surgery recommended',
         'surgery scheduled',
         'follow-up surgery',
         'surgery completed',
@@ -4279,112 +5812,933 @@ app.get('/api/admin/global-patients', requireAuth, (req: AuthenticatedRequest, r
   ) {
     return res.status(403).json({ error: 'Cannot view patient registry from another hospital.' });
   }
-  const allApts = db.appointments as any[];
-  const allPatients = db.patients as any[];
-  const allHospitals = db.hospitals as any[];
 
-  const seenIds = new Set<string>();
-  const seenMobiles = new Set<string>();
-  const uniquePatients: any[] = [];
-
-  for (const pat of allPatients) {
-    const idKey = String(pat.caseNumber || pat.patientId || '').trim().toLowerCase();
-    const mobKey = String(pat.mobile || '').replace(/\s+/g, '').toLowerCase();
-    if ((idKey && seenIds.has(idKey)) || (mobKey && seenMobiles.has(mobKey))) {
-      continue;
+  const allApts = (db.appointments as any[]).filter((a) => {
+    if (isHospitalScopedRole(user.role)) {
+      return a.hospitalId === user.hospitalId;
     }
-    if (idKey) seenIds.add(idKey);
-    if (mobKey) seenMobiles.add(mobKey);
-    uniquePatients.push(pat);
+    if (hospitalId && hospitalId !== 'All') {
+      return a.hospitalId === String(hospitalId);
+    }
+    return true;
+  });
+
+  const allPatients = (db.patients as any[]).filter((p) => {
+    if (isHospitalScopedRole(user.role)) {
+      return !p.hospitalId || p.hospitalId === user.hospitalId;
+    }
+    if (hospitalId && hospitalId !== 'All') {
+      return !p.hospitalId || p.hospitalId === String(hospitalId);
+    }
+    return true;
+  });
+
+  const allHospitals = db.hospitals as any[];
+  const coveredAppointmentIds = new Set<string>();
+  const rows: any[] = [];
+
+  // 1. Process every appointment as an independent entry
+  for (const apt of allApts) {
+    if (coveredAppointmentIds.has(apt.id)) continue;
+    coveredAppointmentIds.add(apt.id);
+
+    const normMob = String(apt.patientMobile || '').trim().toLowerCase();
+    const pat =
+      allPatients.find(
+        (p) =>
+          (apt.patientId && (p.patientId === apt.patientId || p.caseNumber === apt.patientId)) ||
+          (normMob && String(p.mobile || '').trim().toLowerCase() === normMob)
+      ) || null;
+
+    const patientSameApts = (db.appointments as any[]).filter(
+      (c) =>
+        (apt.patientId && c.patientId === apt.patientId) ||
+        (normMob && String(c.patientMobile || '').trim().toLowerCase() === normMob)
+    );
+
+    const isRevisit =
+      Boolean(apt.isRevisit || apt.previousAppointmentId) || patientSameApts.length > 1;
+    const bookedBy = resolveServerAppointmentBookedBy(apt, db.appointments as any[], allHospitals, pat);
+    const bDate = resolveServerBookingDate(apt, pat);
+    const hosp = allHospitals.find((h) => h.id === apt.hospitalId);
+
+    rows.push({
+      id: apt.id,
+      appointmentId: apt.id,
+      patientRecordId: pat?.id || '',
+      bookedByUserId: apt.bookedByUserId || '',
+      canEdit: canUserEditAppointment(user, apt),
+      patientId: pat?.caseNumber || pat?.patientId || apt.patientId || '',
+      patientName: pat?.name || apt.patientName || '',
+      patientMobile: pat?.mobile || apt.patientMobile || '',
+      hospitalId: apt.hospitalId || '',
+      hospitalName: hosp?.name || 'Unknown Hospital',
+      bookedBy,
+      bookedByRole: apt.bookedByRole || '',
+      bookingDate: bDate,
+      appointmentDate: apt.appointmentDate || '',
+      appointmentTime: apt.appointmentTime || '',
+      visitType: isRevisit ? 'Revisit' : 'New',
+      currentStatus: apt.status || 'Scheduled',
+      totalVisits: Math.max(1, patientSameApts.length),
+    });
   }
 
-  const rows = uniquePatients
-    .map((pat) => {
-      const normMob = String(pat.mobile || '').trim().toLowerCase();
-      const patAptsAll = allApts
-        .filter(
-          (a) =>
-            (pat.patientId && a.patientId === pat.patientId) ||
-            (normMob && String(a.patientMobile || '').trim().toLowerCase() === normMob)
-        )
-        .sort((a, b) =>
-          String(b.appointmentDate || b.createdAt || '').localeCompare(
-            String(a.appointmentDate || a.createdAt || '')
-          )
-        );
-      const patApts = isHospitalScopedRole(user.role)
-        ? patAptsAll.filter((a) => a.hospitalId === user.hospitalId)
-        : patAptsAll;
-      const latestApt = patApts[0] || null;
-      const effectiveHospitalId = latestApt?.hospitalId || pat.hospitalId || '';
-      const hosp = allHospitals.find((h) => h.id === effectiveHospitalId);
-      const isRevisit =
-        patApts.length > 1 ||
-        patApts.some((a) => Boolean(a.isRevisit || a.previousAppointmentId));
-      const bookedBy = resolveServerAppointmentBookedBy(latestApt, allApts, allHospitals, pat);
-      const bDate = resolveServerBookingDate(latestApt, pat);
-      const currentStatus = latestApt?.status || (pat.registrationCompleted ? 'Arrived' : 'Scheduled');
+  // 2. Also include any patient with zero appointments
+  const processedPatientIds = new Set<string>();
+  for (const apt of allApts) {
+    const normMob = String(apt.patientMobile || '').trim().toLowerCase();
+    const p = allPatients.find(
+      (pr) =>
+        (apt.patientId && (pr.patientId === apt.patientId || pr.caseNumber === apt.patientId)) ||
+        (normMob && String(pr.mobile || '').trim().toLowerCase() === normMob)
+    );
+    if (p) processedPatientIds.add(p.id || p.patientId);
+  }
 
-      return {
-        id: pat.id || pat.patientId,
-        patientRecordId: pat.id,
-        appointmentId: latestApt?.id || pat.appointmentId || '',
-        bookedByUserId: latestApt?.bookedByUserId || '',
-        canEdit: canUserEditPatientRecord(user, pat, patAptsAll),
-        patientId: pat.caseNumber || pat.patientId || '',
-        patientName: pat.name || '',
-        patientMobile: pat.mobile || '',
-        hospitalId: effectiveHospitalId,
-        hospitalName: hosp?.name || 'Unassigned',
-        bookedBy,
-        bookedByRole: latestApt?.bookedByRole || pat.bookedByRole || '',
-        bookingDate: bDate,
-        appointmentDate: latestApt?.appointmentDate || '',
-        appointmentTime: latestApt?.appointmentTime || '',
-        visitType: isRevisit ? 'Revisit' : 'New',
-        currentStatus,
-        totalVisits: patApts.length,
-      };
-    })
-    .filter((row) => {
-      if (isHospitalScopedRole(user.role) && row.hospitalId !== user.hospitalId) {
-        return false;
-      }
-      if (hospitalId && hospitalId !== 'All' && row.hospitalId !== String(hospitalId)) {
-        return false;
-      }
-      if (appointmentDate && row.appointmentDate !== String(appointmentDate)) {
-        return false;
-      }
-      if (bookingDate && row.bookingDate !== String(bookingDate)) {
-        return false;
-      }
-      if (visitType && visitType !== 'All' && row.visitType !== String(visitType)) {
-        return false;
-      }
-      if (status && status !== 'All' && row.currentStatus !== String(status)) {
-        return false;
-      }
-      if (search) {
-        const q = String(search).trim().toLowerCase();
-        const hay = [
-          row.patientId,
-          row.patientName,
-          row.patientMobile,
-          row.hospitalName,
-          row.bookedBy,
-          row.bookingDate,
-          row.appointmentDate,
-          row.currentStatus,
-        ];
-        if (!hay.some((v) => String(v || '').toLowerCase().includes(q))) {
-          return false;
-        }
-      }
-      return true;
+  for (const pat of allPatients) {
+    const patKey = pat.id || pat.patientId;
+    if (processedPatientIds.has(patKey)) continue;
+    processedPatientIds.add(patKey);
+
+    const effectiveHospitalId = pat.hospitalId || '';
+    if (isHospitalScopedRole(user.role) && effectiveHospitalId && effectiveHospitalId !== user.hospitalId) {
+      continue;
+    }
+    const hosp = allHospitals.find((h) => h.id === effectiveHospitalId);
+
+    rows.push({
+      id: pat.id || pat.patientId,
+      appointmentId: '',
+      patientRecordId: pat.id || '',
+      bookedByUserId: pat.bookedByUserId || '',
+      canEdit: canUserEditPatientRecord(user, pat, []),
+      patientId: pat.caseNumber || pat.patientId || '',
+      patientName: pat.name || '',
+      patientMobile: pat.mobile || '',
+      hospitalId: effectiveHospitalId,
+      hospitalName: hosp?.name || 'Unassigned',
+      bookedBy: pat.bookedBy || 'System',
+      bookedByRole: pat.bookedByRole || 'front_desk',
+      bookingDate: pat.createdAt || '',
+      appointmentDate: '',
+      appointmentTime: '',
+      visitType: 'New',
+      currentStatus: 'Scheduled',
+      totalVisits: 0,
     });
+  }
 
-  res.json(rows);
+  const filtered = rows.filter((row) => {
+    if (appointmentDate && row.appointmentDate !== String(appointmentDate)) {
+      return false;
+    }
+    if (bookingDate && row.bookingDate !== String(bookingDate)) {
+      return false;
+    }
+    if (visitType && visitType !== 'All' && row.visitType !== String(visitType)) {
+      return false;
+    }
+    if (status && status !== 'All' && row.currentStatus !== String(status)) {
+      return false;
+    }
+    if (search) {
+      const q = String(search).trim().toLowerCase();
+      const hay = [
+        row.patientId,
+        row.patientName,
+        row.patientMobile,
+        row.hospitalName,
+        row.bookedBy,
+        row.bookingDate,
+        row.appointmentDate,
+        row.currentStatus,
+      ];
+      if (!hay.some((v) => String(v || '').toLowerCase().includes(q))) {
+        return false;
+      }
+    }
+    return true;
+  });
+
+  res.json(filtered);
+});
+
+async function syncSalesFollowUpToSupabase(appointment: any, latestEntry?: any) {
+  if (!supabaseAdmin || !appointment?.id) return;
+  try {
+    await supabaseAdmin
+      .from('hms_appointments')
+      .update({
+        follow_up_date: appointment.followUpDate || null,
+        follow_up_time: appointment.followUpTime || null,
+        next_follow_up_date: appointment.nextFollowUpDate || null,
+        next_follow_up_time: appointment.nextFollowUpTime || null,
+        last_follow_up_date: appointment.lastFollowUpDate || null,
+        last_follow_up_time: appointment.lastFollowUpTime || null,
+        follow_up_remarks: appointment.followUpRemarks || null,
+        follow_up_notes: appointment.followUpNotes || null,
+        follow_up_conversation_notes: appointment.followUpConversationNotes || null,
+        follow_up_status: appointment.followUpStatus || 'pending',
+        follow_up_completed_at: appointment.followUpCompletedAt || null,
+        follow_up_completed_by: appointment.followUpCompletedBy || null,
+        follow_up_history: appointment.followUpHistory || [],
+        status_history: appointment.statusHistory || [],
+      })
+      .eq('id', appointment.id);
+  } catch {
+    // Non-blocking fallback when remote table/columns are not yet migrated
+  }
+  if (latestEntry?.id) {
+    try {
+      await supabaseAdmin.from('hms_sales_followups').upsert(
+        {
+          id: latestEntry.id,
+          appointment_id: appointment.id,
+          patient_id: appointment.patientId,
+          hospital_id: appointment.hospitalId,
+          follow_up_date: latestEntry.followUpDate || null,
+          follow_up_time: latestEntry.followUpTime || null,
+          remarks: latestEntry.remarks || '',
+          conversation_notes: latestEntry.conversationNotes || '',
+          next_follow_up_date: latestEntry.nextFollowUpDate || null,
+          next_follow_up_time: latestEntry.nextFollowUpTime || null,
+          status: latestEntry.status || 'pending',
+          completed_at: latestEntry.completedAt || null,
+          completed_by: latestEntry.completedBy || null,
+          created_by: latestEntry.createdBy || '',
+          created_by_user_id: latestEntry.createdByUserId || null,
+          updated_at: latestEntry.updatedAt || latestEntry.createdAt,
+        },
+        { onConflict: 'id' }
+      );
+    } catch {
+      // Non-blocking when optional followups table is not provisioned remotely
+    }
+  }
+}
+
+function isValidIsoDateString(value: string): boolean {
+  return /^\d{4}-\d{2}-\d{2}$/.test(value);
+}
+
+// Unified Role-Scoped Pending Follow-Ups API (Front Desk, Hospital Admin, Sales, Master Admin)
+app.get('/api/follow-ups/pending', requireAuth, (req: AuthenticatedRequest, res) => {
+  const user = req.authUser!;
+  const now = new Date();
+  const todayDate = getLocalIsoDate(now);
+  const hospitalMap = new Map((db.hospitals as any[]).map((h) => [h.id, h.name]));
+  const visibleApts = (db.appointments as any[]).filter((a) => canUserAccessAppointment(user, a));
+
+  const enrich = (apt: any) => ({
+    ...apt,
+    hospitalName: hospitalMap.get(apt.hospitalId) || 'Unknown Hospital',
+    dueState: getFollowUpDueState(apt, now),
+  });
+
+  const dueAndOverdue = visibleApts
+    .filter((apt) => {
+      const st = getFollowUpDueState(apt, now);
+      return st === 'overdue' || st === 'due';
+    })
+    .sort((a, b) => {
+      const stA = getFollowUpDueState(a, now);
+      const stB = getFollowUpDueState(b, now);
+      if (stA !== stB) return stA === 'overdue' ? -1 : 1;
+      return compareFollowUpsChronologically(a, b);
+    })
+    .map(enrich);
+
+  const scheduled = visibleApts
+    .filter((apt) => getFollowUpDueState(apt, now) === 'scheduled')
+    .sort(compareFollowUpsChronologically)
+    .map(enrich);
+
+  const completed = visibleApts
+    .filter(
+      (apt) =>
+        apt.followUpStatus === 'completed' &&
+        Boolean(
+          apt.followUpCompletedAt ||
+            apt.lastFollowUpDate ||
+            (Array.isArray(apt.followUpHistory) && apt.followUpHistory.length > 0)
+        )
+    )
+    .sort((a, b) =>
+      String(b.followUpCompletedAt || b.lastFollowUpDate || '').localeCompare(
+        String(a.followUpCompletedAt || a.lastFollowUpDate || '')
+      )
+    )
+    .map(enrich);
+
+  res.json({
+    nowIso: now.toISOString(),
+    todayDate,
+    counts: {
+      overdue: dueAndOverdue.filter((a) => a.dueState === 'overdue').length,
+      due: dueAndOverdue.filter((a) => a.dueState === 'due').length,
+      actionablePending: dueAndOverdue.length,
+      scheduled: scheduled.length,
+      completed: completed.length,
+    },
+    dueAndOverdue,
+    scheduled,
+    completed,
+  });
+});
+
+// Complete an active Follow-Up without duplicating entries or altering workflow stage
+app.post('/api/follow-ups/:appointmentId/complete', requireAuth, async (req: AuthenticatedRequest, res) => {
+  const user = req.authUser!;
+  const { appointmentId } = req.params;
+  const aptIndex = (db.appointments as any[]).findIndex((a) => a.id === appointmentId);
+  if (aptIndex === -1) {
+    return res.status(404).json({ error: 'Appointment record not found.' });
+  }
+  const current = (db.appointments as any[])[aptIndex];
+  if (!canUserAccessAppointment(user, current)) {
+    return res.status(403).json({ error: 'Access denied for updating this follow-up.' });
+  }
+
+  const remarks = String(
+    req.body?.remarks ?? current.followUpNotes ?? current.followUpRemarks ?? ''
+  ).trim();
+  const conversationNotes = String(
+    req.body?.conversationNotes ?? current.followUpConversationNotes ?? ''
+  ).trim();
+  const todayDate = getLocalIsoDate();
+  const now = new Date().toISOString();
+
+  const prevHistory = Array.isArray(current.followUpHistory)
+    ? closeOpenFollowUpHistoryEntries(current.followUpHistory, now, user.name)
+    : [];
+
+  let latestEntry = prevHistory[prevHistory.length - 1];
+  if (!latestEntry) {
+    latestEntry = {
+      id: `sfu-${crypto.randomUUID()}`,
+      appointmentId: current.id,
+      followUpDate: current.nextFollowUpDate || current.followUpDate || todayDate,
+      followUpTime: current.nextFollowUpTime || current.followUpTime || '10:00 AM',
+      remarks: remarks || 'Follow-up completed',
+      conversationNotes,
+      nextFollowUpDate: '',
+      nextFollowUpTime: '',
+      status: 'completed',
+      completedAt: now,
+      completedBy: user.name,
+      createdAt: now,
+      createdBy: user.name,
+      createdByUserId: user.id,
+    };
+    prevHistory.push(latestEntry);
+  } else {
+    latestEntry = {
+      ...latestEntry,
+      ...(remarks ? { remarks } : {}),
+      ...(conversationNotes ? { conversationNotes } : {}),
+      status: 'completed',
+      completedAt: now,
+      completedBy: user.name,
+      updatedAt: now,
+      updatedBy: user.name,
+    };
+    prevHistory[prevHistory.length - 1] = latestEntry;
+  }
+
+  const resolvedConfirmationStatus =
+    String(req.body?.confirmationStatus || '').trim() || 'Confirmed';
+
+  const prevStatusHistory = Array.isArray(current.statusHistory) ? [...current.statusHistory] : [];
+  prevStatusHistory.push({
+    status: current.status,
+    confirmationStatus: resolvedConfirmationStatus,
+    actionType: 'followup_complete',
+    timestamp: now,
+    updatedBy: user.name,
+    remarks: `Follow-up confirmed & completed${remarks ? `: ${remarks}` : ''}`,
+  });
+
+  const preservedOriginalCreator =
+    current.originalBookedBy ||
+    resolveServerAppointmentBookedBy(current, db.appointments, db.hospitals);
+
+  const updated = {
+    ...current,
+    bookedBy: current.bookedBy || preservedOriginalCreator,
+    originalBookedBy: preservedOriginalCreator,
+    originalBookedByUserId: current.originalBookedByUserId || current.bookedByUserId,
+    confirmationStatus: resolvedConfirmationStatus,
+    confirmationTimestamp: now,
+    confirmedBy: user.name,
+    lastFollowUpDate: todayDate,
+    lastFollowUpTime: latestEntry.followUpTime || current.lastFollowUpTime || '',
+    followUpRemarks: remarks || current.followUpRemarks || '',
+    followUpNotes: remarks || current.followUpNotes || '',
+    followUpConversationNotes: conversationNotes,
+    nextFollowUpDate: '',
+    nextFollowUpTime: '',
+    followUpDate: '',
+    followUpTime: '',
+    followUpStatus: 'completed' as const,
+    followUpCompletedAt: now,
+    followUpCompletedBy: user.name,
+    followUpHistory: prevHistory,
+    statusHistory: prevStatusHistory,
+  };
+
+  (db.appointments as any[])[aptIndex] = updated;
+  saveDb();
+  await syncAppointmentStatusToSupabase(updated);
+  await syncSalesFollowUpToSupabase(updated, latestEntry);
+  res.json(updated);
+});
+
+// Mark a Follow-Up as RNR (Ring No Response) — keeps follow-up pending so it stays visible
+app.post('/api/follow-ups/:appointmentId/rnr', requireAuth, async (req: AuthenticatedRequest, res) => {
+  const user = req.authUser!;
+  const { appointmentId } = req.params;
+  const aptIndex = (db.appointments as any[]).findIndex((a) => a.id === appointmentId);
+  if (aptIndex === -1) {
+    return res.status(404).json({ error: 'Appointment record not found.' });
+  }
+  const current = (db.appointments as any[])[aptIndex];
+  if (!canUserAccessAppointment(user, current)) {
+    return res.status(403).json({ error: 'Access denied for updating this follow-up.' });
+  }
+
+  const todayDate = getLocalIsoDate();
+  const now = new Date().toISOString();
+  const noteInput = String(req.body?.notes ?? req.body?.remarks ?? '').trim();
+  const preservedFollowUpDate =
+    String(current.nextFollowUpDate || current.followUpDate || '').trim().slice(0, 10) ||
+    String(current.appointmentDate || '').trim().slice(0, 10) ||
+    todayDate;
+  const preservedFollowUpTime = String(current.nextFollowUpTime || current.followUpTime || '').trim();
+  const existingNotes = String(current.followUpNotes || current.followUpRemarks || '').trim();
+  const nextFollowUpNotes = noteInput || existingNotes || 'RNR (Ring No Response) — Follow-up still pending';
+  const attemptNote = noteInput || 'Marked RNR (Ring No Response) — kept pending for follow-up';
+
+  const prevHistory = Array.isArray(current.followUpHistory) ? [...current.followUpHistory] : [];
+  const rnrEntry = {
+    id: `sfu-${crypto.randomUUID()}`,
+    appointmentId: current.id,
+    followUpDate: todayDate,
+    followUpTime: preservedFollowUpTime || '10:00 AM',
+    remarks: noteInput || existingNotes || 'RNR (Ring No Response)',
+    conversationNotes: String(current.followUpConversationNotes || '').trim(),
+    nextFollowUpDate: preservedFollowUpDate,
+    nextFollowUpTime: preservedFollowUpTime,
+    status: 'pending' as const,
+    createdAt: now,
+    createdBy: user.name,
+    createdByUserId: user.id,
+  };
+  prevHistory.push(rnrEntry);
+
+  const prevStatusHistory = Array.isArray(current.statusHistory) ? [...current.statusHistory] : [];
+  prevStatusHistory.push({
+    status: current.status,
+    confirmationStatus: 'RNR',
+    actionType: 'followup_rnr',
+    timestamp: now,
+    updatedBy: user.name,
+    remarks: attemptNote,
+  });
+
+  const preservedOriginalCreator =
+    current.originalBookedBy ||
+    resolveServerAppointmentBookedBy(current, db.appointments, db.hospitals);
+
+  const updated = {
+    ...current,
+    bookedBy: current.bookedBy || preservedOriginalCreator,
+    originalBookedBy: preservedOriginalCreator,
+    originalBookedByUserId: current.originalBookedByUserId || current.bookedByUserId,
+    confirmationStatus: 'RNR' as const,
+    confirmationTimestamp: now,
+    confirmedBy: user.name,
+    confirmationNotes: attemptNote,
+    lastFollowUpDate: todayDate,
+    lastFollowUpTime: preservedFollowUpTime || current.lastFollowUpTime || '',
+    followUpDate: preservedFollowUpDate,
+    nextFollowUpDate: preservedFollowUpDate,
+    followUpTime: preservedFollowUpTime,
+    nextFollowUpTime: preservedFollowUpTime,
+    followUpRemarks: nextFollowUpNotes,
+    followUpNotes: nextFollowUpNotes,
+    followUpStatus: 'pending' as const,
+    followUpCompletedAt: '',
+    followUpCompletedBy: '',
+    followUpHistory: prevHistory,
+    statusHistory: prevStatusHistory,
+  };
+
+  (db.appointments as any[])[aptIndex] = updated;
+  saveDb();
+  await syncAppointmentStatusToSupabase(updated);
+  await syncSalesFollowUpToSupabase(updated, rnrEntry);
+  res.json(updated);
+});
+
+// Reschedule a Follow-Up cleanly: replaces previous pending item without duplicates
+app.post('/api/follow-ups/:appointmentId/reschedule', requireAuth, async (req: AuthenticatedRequest, res) => {
+  const user = req.authUser!;
+  const { appointmentId } = req.params;
+  const aptIndex = (db.appointments as any[]).findIndex((a) => a.id === appointmentId);
+  if (aptIndex === -1) {
+    return res.status(404).json({ error: 'Appointment record not found.' });
+  }
+  const current = (db.appointments as any[])[aptIndex];
+  if (!canUserAccessAppointment(user, current)) {
+    return res.status(403).json({ error: 'Access denied for rescheduling this follow-up.' });
+  }
+
+  const nextDate = String(req.body?.followUpDate ?? req.body?.nextFollowUpDate ?? '')
+    .trim()
+    .slice(0, 10);
+  const nextTime = String(req.body?.followUpTime ?? req.body?.nextFollowUpTime ?? '').trim();
+  const notes = String(
+    req.body?.notes ?? req.body?.followUpNotes ?? req.body?.remarks ?? ''
+  ).trim();
+
+  if (!isValidIsoDateString(nextDate)) {
+    return res.status(400).json({ error: 'Follow-Up Date is required (YYYY-MM-DD).' });
+  }
+  if (!nextTime || !parseFollowUpTimeParts(nextTime)) {
+    return res.status(400).json({ error: 'Follow-Up Time is required.' });
+  }
+  if (!notes) {
+    return res.status(400).json({ error: 'Follow-Up Notes are required.' });
+  }
+
+  const todayDate = getLocalIsoDate();
+  const now = new Date().toISOString();
+  const prevHistory = Array.isArray(current.followUpHistory)
+    ? closeOpenFollowUpHistoryEntries(current.followUpHistory, now, user.name)
+    : [];
+
+  const newEntry = {
+    id: `sfu-${crypto.randomUUID()}`,
+    appointmentId: current.id,
+    followUpDate: todayDate,
+    followUpTime: nextTime,
+    remarks: notes,
+    conversationNotes: String(req.body?.conversationNotes ?? current.followUpConversationNotes ?? '').trim(),
+    nextFollowUpDate: nextDate,
+    nextFollowUpTime: nextTime,
+    status: 'pending' as const,
+    createdAt: now,
+    createdBy: user.name,
+    createdByUserId: user.id,
+  };
+  prevHistory.push(newEntry);
+
+  const nextConfirmationStatus =
+    current.confirmationStatus === 'RNR'
+      ? 'Pending Confirmation'
+      : current.confirmationStatus || 'Pending Confirmation';
+
+  const prevStatusHistory = Array.isArray(current.statusHistory) ? [...current.statusHistory] : [];
+  prevStatusHistory.push({
+    status: current.status,
+    confirmationStatus: nextConfirmationStatus,
+    actionType: 'followup_reschedule',
+    timestamp: now,
+    updatedBy: user.name,
+    remarks: `Follow-up rescheduled to ${nextDate} at ${nextTime}: ${notes}`,
+  });
+
+  const preservedOriginalCreator =
+    current.originalBookedBy ||
+    resolveServerAppointmentBookedBy(current, db.appointments, db.hospitals);
+
+  const updated = {
+    ...current,
+    bookedBy: current.bookedBy || preservedOriginalCreator,
+    originalBookedBy: preservedOriginalCreator,
+    originalBookedByUserId: current.originalBookedByUserId || current.bookedByUserId,
+    confirmationStatus: nextConfirmationStatus,
+    lastFollowUpDate: todayDate,
+    lastFollowUpTime: nextTime,
+    followUpRemarks: notes,
+    followUpNotes: notes,
+    remarks: current.status === 'Follow Up' ? notes : current.remarks,
+    nextFollowUpDate: nextDate,
+    nextFollowUpTime: nextTime,
+    followUpDate: nextDate,
+    followUpTime: nextTime,
+    followUpStatus: 'pending' as const,
+    followUpCompletedAt: '',
+    followUpCompletedBy: '',
+    followUpHistory: prevHistory,
+    statusHistory: prevStatusHistory,
+  };
+
+  (db.appointments as any[])[aptIndex] = updated;
+  saveDb();
+  await syncAppointmentStatusToSupabase(updated);
+  await syncSalesFollowUpToSupabase(updated, newEntry);
+  res.json(updated);
+});
+
+// Sales Pending Follow-Ups: list + summary scoped strictly to authenticated salesperson (or Admin)
+app.get('/api/sales/follow-ups', requireAuth, (req: AuthenticatedRequest, res) => {
+  const user = req.authUser!;
+  if (user.role !== 'sales' && user.role !== 'admin') {
+    return res.status(403).json({ error: 'Access denied to Sales Pending Follow-Ups.' });
+  }
+  const now = new Date();
+  const todayDate = getLocalIsoDate(now);
+  const visibleApts = (db.appointments as any[]).filter((a) => canUserAccessAppointment(user, a));
+  const pendingList = getSalesPendingFollowUpAppointments(visibleApts, todayDate, now);
+  const summary = computeSalesFollowUpSummary(visibleApts, todayDate, now);
+  res.json({
+    todayDate,
+    summary,
+    appointments: pendingList,
+  });
+});
+
+// Add Follow-Up entry for a Sales-owned (or Admin) appointment
+app.post('/api/sales/follow-ups/:appointmentId', requireAuth, async (req: AuthenticatedRequest, res) => {
+  const user = req.authUser!;
+  if (user.role !== 'sales' && user.role !== 'admin') {
+    return res.status(403).json({ error: 'Only authorized Sales or Admin accounts can log follow-ups.' });
+  }
+  const { appointmentId } = req.params;
+  const aptIndex = (db.appointments as any[]).findIndex((a) => a.id === appointmentId);
+  if (aptIndex === -1) {
+    return res.status(404).json({ error: 'Appointment record not found.' });
+  }
+  const current = (db.appointments as any[])[aptIndex];
+  if (!canUserAccessAppointment(user, current)) {
+    return res.status(403).json({ error: 'Access denied: you can only manage follow-ups for your own leads.' });
+  }
+
+  const followUpDate = String(req.body?.followUpDate || '').trim().slice(0, 10);
+  const followUpTime = String(req.body?.followUpTime || '').trim();
+  const remarks = String(req.body?.remarks || '').trim();
+  const conversationNotes = String(req.body?.conversationNotes || '').trim();
+  const nextFollowUpDateRaw = String(req.body?.nextFollowUpDate || '').trim();
+  const nextFollowUpDate = nextFollowUpDateRaw ? nextFollowUpDateRaw.slice(0, 10) : '';
+  const nextFollowUpTime = String(req.body?.nextFollowUpTime || '').trim();
+
+  if (!isValidIsoDateString(followUpDate)) {
+    return res.status(400).json({ error: 'Follow-Up Date is required (YYYY-MM-DD).' });
+  }
+  if (!followUpTime) {
+    return res.status(400).json({ error: 'Follow-Up Time is required.' });
+  }
+  if (!remarks) {
+    return res.status(400).json({ error: 'Follow-Up Remarks are required.' });
+  }
+  if (nextFollowUpDate && !isValidIsoDateString(nextFollowUpDate)) {
+    return res.status(400).json({ error: 'Next Follow-Up Date must be valid (YYYY-MM-DD).' });
+  }
+
+  const now = new Date().toISOString();
+  const existingNextDate =
+    current.followUpStatus !== 'completed'
+      ? String(current.nextFollowUpDate || current.followUpDate || '').trim().slice(0, 10)
+      : '';
+  const effectiveNextDate = nextFollowUpDate || existingNextDate;
+  const effectiveNextTime = nextFollowUpDate
+    ? nextFollowUpTime
+    : existingNextDate
+      ? nextFollowUpTime || String(current.nextFollowUpTime || current.followUpTime || '').trim()
+      : '';
+  const entryStatus: 'pending' | 'completed' = effectiveNextDate ? 'pending' : 'completed';
+  const entry = {
+    id: `sfu-${crypto.randomUUID()}`,
+    appointmentId: current.id,
+    followUpDate,
+    followUpTime,
+    remarks,
+    conversationNotes,
+    nextFollowUpDate: effectiveNextDate,
+    nextFollowUpTime: effectiveNextTime,
+    status: entryStatus,
+    ...(entryStatus === 'completed' ? { completedAt: now, completedBy: user.name } : {}),
+    createdAt: now,
+    createdBy: user.name,
+    createdByUserId: user.id,
+  };
+
+  const prevHistory = Array.isArray(current.followUpHistory)
+    ? closeOpenFollowUpHistoryEntries(current.followUpHistory, now, user.name)
+    : [];
+  prevHistory.push(entry);
+
+  const prevStatusHistory = Array.isArray(current.statusHistory) ? [...current.statusHistory] : [];
+  prevStatusHistory.push({
+    status: current.status,
+    confirmationStatus: current.confirmationStatus || 'Pending Confirmation',
+    actionType: 'sales_followup',
+    timestamp: now,
+    updatedBy: user.name,
+    remarks: effectiveNextDate
+      ? `Follow-up logged (${followUpDate} ${followUpTime}): ${remarks} — Next follow-up: ${effectiveNextDate}${effectiveNextTime ? ` ${effectiveNextTime}` : ''}`
+      : `Follow-up logged & completed (${followUpDate} ${followUpTime}): ${remarks}`,
+  });
+
+  const updated = {
+    ...current,
+    lastFollowUpDate: followUpDate,
+    lastFollowUpTime: followUpTime,
+    followUpRemarks: remarks,
+    followUpNotes: remarks,
+    followUpConversationNotes: conversationNotes,
+    nextFollowUpDate: effectiveNextDate,
+    nextFollowUpTime: effectiveNextTime,
+    followUpDate: effectiveNextDate,
+    followUpTime: effectiveNextTime,
+    followUpStatus: entryStatus,
+    followUpCompletedAt: entryStatus === 'completed' ? now : '',
+    followUpCompletedBy: entryStatus === 'completed' ? user.name : '',
+    followUpHistory: prevHistory,
+    statusHistory: prevStatusHistory,
+  };
+
+  (db.appointments as any[])[aptIndex] = updated;
+  saveDb();
+  await syncSalesFollowUpToSupabase(updated, entry);
+  res.json(updated);
+});
+
+// Edit Follow-Up entry for a Sales-owned (or Admin) appointment
+app.put('/api/sales/follow-ups/:appointmentId', requireAuth, async (req: AuthenticatedRequest, res) => {
+  const user = req.authUser!;
+  if (user.role !== 'sales' && user.role !== 'admin') {
+    return res.status(403).json({ error: 'Only authorized Sales or Admin accounts can edit follow-ups.' });
+  }
+  const { appointmentId } = req.params;
+  const aptIndex = (db.appointments as any[]).findIndex((a) => a.id === appointmentId);
+  if (aptIndex === -1) {
+    return res.status(404).json({ error: 'Appointment record not found.' });
+  }
+  const current = (db.appointments as any[])[aptIndex];
+  if (!canUserAccessAppointment(user, current)) {
+    return res.status(403).json({ error: 'Access denied: you can only edit follow-ups for your own leads.' });
+  }
+
+  const entryId = String(req.body?.entryId || '').trim();
+  const followUpDate = String(req.body?.followUpDate || '').trim().slice(0, 10);
+  const followUpTime = String(req.body?.followUpTime || '').trim();
+  const remarks = String(req.body?.remarks || '').trim();
+  const conversationNotes = String(req.body?.conversationNotes || '').trim();
+  const nextFollowUpDateRaw = String(req.body?.nextFollowUpDate || '').trim();
+  const nextFollowUpDate = nextFollowUpDateRaw ? nextFollowUpDateRaw.slice(0, 10) : '';
+  const nextFollowUpTime = String(req.body?.nextFollowUpTime ?? current.nextFollowUpTime ?? '').trim();
+
+  if (followUpDate && !isValidIsoDateString(followUpDate)) {
+    return res.status(400).json({ error: 'Follow-Up Date must be valid (YYYY-MM-DD).' });
+  }
+  if (!remarks) {
+    return res.status(400).json({ error: 'Follow-Up Remarks are required.' });
+  }
+  if (nextFollowUpDate && !isValidIsoDateString(nextFollowUpDate)) {
+    return res.status(400).json({ error: 'Next Follow-Up Date must be valid (YYYY-MM-DD).' });
+  }
+
+  const now = new Date().toISOString();
+  const markCompleted = req.body?.markCompleted === true;
+  const existingNextDate =
+    !markCompleted && current.followUpStatus !== 'completed'
+      ? String(current.nextFollowUpDate || current.followUpDate || '').trim().slice(0, 10)
+      : '';
+  const effectiveNextDate = markCompleted ? '' : nextFollowUpDate || existingNextDate;
+  const effectiveNextTime = markCompleted
+    ? ''
+    : nextFollowUpDate
+      ? nextFollowUpTime
+      : existingNextDate
+        ? nextFollowUpTime || String(current.nextFollowUpTime || current.followUpTime || '').trim()
+        : '';
+  const entryStatus: 'pending' | 'completed' = effectiveNextDate ? 'pending' : 'completed';
+  const prevHistory = Array.isArray(current.followUpHistory) ? [...current.followUpHistory] : [];
+
+  const targetIdx = entryId ? prevHistory.findIndex((e: any) => e.id === entryId) : prevHistory.length - 1;
+  let updatedEntry: any;
+
+  if (targetIdx !== -1 && prevHistory[targetIdx]) {
+    updatedEntry = {
+      ...prevHistory[targetIdx],
+      followUpDate: followUpDate || prevHistory[targetIdx].followUpDate || getLocalIsoDate(),
+      followUpTime: followUpTime || prevHistory[targetIdx].followUpTime || '10:00 AM',
+      remarks,
+      conversationNotes,
+      nextFollowUpDate: effectiveNextDate,
+      nextFollowUpTime: effectiveNextTime,
+      status: entryStatus,
+      ...(entryStatus === 'completed'
+        ? { completedAt: now, completedBy: user.name }
+        : { completedAt: '', completedBy: '' }),
+      updatedAt: now,
+      updatedBy: user.name,
+    };
+    prevHistory[targetIdx] = updatedEntry;
+  } else {
+    updatedEntry = {
+      id: `sfu-${crypto.randomUUID()}`,
+      appointmentId: current.id,
+      followUpDate: followUpDate || current.lastFollowUpDate || getLocalIsoDate(),
+      followUpTime: followUpTime || current.lastFollowUpTime || '10:00 AM',
+      remarks,
+      conversationNotes,
+      nextFollowUpDate: effectiveNextDate,
+      nextFollowUpTime: effectiveNextTime,
+      status: entryStatus,
+      ...(entryStatus === 'completed' ? { completedAt: now, completedBy: user.name } : {}),
+      createdAt: now,
+      createdBy: user.name,
+      createdByUserId: user.id,
+      updatedAt: now,
+      updatedBy: user.name,
+    };
+    prevHistory.push(updatedEntry);
+  }
+
+  const prevStatusHistory = Array.isArray(current.statusHistory) ? [...current.statusHistory] : [];
+  prevStatusHistory.push({
+    status: current.status,
+    confirmationStatus: current.confirmationStatus || 'Pending Confirmation',
+    actionType: 'sales_followup_edit',
+    timestamp: now,
+    updatedBy: user.name,
+    remarks: effectiveNextDate
+      ? `Follow-up updated: ${remarks} — Next follow-up: ${effectiveNextDate}${effectiveNextTime ? ` ${effectiveNextTime}` : ''}`
+      : `Follow-up updated & completed: ${remarks}`,
+  });
+
+  const updated = {
+    ...current,
+    lastFollowUpDate: updatedEntry.followUpDate,
+    lastFollowUpTime: updatedEntry.followUpTime,
+    followUpRemarks: remarks,
+    followUpNotes: remarks,
+    followUpConversationNotes: conversationNotes,
+    nextFollowUpDate: effectiveNextDate,
+    nextFollowUpTime: effectiveNextTime,
+    followUpDate: effectiveNextDate,
+    followUpTime: effectiveNextTime,
+    followUpStatus: entryStatus,
+    followUpCompletedAt: entryStatus === 'completed' ? now : '',
+    followUpCompletedBy: entryStatus === 'completed' ? user.name : '',
+    followUpHistory: prevHistory,
+    statusHistory: prevStatusHistory,
+  };
+
+  (db.appointments as any[])[aptIndex] = updated;
+  saveDb();
+  await syncSalesFollowUpToSupabase(updated, updatedEntry);
+  res.json(updated);
+});
+
+// Mark Follow-Up Completed (optionally scheduling a new Next Follow-Up Date which keeps it pending)
+app.post('/api/sales/follow-ups/:appointmentId/complete', requireAuth, async (req: AuthenticatedRequest, res) => {
+  const user = req.authUser!;
+  if (user.role !== 'sales' && user.role !== 'admin') {
+    return res.status(403).json({ error: 'Only authorized Sales or Admin accounts can complete follow-ups.' });
+  }
+  const { appointmentId } = req.params;
+  const aptIndex = (db.appointments as any[]).findIndex((a) => a.id === appointmentId);
+  if (aptIndex === -1) {
+    return res.status(404).json({ error: 'Appointment record not found.' });
+  }
+  const current = (db.appointments as any[])[aptIndex];
+  if (!canUserAccessAppointment(user, current)) {
+    return res.status(403).json({ error: 'Access denied: you can only complete follow-ups for your own leads.' });
+  }
+
+  const nextFollowUpDateRaw = String(req.body?.nextFollowUpDate || '').trim();
+  const nextFollowUpDate = nextFollowUpDateRaw ? nextFollowUpDateRaw.slice(0, 10) : '';
+  const nextFollowUpTime = String(req.body?.nextFollowUpTime || '').trim();
+  if (nextFollowUpDate && !isValidIsoDateString(nextFollowUpDate)) {
+    return res.status(400).json({ error: 'Next Follow-Up Date must be valid (YYYY-MM-DD).' });
+  }
+
+  const remarks = String(req.body?.remarks || current.followUpRemarks || '').trim();
+  const conversationNotes = String(
+    req.body?.conversationNotes ?? current.followUpConversationNotes ?? ''
+  ).trim();
+  const todayDate = getLocalIsoDate();
+  const now = new Date().toISOString();
+  const prevHistory = Array.isArray(current.followUpHistory)
+    ? closeOpenFollowUpHistoryEntries(current.followUpHistory, now, user.name)
+    : [];
+
+  let latestEntry: any;
+  if (nextFollowUpDate) {
+    latestEntry = {
+      id: `sfu-${crypto.randomUUID()}`,
+      appointmentId: current.id,
+      followUpDate: todayDate,
+      followUpTime: String(req.body?.followUpTime || nextFollowUpTime || current.lastFollowUpTime || '10:00 AM').trim(),
+      remarks: remarks || 'Previous follow-up completed; new follow-up scheduled.',
+      conversationNotes,
+      nextFollowUpDate,
+      nextFollowUpTime,
+      status: 'pending',
+      createdAt: now,
+      createdBy: user.name,
+      createdByUserId: user.id,
+    };
+    prevHistory.push(latestEntry);
+  } else {
+    latestEntry = {
+      id: `sfu-${crypto.randomUUID()}`,
+      appointmentId: current.id,
+      followUpDate: current.lastFollowUpDate || current.nextFollowUpDate || current.followUpDate || todayDate,
+      followUpTime: current.lastFollowUpTime || '10:00 AM',
+      remarks: remarks || 'Follow-up completed',
+      conversationNotes,
+      nextFollowUpDate: '',
+      nextFollowUpTime: '',
+      status: 'completed',
+      completedAt: now,
+      completedBy: user.name,
+      createdAt: now,
+      createdBy: user.name,
+      createdByUserId: user.id,
+    };
+    prevHistory.push(latestEntry);
+  }
+
+  const prevStatusHistory = Array.isArray(current.statusHistory) ? [...current.statusHistory] : [];
+  prevStatusHistory.push({
+    status: current.status,
+    confirmationStatus: current.confirmationStatus || 'Pending Confirmation',
+    actionType: 'sales_followup_complete',
+    timestamp: now,
+    updatedBy: user.name,
+    remarks: nextFollowUpDate
+      ? `Follow-up completed and rescheduled to ${nextFollowUpDate}${nextFollowUpTime ? ` ${nextFollowUpTime}` : ''}${remarks ? `: ${remarks}` : ''}`
+      : `Follow-up marked completed${remarks ? `: ${remarks}` : ''}`,
+  });
+
+  const updated = {
+    ...current,
+    lastFollowUpDate: todayDate,
+    lastFollowUpTime: latestEntry.followUpTime,
+    followUpRemarks: remarks || current.followUpRemarks || '',
+    followUpNotes: remarks || current.followUpNotes || '',
+    followUpConversationNotes: conversationNotes,
+    nextFollowUpDate,
+    nextFollowUpTime,
+    followUpDate: nextFollowUpDate || '',
+    followUpTime: nextFollowUpTime || '',
+    followUpStatus: nextFollowUpDate ? ('pending' as const) : ('completed' as const),
+    followUpCompletedAt: nextFollowUpDate ? '' : now,
+    followUpCompletedBy: nextFollowUpDate ? '' : user.name,
+    followUpHistory: prevHistory,
+    statusHistory: prevStatusHistory,
+  };
+
+  (db.appointments as any[])[aptIndex] = updated;
+  saveDb();
+  await syncSalesFollowUpToSupabase(updated, latestEntry);
+  res.json(updated);
 });
 
 // Stats endpoint
@@ -4437,35 +6791,162 @@ app.get('/api/stats', requireAuth, (req: AuthenticatedRequest, res) => {
   res.json(stats);
 });
 
-// Reports export data
-app.get('/api/reports', requireAuth, requireRoles(['admin', 'hospital_admin']), (req: AuthenticatedRequest, res) => {
+function mapSupabaseAppointmentRow(row: any): any {
+  if (!row || typeof row !== 'object') return row;
+  return {
+    id: row.id,
+    hospitalId: row.hospital_id ?? row.hospitalId ?? '',
+    patientId: row.patient_id ?? row.patientId ?? '',
+    patientName: row.patient_name ?? row.patientName ?? '',
+    patientMobile: row.patient_mobile ?? row.patientMobile ?? '',
+    age: row.age ?? null,
+    gender: row.gender ?? '',
+    department: row.department ?? '',
+    doctorName: row.doctor_name ?? row.doctorName ?? '',
+    appointmentDate: row.appointment_date ?? row.appointmentDate ?? '',
+    appointmentTime: row.appointment_time ?? row.appointmentTime ?? '',
+    bookingSource: row.booking_source ?? row.bookingSource ?? '',
+    sourceDetails: row.source_details ?? row.sourceDetails ?? '',
+    status: row.status ?? 'Scheduled',
+    confirmationStatus: row.confirmation_status ?? row.confirmationStatus ?? 'Pending Confirmation',
+    confirmationTimestamp: row.confirmation_timestamp ?? row.confirmationTimestamp ?? '',
+    confirmedBy: row.confirmed_by ?? row.confirmedBy ?? '',
+    confirmationNotes: row.confirmation_notes ?? row.confirmationNotes ?? '',
+    chiefComplaint: row.chief_complaint ?? row.chiefComplaint ?? '',
+    remarks: row.remarks ?? '',
+    followUpDate: row.follow_up_date ?? row.followUpDate ?? '',
+    followUpTime: row.follow_up_time ?? row.followUpTime ?? '',
+    nextFollowUpDate: row.next_follow_up_date ?? row.nextFollowUpDate ?? '',
+    nextFollowUpTime: row.next_follow_up_time ?? row.nextFollowUpTime ?? '',
+    lastFollowUpDate: row.last_follow_up_date ?? row.lastFollowUpDate ?? '',
+    lastFollowUpTime: row.last_follow_up_time ?? row.lastFollowUpTime ?? '',
+    followUpRemarks: row.follow_up_remarks ?? row.followUpRemarks ?? '',
+    followUpNotes: row.follow_up_notes ?? row.followUpNotes ?? '',
+    followUpConversationNotes: row.follow_up_conversation_notes ?? row.followUpConversationNotes ?? '',
+    followUpStatus: row.follow_up_status ?? row.followUpStatus ?? undefined,
+    followUpCompletedAt: row.follow_up_completed_at ?? row.followUpCompletedAt ?? '',
+    followUpCompletedBy: row.follow_up_completed_by ?? row.followUpCompletedBy ?? '',
+    followUpHistory: Array.isArray(row.follow_up_history)
+      ? row.follow_up_history
+      : Array.isArray(row.followUpHistory)
+        ? row.followUpHistory
+        : [],
+    surgeryDate: row.surgery_date ?? row.surgeryDate ?? '',
+    surgeryName: row.surgery_name ?? row.surgeryName ?? '',
+    surgeonName: row.surgeon_name ?? row.surgeonName ?? '',
+    surgeryBudget: row.surgery_budget ?? row.surgeryBudget ?? null,
+    packageAmount: row.package_amount ?? row.packageAmount ?? null,
+    packageRemarks: row.package_remarks ?? row.packageRemarks ?? '',
+    finalSurgeryAmount: row.final_surgery_amount ?? row.finalSurgeryAmount ?? null,
+    cancellationReason: row.cancellation_reason ?? row.cancellationReason ?? '',
+    leadStatus: row.lead_status ?? row.leadStatus ?? 'Open',
+    leadClosedAt: row.lead_closed_at ?? row.leadClosedAt ?? '',
+    leadClosedBy: row.lead_closed_by ?? row.leadClosedBy ?? '',
+    isRevisit: row.is_revisit ?? row.isRevisit ?? false,
+    previousAppointmentId: row.previous_appointment_id ?? row.previousAppointmentId ?? undefined,
+    registrationCompleted: row.registration_completed ?? row.registrationCompleted ?? false,
+    registeredAt: row.registered_at ?? row.registeredAt ?? '',
+    registeredBy: row.registered_by ?? row.registeredBy ?? '',
+    arrivalDate: row.arrival_date ?? row.arrivalDate ?? '',
+    arrivedAt: row.arrived_at ?? row.arrivedAt ?? '',
+    bookedBy: row.booked_by ?? row.bookedBy ?? '',
+    bookedByUserId: row.booked_by_user_id ?? row.bookedByUserId ?? '',
+    bookedByRole: row.booked_by_role ?? row.bookedByRole ?? '',
+    originalBookedBy: row.original_booked_by ?? row.originalBookedBy ?? '',
+    originalBookedByUserId: row.original_booked_by_user_id ?? row.originalBookedByUserId ?? '',
+    salespersonName: row.salesperson_name ?? row.salespersonName ?? '',
+    salesPersonName: row.sales_person_name ?? row.salesPersonName ?? '',
+    bookingDate: row.booking_date ?? row.bookingDate ?? '',
+    statusHistory: Array.isArray(row.status_history)
+      ? row.status_history
+      : Array.isArray(row.statusHistory)
+        ? row.statusHistory
+        : [],
+    createdAt: row.created_at ?? row.createdAt ?? '',
+  };
+}
+
+// Reports export & interactive popup data (Supabase-first when configured, local store fallback)
+app.get('/api/reports', requireAuth, requireRoles(['admin', 'hospital_admin']), async (req: AuthenticatedRequest, res) => {
   const user = req.authUser!;
   const { hospitalId, startDate, endDate } = req.query;
-  if (user.role === 'hospital_admin' && hospitalId && String(hospitalId) !== user.hospitalId) {
+  const requestedHospitalId = typeof hospitalId === 'string' && hospitalId !== 'All' ? hospitalId.trim() : '';
+
+  if (user.role === 'hospital_admin' && requestedHospitalId && requestedHospitalId !== user.hospitalId) {
     return res.status(403).json({ error: 'Cannot access reports belonging to another hospital.' });
   }
-  let apts = db.appointments;
-  if (user.role === 'hospital_admin') {
-    apts = apts.filter(a => a.hospitalId === user.hospitalId);
-  } else if (hospitalId) {
-    apts = apts.filter(a => a.hospitalId === hospitalId);
+
+  const effectiveHospitalId = user.role === 'hospital_admin' ? String(user.hospitalId || '') : requestedHospitalId;
+  const start = typeof startDate === 'string' ? startDate.trim() : '';
+  const end = typeof endDate === 'string' ? endDate.trim() : '';
+
+  let sourceAppointments: any[] = Array.isArray(db.appointments) ? [...db.appointments] : [];
+
+  if (supabaseAdmin) {
+    try {
+      let query = supabaseAdmin.from('hms_appointments').select('*');
+      if (effectiveHospitalId) {
+        query = query.eq('hospital_id', effectiveHospitalId);
+      }
+      if (start) {
+        query = query.gte('appointment_date', start);
+      }
+      if (end) {
+        query = query.lte('appointment_date', end);
+      }
+      const { data, error } = await query;
+      if (!error && Array.isArray(data) && data.length > 0) {
+        const localById = new Map(sourceAppointments.map((a) => [a.id, a]));
+        const merged = data.map((row: any) => {
+          const mapped = mapSupabaseAppointmentRow(row);
+          const localMatch = localById.get(mapped.id);
+          return localMatch ? { ...localMatch, ...mapped } : mapped;
+        });
+        const mergedIds = new Set(merged.map((a: any) => a.id));
+        for (const localApt of sourceAppointments) {
+          if (!mergedIds.has(localApt.id)) {
+            merged.push(localApt);
+          }
+        }
+        sourceAppointments = merged;
+      }
+    } catch {
+      // Non-blocking fallback to in-memory/JSON datastore
+    }
   }
-  if (startDate) {
-    apts = apts.filter(a => a.appointmentDate >= startDate);
+
+  let apts = sourceAppointments;
+  if (effectiveHospitalId) {
+    apts = apts.filter((a) => a.hospitalId === effectiveHospitalId);
   }
-  if (endDate) {
-    apts = apts.filter(a => a.appointmentDate <= endDate);
+  if (start) {
+    apts = apts.filter((a) => String(a.appointmentDate || '') >= start);
+  }
+  if (end) {
+    apts = apts.filter((a) => String(a.appointmentDate || '') <= end);
   }
   res.json(apts);
 });
 
 // Start server inside async IIFE to support top-level await in ESM
 (async () => {
-  const vite = await createViteServer({
-    server: { middlewareMode: true },
-    appType: 'spa',
-  });
-  app.use(vite.middlewares);
+  const isDev = process.env.npm_lifecycle_event === 'dev' && process.env.NODE_ENV !== 'production';
+  const distDir = path.resolve(__dirname, 'dist');
+  const indexHtml = path.resolve(distDir, 'index.html');
+
+  if (!isDev && fs.existsSync(indexHtml)) {
+    app.use(express.static(distDir));
+    app.get('*', (req, res, next) => {
+      if (req.path.startsWith('/api')) return next();
+      res.sendFile(indexHtml);
+    });
+  } else {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  }
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`MedFlow HMS server running on http://localhost:${PORT}`);

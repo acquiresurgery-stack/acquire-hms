@@ -4,13 +4,14 @@ import {
   Building2,
   Calendar,
   ClipboardCheck,
+  ClipboardList,
   Database,
   FileSearch,
   FileText,
   Menu,
   PhoneCall,
   Plus,
-  ShieldCheck,
+  Lock,
   Stethoscope,
   UserCheck,
   UserPlus,
@@ -19,7 +20,6 @@ import {
 import type {
   AdminTab,
   Appointment,
-  DemoAccountSummary,
   Doctor,
   Hospital,
   HospitalStatus,
@@ -31,9 +31,11 @@ import type {
   UserAccount,
 } from './types/hms';
 import {
+  computePendingArrivalTasks,
   formatAppointmentsCSV,
+  getActionablePendingFollowUps,
   getLocalIsoDate,
-  getPendingConfirmationBadgeCount,
+  type MasterAdminPatientRow,
 } from './utils/hmsLogic';
 import {
   canAccessAdminTab,
@@ -51,6 +53,7 @@ import {
   ROLE_LABELS,
 } from './utils/rbac';
 import { apiFetch, setAuthToken, setUnauthorizedHandler } from './utils/api';
+import { AcquireLogo } from './components/AcquireLogo';
 import { Sidebar, type SidebarNavGroup } from './components/Sidebar';
 import { ToastContainer } from './components/ToastContainer';
 import { ConfirmDialog } from './components/ConfirmDialog';
@@ -69,17 +72,29 @@ import { ActionNoteModal, type ActionNoteMode } from './components/modals/Action
 import { PatientRegistrationModal } from './components/modals/PatientRegistrationModal';
 import { RevisitModal } from './components/modals/RevisitModal';
 import { PatientRevisitSearchModal } from './components/modals/PatientRevisitSearchModal';
+import {
+  SalesFollowUpModal,
+  type SalesFollowUpModalMode,
+} from './components/modals/SalesFollowUpModal';
+import { PendingTasksModal } from './components/modals/PendingTasksModal';
 import { LoginPortal } from './views/LoginPortal';
 import { AdminDashboard } from './views/AdminDashboard';
 import { HospitalDashboard } from './views/HospitalDashboard';
 
-const ADMIN_GROUPS: SidebarNavGroup[] = [
+const buildAdminGroups = (pendingFollowUpBadgeCount: number): SidebarNavGroup[] => [
   {
     heading: 'Operations',
     items: [
       { id: 'overview', label: 'Dashboard Overview', icon: Activity },
-      { id: 'hospitals', label: 'Hospital Access', icon: Building2 },
+      { id: 'hospitals', label: 'Hospital & Staff Access', icon: Building2 },
       { id: 'appointments', label: 'Appointments', icon: Calendar },
+      {
+        id: 'pending-followups',
+        label: 'Pending Follow-Ups',
+        icon: PhoneCall,
+        badge: pendingFollowUpBadgeCount,
+        pulseAlert: pendingFollowUpBadgeCount > 0,
+      },
       { id: 'arrived-patients', label: 'Arrived Patients', icon: UserCheck },
     ],
   },
@@ -95,7 +110,6 @@ const ADMIN_GROUPS: SidebarNavGroup[] = [
     heading: 'Administration',
     items: [
       { id: 'reports', label: 'Reports & Export', icon: FileText },
-      { id: 'users', label: 'Users & Permissions', icon: ShieldCheck },
     ],
   },
 ];
@@ -126,21 +140,20 @@ const buildHospitalGroups = (pendingBadgeCount: number): SidebarNavGroup[] => [
       { id: 'doctors', label: 'Doctors', icon: Stethoscope },
       { id: 'patients', label: 'Patient History', icon: Users },
       { id: 'reports', label: 'Hospital Reports', icon: FileText },
-      { id: 'users', label: 'Users & Permissions', icon: ShieldCheck },
     ],
   },
 ];
 
 const ADMIN_TITLES: Record<AdminTab, string> = {
   overview: 'Dashboard Overview',
-  hospitals: 'Hospital Access Management',
+  hospitals: 'Hospital & Staff Access Management',
   appointments: 'System Appointments & Bookings',
+  'pending-followups': 'Pending Follow-Ups',
   'arrived-patients': 'Arrived Patients',
   'global-patient-registry': 'Global Patient Registry',
   patients: 'Patient Records Directory',
   doctors: 'Doctor Directory',
   reports: 'Global Reports & Analytics',
-  users: 'Users & Permissions',
 };
 
 const HOSPITAL_TITLES: Record<HospitalTab, string> = {
@@ -155,7 +168,6 @@ const HOSPITAL_TITLES: Record<HospitalTab, string> = {
   doctors: 'Hospital Doctors',
   patients: 'Patient History & Profiles',
   reports: 'Hospital Reports',
-  users: 'Users & Permissions',
 };
 
 export default function App() {
@@ -163,11 +175,6 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState<UserAccount | null>(null);
   const [selectedHospital, setSelectedHospital] = useState<Hospital | null>(null);
   const [checkingSession, setCheckingSession] = useState(true);
-  const [needsBootstrap, setNeedsBootstrap] = useState(false);
-  const [hasEnvAdminPasscode, setHasEnvAdminPasscode] = useState(false);
-  const [demoAccountsReady, setDemoAccountsReady] = useState(false);
-  const [demoManagedByEnv, setDemoManagedByEnv] = useState(false);
-  const [demoAccounts, setDemoAccounts] = useState<DemoAccountSummary[]>([]);
 
   const [adminTab, setAdminTab] = useState<AdminTab>('overview');
   const [hospitalTab, setHospitalTab] = useState<HospitalTab>('overview');
@@ -188,6 +195,7 @@ export default function App() {
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [stats, setStats] = useState<Stats>({});
   const [loading, setLoading] = useState(false);
+  const [nowTick, setNowTick] = useState<Date>(() => new Date());
 
   // Modals
   const [bookingModalOpen, setBookingModalOpen] = useState(false);
@@ -195,6 +203,7 @@ export default function App() {
   const [hospitalModalOpen, setHospitalModalOpen] = useState(false);
   const [editingHospital, setEditingHospital] = useState<Hospital | null>(null);
   const [statusModalOpen, setStatusModalOpen] = useState(false);
+  const [statusModalTargetStatus, setStatusModalTargetStatus] = useState<string | null>(null);
   const [selectedAppointment, setSelectedAppointment] = useState<Appointment | null>(null);
   const [detailsModalOpen, setDetailsModalOpen] = useState(false);
   const [detailsTargetPatient, setDetailsTargetPatient] = useState<Patient | null>(null);
@@ -228,6 +237,10 @@ export default function App() {
   const [revisitSourceAppointment, setRevisitSourceAppointment] =
     useState<Appointment | null>(null);
   const [revisitSearchModalOpen, setRevisitSearchModalOpen] = useState(false);
+  const [salesFollowUpModalOpen, setSalesFollowUpModalOpen] = useState(false);
+  const [salesFollowUpMode, setSalesFollowUpMode] = useState<SalesFollowUpModalMode>('add');
+  const [salesFollowUpTarget, setSalesFollowUpTarget] = useState<Appointment | null>(null);
+  const [pendingTasksModalOpen, setPendingTasksModalOpen] = useState(false);
 
   // Confirm Dialog & Toasts
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -285,6 +298,9 @@ export default function App() {
     setRegistrationModalOpen(false);
     setRevisitModalOpen(false);
     setRevisitSearchModalOpen(false);
+    setSalesFollowUpModalOpen(false);
+    setSalesFollowUpTarget(null);
+    setPendingTasksModalOpen(false);
     if (window.location.pathname !== '/login' && window.location.pathname !== '/') {
       window.history.replaceState(null, '', '/login');
     }
@@ -312,21 +328,10 @@ export default function App() {
         }
         const data = (await res.json()) as {
           authenticated: boolean;
-          needsBootstrap: boolean;
-          hasEnvAdminPasscode?: boolean;
-          demoAccountsReady?: boolean;
-          demoManagedByEnv?: boolean;
-          demoAccounts?: DemoAccountSummary[];
           user: UserAccount | null;
           hospital: Hospital | null;
         };
         if (!active) return;
-
-        setNeedsBootstrap(Boolean(data.needsBootstrap));
-        setHasEnvAdminPasscode(Boolean(data.hasEnvAdminPasscode));
-        setDemoAccountsReady(Boolean(data.demoAccountsReady));
-        setDemoManagedByEnv(Boolean(data.demoManagedByEnv));
-        setDemoAccounts(Array.isArray(data.demoAccounts) ? data.demoAccounts : []);
 
         if (data.authenticated && data.user) {
           setCurrentUser(data.user);
@@ -470,6 +475,15 @@ export default function App() {
   }, [currentUser, fetchAllData]);
 
   useEffect(() => {
+    if (currentUser?.role === 'front_desk' && currentUser.hospitalId && hospitals.length > 0) {
+      const assigned = hospitals.find((h) => h.id === currentUser.hospitalId);
+      if (assigned && (!selectedHospital || selectedHospital.id !== assigned.id)) {
+        setSelectedHospital(assigned);
+      }
+    }
+  }, [currentUser, hospitals, selectedHospital]);
+
+  useEffect(() => {
     if (!currentUser) return;
 
     const handleVisibilityOrFocus = () => {
@@ -483,6 +497,7 @@ export default function App() {
 
     const intervalId = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
+        setNowTick(new Date());
         fetchAllData(true);
       }
     }, 10000);
@@ -493,6 +508,13 @@ export default function App() {
       window.clearInterval(intervalId);
     };
   }, [currentUser, adminTab, hospitalTab, fetchAllData]);
+
+  useEffect(() => {
+    const tickId = window.setInterval(() => {
+      setNowTick(new Date());
+    }, 15000);
+    return () => window.clearInterval(tickId);
+  }, []);
 
   const toggleSidebar = () => {
     setSidebarCollapsed((prev) => {
@@ -560,19 +582,6 @@ export default function App() {
     }
     clearSessionState(false);
     window.history.pushState(null, '', '/login');
-    try {
-      const statusRes = await apiFetch('/api/auth/status', { cache: 'no-store' });
-      if (statusRes.ok) {
-        const statusData = await statusRes.json();
-        setNeedsBootstrap(Boolean(statusData.needsBootstrap));
-        setHasEnvAdminPasscode(Boolean(statusData.hasEnvAdminPasscode));
-        setDemoAccountsReady(Boolean(statusData.demoAccountsReady));
-        setDemoManagedByEnv(Boolean(statusData.demoManagedByEnv));
-        setDemoAccounts(Array.isArray(statusData.demoAccounts) ? statusData.demoAccounts : []);
-      }
-    } catch {
-      // ignore
-    }
   };
 
   const handleQuickArrival = (apt: Appointment) => {
@@ -725,7 +734,7 @@ export default function App() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `MedFlow_HMS_${currentUser.role}_${new Date().toISOString().split('T')[0]}.csv`;
+    link.download = `Acquire_HMS_${currentUser.role}_${new Date().toISOString().split('T')[0]}.csv`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -777,6 +786,50 @@ export default function App() {
     setRevisitTargetPatient(resolved);
     setRevisitSourceAppointment(sourceApt);
     setRevisitModalOpen(true);
+  };
+
+  const openRevisitArrivedForPatient = (row: MasterAdminPatientRow) => {
+    const pat = row.patient || {
+      id: row.patientRecordId || row.id,
+      patientId: row.patientId,
+      name: row.patientName,
+      mobile: row.patientMobile,
+      age: row.appointment?.age ?? 30,
+      gender: row.appointment?.gender || 'Other',
+      address: '',
+      email: '',
+      bloodGroup: 'O+',
+      medicalHistory: row.appointment?.chiefComplaint || '',
+      hospitalId: row.hospitalId,
+    };
+    const revisitId = `REV-${Math.floor(1000 + Math.random() * 9000)}`;
+    const revisitApt: Appointment = {
+      id: 'apt-rev-' + Date.now(),
+      hospitalId: row.hospitalId || selectedHospital?.id || hospitals[0]?.id || 'hosp-1',
+      patientId: row.patientId,
+      patientName: row.patientName,
+      patientMobile: row.patientMobile,
+      age: pat.age ?? 30,
+      gender: pat.gender || 'Other',
+      department: row.appointment?.department || 'General OPD',
+      doctorName: row.appointment?.doctorName || '',
+      appointmentDate: getLocalIsoDate(),
+      appointmentTime: '10:00 AM',
+      bookingSource: row.appointment?.bookingSource || 'Walk-in',
+      status: 'Scheduled',
+      visitType: 'Revisit',
+      revisitReferenceId: revisitId,
+      chiefComplaint: pat.medicalHistory || pat.condition || 'Routine Revisit',
+      remarks: `Revisit registration (Ref ID: ${revisitId})`,
+      followUpDate: '',
+      surgeryDate: '',
+      surgeryName: '',
+      surgeonName: '',
+      statusHistory: [],
+      createdAt: new Date().toISOString(),
+    };
+    setRegistrationTargetAppointment(revisitApt);
+    setRegistrationModalOpen(true);
   };
 
   const openRevisitForAppointment = (apt: Appointment) => {
@@ -843,7 +896,6 @@ export default function App() {
     setEditModalOpen(true);
   };
 
-  const todayDate = getLocalIsoDate();
   const scopedHospitalAppointments = useMemo(() => {
     if (portalMode === 'hospital' && selectedHospital) {
       return appointments.filter((a) => a.hospitalId === selectedHospital.id);
@@ -851,20 +903,89 @@ export default function App() {
     return appointments;
   }, [portalMode, selectedHospital, appointments]);
 
-  const pendingBadgeCount = getPendingConfirmationBadgeCount(
-    scopedHospitalAppointments,
-    todayDate
-  );
+  const pendingBadgeCount = useMemo(() => {
+    return getActionablePendingFollowUps(scopedHospitalAppointments, nowTick).length;
+  }, [scopedHospitalAppointments, nowTick]);
+
+  const adminPendingFollowUpCount = useMemo(() => {
+    if (currentUser?.role !== 'admin') return 0;
+    return getActionablePendingFollowUps(appointments, nowTick).length;
+  }, [currentUser?.role, appointments, nowTick]);
+
+  const salesPendingFollowUpCount = useMemo(() => {
+    if (currentUser?.role !== 'sales') return 0;
+    return getActionablePendingFollowUps(appointments, nowTick).length;
+  }, [currentUser?.role, appointments, nowTick]);
+
+  const totalPendingFollowUps = useMemo(() => {
+    if (!currentUser) return 0;
+    if (currentUser.role === 'sales') return salesPendingFollowUpCount;
+    if (currentUser.role === 'front_desk' || currentUser.role === 'hospital_admin') return pendingBadgeCount;
+    if (currentUser.role === 'admin') return adminPendingFollowUpCount;
+    return pendingBadgeCount;
+  }, [currentUser, salesPendingFollowUpCount, pendingBadgeCount, adminPendingFollowUpCount]);
+
+  const pendingArrivalTasks = useMemo(() => {
+    return computePendingArrivalTasks(
+      appointments,
+      currentUser,
+      hospitals,
+      patients,
+      getLocalIsoDate(nowTick),
+      selectedHospital?.id
+    );
+  }, [appointments, currentUser, hospitals, patients, nowTick, selectedHospital?.id]);
 
   const visibleSidebarGroups = useMemo(() => {
     if (!currentUser) return [];
     if (portalMode === 'admin') {
-      return ADMIN_GROUPS.map((group) => ({
-        ...group,
-        items: group.items.filter((item) =>
-          canAccessAdminTab(currentUser.role, item.id as AdminTab)
-        ),
-      })).filter((group) => group.items.length > 0);
+      if (currentUser.role === 'sales') {
+        const salesGroups: SidebarNavGroup[] = [
+          {
+            heading: 'Sales Workspace',
+            items: [
+              { id: 'appointments', label: 'Appointments', icon: Calendar },
+              {
+                id: 'pending-followups',
+                label: 'Pending Follow-Ups',
+                icon: PhoneCall,
+                badge: salesPendingFollowUpCount,
+                pulseAlert: salesPendingFollowUpCount > 0,
+              },
+            ],
+          },
+        ];
+        return salesGroups;
+      }
+      return buildAdminGroups(adminPendingFollowUpCount)
+        .map((group) => ({
+          ...group,
+          items: group.items.filter((item) =>
+            canAccessAdminTab(currentUser.role, item.id as AdminTab)
+          ),
+        }))
+        .filter((group) => group.items.length > 0);
+    }
+
+    if (currentUser.role === 'front_desk') {
+      const frontDeskGroups: SidebarNavGroup[] = [
+        {
+          heading: 'Front Office',
+          items: [
+            { id: 'appointments', label: 'Appointments', icon: Calendar },
+            { id: 'arrived-patients', label: 'Arrived Patients', icon: UserCheck },
+            { id: 'global-patient-registry', label: 'Global Patient Registry', icon: Database },
+            {
+              id: 'pending-followup',
+              label: 'Pending Follow-Up',
+              icon: PhoneCall,
+              badge: pendingBadgeCount,
+              pulseAlert: pendingBadgeCount > 0,
+            },
+          ],
+        },
+      ];
+      return frontDeskGroups;
     }
 
     return buildHospitalGroups(pendingBadgeCount)
@@ -875,29 +996,26 @@ export default function App() {
         ),
       }))
       .filter((group) => group.items.length > 0);
-  }, [currentUser, portalMode, pendingBadgeCount]);
+  }, [
+    currentUser,
+    portalMode,
+    pendingBadgeCount,
+    adminPendingFollowUpCount,
+    salesPendingFollowUpCount,
+  ]);
 
   if (!currentUser || portalMode === 'login') {
     return (
       <>
         <LoginPortal
-          needsBootstrap={needsBootstrap}
-          hasEnvAdminPasscode={hasEnvAdminPasscode}
-          demoAccountsReady={demoAccountsReady}
-          demoManagedByEnv={demoManagedByEnv}
-          demoAccounts={demoAccounts}
           checkingSession={checkingSession}
-          onDemoConfigured={(status) => {
-            setDemoAccountsReady(Boolean(status.demoAccountsReady));
-            setDemoManagedByEnv(Boolean(status.demoManagedByEnv));
-            setDemoAccounts(Array.isArray(status.demoAccounts) ? status.demoAccounts : []);
-            setNeedsBootstrap(false);
-          }}
           onAuthenticated={({ user, hospital, token }) => {
             setAuthToken(token ?? null);
             setCurrentUser(user);
-            setSelectedHospital(hospital);
-            setNeedsBootstrap(false);
+            const resolvedHosp = user?.role === 'front_desk' && user.hospitalId
+              ? hospitals.find((h) => h.id === user.hospitalId) || hospital
+              : hospital;
+            setSelectedHospital(resolvedHosp || null);
             const nextAdminTab = getDefaultAdminTabForRole(user.role);
             const nextHospitalTab = getDefaultHospitalTabForRole(user.role);
             setAdminTab(nextAdminTab);
@@ -922,6 +1040,9 @@ export default function App() {
   const resolvedActiveHospitalTab = canAccessHospitalTab(currentUser.role, hospitalTab)
     ? hospitalTab
     : getDefaultHospitalTabForRole(currentUser.role);
+  const isPendingFollowUpActive =
+    (portalMode === 'hospital' && resolvedActiveHospitalTab === 'pending-followup') ||
+    (portalMode === 'admin' && resolvedActiveAdminTab === 'pending-followups');
 
   const currentPageTitle =
     portalMode === 'admin'
@@ -969,10 +1090,10 @@ export default function App() {
   })();
 
   return (
-    <div className="min-h-screen bg-[#f4f7fc] text-slate-900 flex overflow-x-clip">
+    <div className="min-h-screen bg-[#f5f7fb] text-slate-900 flex overflow-x-clip">
       {/* Persistent Collapsible Sidebar */}
       <Sidebar
-        brandTitle="MedFlow HMS"
+        brandTitle="Acquire HMS"
         portalSubtitle={
           portalMode === 'admin'
             ? currentUser.role === 'sales'
@@ -1003,80 +1124,181 @@ export default function App() {
       {/* Main Content Shell */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Clean Top Bar */}
-        <header className="no-print sticky top-0 z-30 min-h-[64px] sm:min-h-[72px] bg-white/95 backdrop-blur-sm border-b border-slate-200/80 px-3.5 sm:px-6 py-2.5 flex items-center justify-between gap-2.5 sm:gap-4">
-          <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
+        <header className="no-print sticky top-0 z-30 min-h-[64px] sm:min-h-[72px] bg-white/95 backdrop-blur-sm border-b border-slate-200/90 px-4 sm:px-6 py-2.5 flex items-center justify-between gap-3 sm:gap-5">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
             <button
               type="button"
-              onClick={() => setMobileMenuOpen(true)}
-              aria-label="Open navigation menu"
-              className="lg:hidden p-2 -ml-1 rounded-lg text-slate-600 hover:bg-slate-100 shrink-0"
+              onClick={() => {
+                if (window.innerWidth < 1024) {
+                  setMobileMenuOpen(true);
+                } else {
+                  toggleSidebar();
+                }
+              }}
+              aria-label={sidebarCollapsed ? "Expand navigation sidebar" : "Open navigation menu"}
+              aria-current={isPendingFollowUpActive ? 'page' : undefined}
+              data-followup-active={isPendingFollowUpActive ? 'true' : 'false'}
+              title={
+                isPendingFollowUpActive
+                  ? sidebarCollapsed
+                    ? 'Pending Follow-Up active · Click to expand sidebar'
+                    : 'Pending Follow-Up active · Menu'
+                  : sidebarCollapsed
+                    ? 'Expand sidebar'
+                    : 'Menu'
+              }
+              className={`p-2 -ml-1 rounded-lg transition-colors cursor-pointer shrink-0 relative ${
+                isPendingFollowUpActive
+                  ? 'bg-blue-600 text-white hover:bg-blue-700 shadow-xs ring-2 ring-blue-200'
+                  : 'text-slate-700 hover:bg-slate-100 hover:text-blue-700'
+              } ${sidebarCollapsed ? 'block' : 'lg:hidden'}`}
             >
               <Menu className="w-5 h-5" />
+              {isPendingFollowUpActive && (
+                <span
+                  data-testid="hamburger-followup-active-indicator"
+                  aria-label="Pending Follow-Up active page"
+                  className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 ring-2 ring-white"
+                />
+              )}
+              {totalPendingFollowUps > 0 && (
+                <span
+                  data-testid="hamburger-followup-badge"
+                  className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold tabular-nums flex items-center justify-center shadow-xs ring-2 ring-white"
+                >
+                  {totalPendingFollowUps}
+                </span>
+              )}
+              {sidebarCollapsed && totalPendingFollowUps === 0 && pendingArrivalTasks.length > 0 && (
+                <span
+                  data-testid="collapsed-sidebar-pending-dot"
+                  aria-label={`${pendingArrivalTasks.length} arrived patients pending status update`}
+                  className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-amber-500 text-white text-[10px] font-bold tabular-nums flex items-center justify-center shadow-xs ring-2 ring-white"
+                >
+                  {pendingArrivalTasks.length}
+                </span>
+              )}
             </button>
 
+            <AcquireLogo
+              className={`${
+                sidebarCollapsed ? 'block' : 'lg:hidden'
+              } h-7 sm:h-8 w-auto max-w-[104px] shrink-0`}
+            />
+
             <div className="min-w-0 flex-1">
-              <h1 className="font-display text-[17px] sm:text-[22px] font-bold text-slate-900 tracking-tight leading-tight break-words sm:truncate">
+              <h1 className="font-display text-[17px] sm:text-[20px] font-bold text-slate-900 tracking-tight leading-tight truncate">
                 {currentPageTitle}
               </h1>
               {portalMode === 'hospital' && resolvedActiveHospitalTab === 'overview' && (
                 <p className="hidden sm:block text-xs text-slate-500 mt-0.5 truncate">
-                  Monitor daily appointments, patient arrivals and hospital activity.
+                  Monitor daily appointments, patient arrivals, and hospital activity.
                 </p>
               )}
             </div>
           </div>
 
           <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
-            <div
-              data-testid="logged-in-role-badge"
-              className="hidden sm:inline-flex items-center gap-1.5 h-10 px-3 rounded-xl bg-slate-100 border border-slate-200/90 text-xs font-semibold text-slate-700 whitespace-nowrap"
-            >
-              <ShieldCheck className="w-3.5 h-3.5 text-teal-600 shrink-0" />
-              <span>{ROLE_LABELS[currentUser.role]}</span>
-            </div>
-
-            {portalMode === 'hospital' && selectedHospital && (
-              <div
-                data-testid="logged-in-hospital-badge"
-                title={selectedHospital.name}
-                className="hidden md:inline-flex items-center gap-2 h-10 px-3.5 rounded-xl bg-blue-50/85 border border-blue-200/80 text-xs font-semibold text-blue-900 max-w-[240px] whitespace-nowrap"
+            <div className="hidden md:flex items-center gap-2 text-xs text-slate-500 mr-1">
+              <span
+                data-testid="logged-in-role-badge"
+                className="inline-flex items-center gap-1.5 font-medium text-slate-600 whitespace-nowrap"
               >
-                <Building2 className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-                <span className="truncate">{selectedHospital.name}</span>
-              </div>
-            )}
+                <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                <span>{ROLE_LABELS[currentUser.role]}</span>
+              </span>
 
-            <div className="hidden lg:inline-flex items-center gap-2 h-10 px-3.5 rounded-xl bg-slate-50 border border-slate-200/90 text-xs font-semibold text-slate-700 tabular-nums whitespace-nowrap">
-              <Calendar className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-              <span>{formattedToday}</span>
+              {portalMode === 'hospital' && selectedHospital && (
+                <>
+                  <span aria-hidden="true" className="text-slate-300">·</span>
+                  <span
+                    data-testid="logged-in-hospital-badge"
+                    title={selectedHospital.name}
+                    className="inline-flex items-center gap-1.5 font-semibold text-slate-800 max-w-[200px] whitespace-nowrap"
+                  >
+                    <Building2 className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                    <span className="truncate">{selectedHospital.name}</span>
+                  </span>
+                </>
+              )}
+
+              <span aria-hidden="true" className="hidden xl:inline text-slate-300">·</span>
+              <span className="hidden xl:inline-flex items-center gap-1.5 text-slate-500 tabular-nums whitespace-nowrap">
+                <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                <span>{formattedToday}</span>
+              </span>
             </div>
 
-            {portalMode === 'hospital' && canAccessHospitalTab(currentUser.role, 'registration') && (
+            <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
-                onClick={() => {
-                  setRegistrationTargetAppointment(null);
-                  setRegistrationModalOpen(true);
-                }}
-                aria-label="Register Patient"
-                className="inline-flex items-center gap-1.5 h-9 sm:h-10 px-3 sm:px-4 text-xs sm:text-sm font-semibold text-teal-700 bg-teal-50 border border-teal-300 hover:bg-teal-100 rounded-xl transition-all whitespace-nowrap shrink-0"
+                onClick={() => setPendingTasksModalOpen(true)}
+                aria-label="Pending Tasks"
+                aria-pressed={pendingTasksModalOpen}
+                data-active={pendingTasksModalOpen ? 'true' : 'false'}
+                title="Pending Tasks (Arrived Patients Awaiting Status Update)"
+                data-testid="header-pending-tasks-button"
+                className={`relative inline-flex items-center gap-1.5 h-9 sm:h-10 px-3 sm:px-3.5 text-xs sm:text-sm font-semibold rounded-lg transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                  pendingTasksModalOpen
+                    ? 'bg-blue-600 border border-blue-600 text-white shadow-sm ring-2 ring-blue-300'
+                    : pendingArrivalTasks.length > 0
+                    ? 'bg-amber-50 border border-amber-300 text-amber-900 hover:bg-amber-100 shadow-xs ring-2 ring-amber-400/30'
+                    : 'bg-white border border-slate-300 text-slate-700 hover:bg-slate-50'
+                }`}
               >
-                <UserPlus className="w-4 h-4 shrink-0 text-teal-600" />
-                <span className="sm:hidden">Register</span>
-                <span className="hidden sm:inline">Register Patient</span>
+                <ClipboardList
+                  className={`w-4 h-4 shrink-0 ${
+                    pendingTasksModalOpen
+                      ? 'text-white'
+                      : pendingArrivalTasks.length > 0
+                      ? 'text-amber-600'
+                      : 'text-slate-500'
+                  }`}
+                />
+                <span>Pending Tasks</span>
+                {pendingArrivalTasks.length > 0 && (
+                  <span
+                    data-testid="header-pending-tasks-badge"
+                    className={`ml-1 px-1.5 py-0.2 rounded-full text-[11px] font-bold tabular-nums ${
+                      pendingTasksModalOpen
+                        ? 'bg-white text-blue-700'
+                        : 'bg-amber-600 text-white animate-pulse'
+                    }`}
+                  >
+                    {pendingArrivalTasks.length}
+                  </span>
+                )}
               </button>
-            )}
 
-            <button
-              type="button"
-              onClick={() => openBooking()}
-              aria-label="Book Appointment"
-              className="inline-flex items-center gap-1.5 h-9 sm:h-10 px-3 sm:px-4 text-xs sm:text-sm font-semibold text-white bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 rounded-xl shadow-sm shadow-blue-600/20 transition-all whitespace-nowrap shrink-0"
-            >
-              <Plus className="w-4 h-4 shrink-0" />
-              <span className="sm:hidden">Book</span>
-              <span className="hidden sm:inline">Book Appointment</span>
-            </button>
+              {canRegisterPatientArrival(currentUser.role) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRegistrationTargetAppointment(null);
+                    setRegistrationModalOpen(true);
+                  }}
+                  aria-label="Register"
+                  title="Patient Registration"
+                  data-testid="header-register-button"
+                  className="inline-flex items-center gap-1.5 h-9 sm:h-10 px-3 sm:px-3.5 text-xs sm:text-sm font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 hover:border-slate-400 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <UserPlus className="w-4 h-4 shrink-0 text-teal-600" />
+                  <span>Register</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => openBooking()}
+                aria-label="Book Appointment"
+                data-testid="header-book-appointment-button"
+                className="inline-flex items-center gap-1.5 h-9 sm:h-10 px-3 sm:px-4 text-xs sm:text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Plus className="w-4 h-4 shrink-0" />
+                <span className="sm:hidden">Book</span>
+                <span className="hidden sm:inline">Book Appointment</span>
+              </button>
+            </div>
           </div>
         </header>
 
@@ -1118,8 +1340,9 @@ export default function App() {
                 setTreatmentsTargetHospital(hosp);
                 setTreatmentsModalOpen(true);
               }}
-              onOpenStatusModal={(apt) => {
+              onOpenStatusModal={(apt, targetStatus) => {
                 setSelectedAppointment(apt);
+                setStatusModalTargetStatus(targetStatus ?? null);
                 setStatusModalOpen(true);
               }}
               onViewAppointmentDetails={(apt) => {
@@ -1143,9 +1366,25 @@ export default function App() {
                   setDoctorModalOpen(true);
                 }
               }}
+              onAddFollowUp={(apt) => {
+                setSalesFollowUpTarget(apt);
+                setSalesFollowUpMode('add');
+                setSalesFollowUpModalOpen(true);
+              }}
+              onEditFollowUp={(apt) => {
+                setSalesFollowUpTarget(apt);
+                setSalesFollowUpMode('edit');
+                setSalesFollowUpModalOpen(true);
+              }}
+              onCompleteFollowUp={(apt) => {
+                setSalesFollowUpTarget(apt);
+                setSalesFollowUpMode('complete');
+                setSalesFollowUpModalOpen(true);
+              }}
               onExportCSV={handleExportCSV}
               onRefreshData={() => fetchAllData(false)}
               onNotify={notify}
+              onRevisitArrived={openRevisitArrivedForPatient}
             />
           ) : (
             selectedHospital && (
@@ -1161,8 +1400,9 @@ export default function App() {
                 stats={stats}
                 loading={loading}
                 onOpenBooking={openBooking}
-                onOpenStatusModal={(apt) => {
+                onOpenStatusModal={(apt, targetStatus) => {
                   setSelectedAppointment(apt);
+                  setStatusModalTargetStatus(targetStatus ?? null);
                   setStatusModalOpen(true);
                 }}
                 onViewAppointmentDetails={(apt) => {
@@ -1200,6 +1440,7 @@ export default function App() {
                   }
                 }}
                 onExportCSV={handleExportCSV}
+                onRevisitArrived={openRevisitArrivedForPatient}
               />
             )
           )}
@@ -1234,10 +1475,14 @@ export default function App() {
       <StatusModal
         open={statusModalOpen}
         appointment={selectedAppointment}
+        targetStatus={statusModalTargetStatus}
         role={portalMode}
         selectedHospital={selectedHospital}
         hideArrivedOption={currentUser.role === 'sales'}
-        onClose={() => setStatusModalOpen(false)}
+        onClose={() => {
+          setStatusModalOpen(false);
+          setStatusModalTargetStatus(null);
+        }}
         onRequireRegistration={
           canRegisterPatientArrival(currentUser.role)
             ? (apt) => {
@@ -1334,6 +1579,7 @@ export default function App() {
         }}
         onUpdateStatus={(apt) => {
           setSelectedAppointment(apt);
+          setStatusModalTargetStatus(null);
           setStatusModalOpen(true);
         }}
         onEditRecord={({ appointment: apt, patient: pat }) => {
@@ -1354,6 +1600,22 @@ export default function App() {
           setEditModalOpen(false);
           setEditTargetAppointment(null);
           setEditTargetPatient(null);
+        }}
+        onSuccess={async () => {
+          await fetchAllData();
+          setRegistryRefreshKey((k) => k + 1);
+        }}
+        onNotify={notify}
+      />
+
+      <SalesFollowUpModal
+        open={salesFollowUpModalOpen}
+        mode={salesFollowUpMode}
+        appointment={salesFollowUpTarget}
+        hospitals={hospitals}
+        onClose={() => {
+          setSalesFollowUpModalOpen(false);
+          setSalesFollowUpTarget(null);
         }}
         onSuccess={async () => {
           await fetchAllData();
@@ -1430,6 +1692,60 @@ export default function App() {
           onNotify={notify}
         />
       )}
+
+      <PendingTasksModal
+        open={pendingTasksModalOpen}
+        onClose={() => setPendingTasksModalOpen(false)}
+        tasks={pendingArrivalTasks}
+        disableEscape={statusModalOpen || detailsModalOpen}
+        onViewDetails={(apt) => {
+          setDetailsTargetPatient(null);
+          setSelectedAppointment(apt);
+          setDetailsModalOpen(true);
+        }}
+        onOpenStatusModal={(apt, targetStatus) => {
+          setSelectedAppointment(apt);
+          setStatusModalTargetStatus(targetStatus);
+          setStatusModalOpen(true);
+        }}
+        onDirectStatusUpdate={async (apt, newStatus) => {
+          try {
+            const res = await apiFetch(`/api/appointments/${apt.id}`, {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                status: newStatus,
+                remarks: `Status updated to ${newStatus} from Pending Tasks`,
+                updatedBy: currentUser.name,
+                forceHistory: true,
+              }),
+            });
+            if (!res.ok) {
+              const errData = (await res.json().catch(() => ({}))) as { error?: string };
+              if (res.status === 400) {
+                setSelectedAppointment(apt);
+                setStatusModalTargetStatus(newStatus);
+                setStatusModalOpen(true);
+                return;
+              }
+              throw new Error(errData.error || 'Could not update status.');
+            }
+            notify(
+              'success',
+              'Status Updated',
+              `${apt.patientName} workflow status updated to ${newStatus}.`
+            );
+            await fetchAllData();
+            setRegistryRefreshKey((k) => k + 1);
+          } catch (err) {
+            notify(
+              'error',
+              'Update Failed',
+              err instanceof Error ? err.message : 'Could not update patient status.'
+            );
+          }
+        }}
+      />
 
       <RescheduleModal
         open={rescheduleModalOpen}

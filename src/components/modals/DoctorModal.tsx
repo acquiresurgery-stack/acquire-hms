@@ -93,10 +93,10 @@ export const DoctorModal: React.FC<DoctorModalProps> = ({
       aria-modal="true"
       aria-labelledby="doctor-modal-title"
     >
-      <div className="bg-white border border-slate-200 rounded-xl shadow-2xl max-w-md w-full max-h-[90vh] flex flex-col">
-        <div className="flex items-center justify-between gap-3 px-4 sm:px-6 py-4 border-b border-slate-200 shrink-0">
+      <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl max-w-md w-full max-h-[90vh] flex flex-col overflow-hidden">
+        <div className="flex items-start justify-between gap-3 px-5 sm:px-6 py-4 border-b border-slate-200 bg-white shrink-0">
           <div className="min-w-0">
-            <h2 id="doctor-modal-title" className="text-lg font-semibold text-slate-900">
+            <h2 id="doctor-modal-title" className="font-display text-base sm:text-lg font-bold text-slate-900">
               Add Physician
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
@@ -107,114 +107,116 @@ export const DoctorModal: React.FC<DoctorModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close add doctor modal"
-            className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 shrink-0"
+            className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 shrink-0 cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="overflow-y-auto p-4 sm:p-6 space-y-4" noValidate>
-          {role === 'admin' && (
+        <form onSubmit={handleSubmit} className="flex-1 min-h-0 flex flex-col" noValidate>
+          <div className="overflow-y-auto p-5 sm:p-6 space-y-4">
+            {role === 'admin' && (
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Hospital <span className="text-rose-600">*</span>
+                </label>
+                <SearchableSelect
+                  ariaLabel="Select hospital"
+                  placeholder="Choose hospital"
+                  error={Boolean(errors.hospitalId)}
+                  value={form.hospitalId}
+                  onChange={(val) => {
+                    setForm((prev) => ({ ...prev, hospitalId: val }));
+                    setErrors((prev) => ({ ...prev, hospitalId: '' }));
+                  }}
+                  options={hospitals.map((h) => ({ value: h.id, label: h.name }))}
+                />
+                {errors.hospitalId && (
+                  <p className="text-xs text-rose-600 mt-1">{errors.hospitalId}</p>
+                )}
+              </div>
+            )}
+
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Hospital <span className="text-rose-600">*</span>
+              <label htmlFor="doc-name" className="block text-xs font-semibold text-slate-700 mb-1">
+                Doctor Full Name <span className="text-rose-600">*</span>
+              </label>
+              <input
+                id="doc-name"
+                type="text"
+                placeholder="Dr. Sarah Connor"
+                value={form.name}
+                onChange={(e) => {
+                  setForm((prev) => ({ ...prev, name: e.target.value }));
+                  setErrors((prev) => ({ ...prev, name: '' }));
+                }}
+                className={`w-full h-10 px-3 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 ${
+                  errors.name ? 'border-rose-400' : 'border-slate-300'
+                }`}
+              />
+              {errors.name && <p className="text-xs text-rose-600 mt-1">{errors.name}</p>}
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Department <span className="text-rose-600">*</span>
               </label>
               <SearchableSelect
-                ariaLabel="Select hospital"
-                placeholder="Choose hospital"
-                error={Boolean(errors.hospitalId)}
-                value={form.hospitalId}
-                onChange={(val) => {
-                  setForm((prev) => ({ ...prev, hospitalId: val }));
-                  setErrors((prev) => ({ ...prev, hospitalId: '' }));
-                }}
-                options={hospitals.map((h) => ({ value: h.id, label: h.name }))}
+                ariaLabel="Select department"
+                value={form.department}
+                onChange={(val) => setForm((prev) => ({ ...prev, department: val }))}
+                options={DEPARTMENTS.map((d) => ({ value: d, label: d }))}
               />
-              {errors.hospitalId && (
-                <p className="text-xs text-rose-600 mt-1">{errors.hospitalId}</p>
-              )}
             </div>
-          )}
 
-          <div>
-            <label htmlFor="doc-name" className="block text-xs font-medium text-slate-700 mb-1">
-              Doctor Full Name <span className="text-rose-600">*</span>
-            </label>
-            <input
-              id="doc-name"
-              type="text"
-              placeholder="Dr. Sarah Connor"
-              value={form.name}
-              onChange={(e) => {
-                setForm((prev) => ({ ...prev, name: e.target.value }));
-                setErrors((prev) => ({ ...prev, name: '' }));
-              }}
-              className={`w-full px-3 py-2 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600 ${
-                errors.name ? 'border-rose-400' : 'border-slate-300'
-              }`}
-            />
-            {errors.name && <p className="text-xs text-rose-600 mt-1">{errors.name}</p>}
+            <div>
+              <label htmlFor="doc-spec" className="block text-xs font-semibold text-slate-700 mb-1">
+                Specialization
+              </label>
+              <input
+                id="doc-spec"
+                type="text"
+                placeholder="e.g. Interventional Cardiology"
+                value={form.specialization}
+                onChange={(e) => setForm((prev) => ({ ...prev, specialization: e.target.value }))}
+                className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="doc-phone" className="block text-xs font-semibold text-slate-700 mb-1">
+                Phone <span className="text-rose-600">*</span>
+              </label>
+              <input
+                id="doc-phone"
+                type="text"
+                placeholder="+1 555-7777"
+                value={form.phone}
+                onChange={(e) => {
+                  setForm((prev) => ({ ...prev, phone: e.target.value }));
+                  setErrors((prev) => ({ ...prev, phone: '' }));
+                }}
+                className={`w-full h-10 px-3 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums ${
+                  errors.phone ? 'border-rose-400' : 'border-slate-300'
+                }`}
+              />
+              {errors.phone && <p className="text-xs text-rose-600 mt-1">{errors.phone}</p>}
+            </div>
           </div>
 
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">
-              Department <span className="text-rose-600">*</span>
-            </label>
-            <SearchableSelect
-              ariaLabel="Select department"
-              value={form.department}
-              onChange={(val) => setForm((prev) => ({ ...prev, department: val }))}
-              options={DEPARTMENTS.map((d) => ({ value: d, label: d }))}
-            />
-          </div>
-
-          <div>
-            <label htmlFor="doc-spec" className="block text-xs font-medium text-slate-700 mb-1">
-              Specialization
-            </label>
-            <input
-              id="doc-spec"
-              type="text"
-              placeholder="e.g. Interventional Cardiology"
-              value={form.specialization}
-              onChange={(e) => setForm((prev) => ({ ...prev, specialization: e.target.value }))}
-              className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600"
-            />
-          </div>
-
-          <div>
-            <label htmlFor="doc-phone" className="block text-xs font-medium text-slate-700 mb-1">
-              Phone <span className="text-rose-600">*</span>
-            </label>
-            <input
-              id="doc-phone"
-              type="text"
-              placeholder="+1 555-7777"
-              value={form.phone}
-              onChange={(e) => {
-                setForm((prev) => ({ ...prev, phone: e.target.value }));
-                setErrors((prev) => ({ ...prev, phone: '' }));
-              }}
-              className={`w-full px-3 py-2 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600 tabular-nums ${
-                errors.phone ? 'border-rose-400' : 'border-slate-300'
-              }`}
-            />
-            {errors.phone && <p className="text-xs text-rose-600 mt-1">{errors.phone}</p>}
-          </div>
-
-          <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-200">
+          <div className="flex flex-wrap items-center justify-end gap-2.5 px-5 sm:px-6 py-3.5 border-t border-slate-200 bg-slate-50/80 shrink-0">
             <button
               type="button"
               disabled={submitting}
               onClick={onClose}
-              className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
+              className="h-9 px-4 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer whitespace-nowrap"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={submitting}
-              className="px-5 py-2 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg disabled:opacity-50"
+              className="h-9 px-4 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg disabled:opacity-50 cursor-pointer whitespace-nowrap transition-colors shadow-xs"
             >
               {submitting ? 'Adding...' : 'Add Doctor'}
             </button>

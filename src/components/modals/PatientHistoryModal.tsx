@@ -48,10 +48,10 @@ export const PatientHistoryModal: React.FC<PatientHistoryModalProps> = ({
       aria-modal="true"
       aria-labelledby="history-modal-title"
     >
-      <div className="bg-white border border-slate-200 rounded-xl shadow-2xl max-w-2xl w-full max-h-[90vh] flex flex-col">
-        <div className="flex items-center justify-between gap-3 px-4 sm:px-6 py-4 border-b border-slate-200 shrink-0">
+      <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden">
+        <div className="flex items-center justify-between gap-3 px-5 sm:px-6 py-4 border-b border-slate-200 bg-white shrink-0">
           <div className="min-w-0">
-            <h2 id="history-modal-title" className="text-lg font-semibold text-slate-900">
+            <h2 id="history-modal-title" className="font-display text-base sm:text-lg font-bold text-slate-900">
               Patient Clinical Journey
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
@@ -63,7 +63,7 @@ export const PatientHistoryModal: React.FC<PatientHistoryModalProps> = ({
               <button
                 type="button"
                 onClick={() => onScheduleRevisit(patient)}
-                className="no-print inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-cyan-700 hover:bg-cyan-800 rounded-lg"
+                className="no-print h-8 inline-flex items-center gap-1.5 px-3 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg whitespace-nowrap cursor-pointer transition-colors"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">Schedule Revisit</span>
@@ -72,7 +72,7 @@ export const PatientHistoryModal: React.FC<PatientHistoryModalProps> = ({
             <button
               type="button"
               onClick={() => window.print()}
-              className="no-print inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
+              className="no-print h-8 inline-flex items-center gap-1.5 px-3 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 whitespace-nowrap cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Print</span>
@@ -81,14 +81,14 @@ export const PatientHistoryModal: React.FC<PatientHistoryModalProps> = ({
               type="button"
               onClick={onClose}
               aria-label="Close patient history"
-              className="no-print p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              className="no-print p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
             >
               <X className="w-5 h-5" />
             </button>
           </div>
         </div>
 
-        <div className="overflow-y-auto p-4 sm:p-6 space-y-5">
+        <div className="overflow-y-auto p-5 sm:p-6 space-y-5">
           {!patient ? (
             <p className="text-sm text-slate-500 text-center py-8">
               No patient profile record linked to this selection.
@@ -415,11 +415,11 @@ export const PatientHistoryModal: React.FC<PatientHistoryModalProps> = ({
           )}
         </div>
 
-        <div className="no-print flex items-center justify-end px-6 py-3.5 border-t border-slate-200 bg-slate-50 rounded-b-xl">
+        <div className="no-print flex items-center justify-end px-5 sm:px-6 py-3.5 border-t border-slate-200 bg-slate-50/80 shrink-0">
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
+            className="h-9 px-4 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer whitespace-nowrap"
           >
             Close
           </button>

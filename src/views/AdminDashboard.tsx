@@ -37,12 +37,16 @@ import {
   ROLE_LABELS,
 } from '../utils/rbac';
 import {
+  filterAppointmentsByDateRange,
   formatCurrency,
   getLeadStatus,
+  getLocalIsoDate,
   getPatientAvatarClasses,
   getPatientInitials,
   getRegisteredPatientId,
   paginateItems,
+  resolveRecordSource,
+  type MasterAdminPatientRow,
 } from '../utils/hmsLogic';
 import { KpiCard, type KpiTheme } from '../components/KpiCard';
 import { StatusBadge } from '../components/StatusBadge';
@@ -51,14 +55,16 @@ import { SearchableSelect } from '../components/SearchableSelect';
 import { ActionMenu } from '../components/ActionMenu';
 import { IconButtonWithTooltip } from '../components/IconButtonWithTooltip';
 import { UnifiedFilterPanel } from '../components/UnifiedFilterPanel';
+import { OverviewCardModal } from '../components/modals/OverviewCardModal';
 import { AppointmentTable } from '../components/AppointmentTable';
 import { PatientsDirectoryView } from './PatientsDirectoryView';
 import { DoctorsDirectoryView } from './DoctorsDirectoryView';
 import { ReportsView } from './ReportsView';
 import { AdminArrivedPatientsView } from './AdminArrivedPatientsView';
 import { AdminGlobalPatientRegistryView } from './AdminGlobalPatientRegistryView';
-import { UsersPermissionsView } from './UsersPermissionsView';
+import { HospitalStaffManagementView } from './HospitalStaffManagementView';
 import { SalesAppointmentsView } from './SalesAppointmentsView';
+import { SalesPendingFollowUpsView } from './SalesPendingFollowUpsView';
 
 interface AdminDashboardProps {
   currentUser: UserAccount;
@@ -77,7 +83,7 @@ interface AdminDashboardProps {
   onDeleteHospital: (hospital: Hospital) => void;
   onEnterHospitalPortal: (hospital: Hospital) => void;
   onManageTreatments: (hospital: Hospital) => void;
-  onOpenStatusModal: (apt: Appointment) => void;
+  onOpenStatusModal: (apt: Appointment, targetStatus?: string) => void;
   onViewAppointmentDetails: (apt: Appointment) => void;
   onEditAppointment?: (apt: Appointment) => void;
   onViewPatientHistory: (patient: Patient | null) => void;
@@ -96,8 +102,12 @@ interface AdminDashboardProps {
   onOpenRevisitSearch?: () => void;
   onOpenAddDoctor: () => void;
   onExportCSV: (filtered: Appointment[]) => void;
-  onRefreshData?: () => void;
+  onRefreshData?: () => Promise<void> | void;
   onNotify: (type: 'success' | 'error' | 'info', title: string, message?: string) => void;
+  onAddFollowUp?: (apt: Appointment) => void;
+  onEditFollowUp?: (apt: Appointment) => void;
+  onCompleteFollowUp?: (apt: Appointment) => void;
+  onRevisitArrived?: (row: MasterAdminPatientRow) => void;
 }
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
@@ -134,6 +144,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onExportCSV,
   onRefreshData,
   onNotify,
+  onAddFollowUp,
+  onEditFollowUp,
+  onCompleteFollowUp,
+  onRevisitArrived,
 }) => {
   const [hospSearch, setHospSearch] = useState('');
   const [hospStatusFilter, setHospStatusFilter] = useState('All');
@@ -185,57 +199,123 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setHospPage(1);
   };
 
+  // Dashboard Overview Date Range Filter state
+  const [overviewStartDate, setOverviewStartDate] = useState('');
+  const [overviewEndDate, setOverviewEndDate] = useState('');
+  const [overviewFilterOpen, setOverviewFilterOpen] = useState(false);
+  const [draftOverviewStartDate, setDraftOverviewStartDate] = useState('');
+  const [draftOverviewEndDate, setDraftOverviewEndDate] = useState('');
+
+  type AdminOverviewCardKey =
+    | 'hospitals'
+    | 'total_appointments'
+    | 'today'
+    | 'Scheduled'
+    | 'Arrived'
+    | 'Package Proposal'
+    | 'Surgery Scheduled'
+    | 'Follow Up';
+
+  const [selectedOverviewCard, setSelectedOverviewCard] =
+    useState<AdminOverviewCardKey | null>(null);
+
+  const todayDate = getLocalIsoDate();
+  const hasOverviewDateFilter = overviewStartDate !== '' || overviewEndDate !== '';
+
+  const overviewAppointments = useMemo(
+    () => filterAppointmentsByDateRange(appointments, overviewStartDate, overviewEndDate),
+    [appointments, overviewStartDate, overviewEndDate]
+  );
+
   const kpiCards: Array<{
+    key: AdminOverviewCardKey;
     label: string;
+    description: string;
     value: number;
     icon: React.ComponentType<{ className?: string }>;
     theme: KpiTheme;
   }> = [
     {
+      key: 'hospitals',
       label: 'Total Hospitals',
+      description: 'Active network facilities',
       value: stats.totalHospitals ?? hospitals.length,
       icon: Building2,
       theme: 'teal',
     },
     {
+      key: 'total_appointments',
       label: 'Total Appointments',
-      value: stats.totalAppointments ?? 0,
+      description: 'All scheduled & completed visits',
+      value: hasOverviewDateFilter
+        ? overviewAppointments.length
+        : (stats.totalAppointments ?? overviewAppointments.length),
       icon: Calendar,
       theme: 'blue',
     },
     {
+      key: 'today',
       label: "Today's Appointments",
-      value: stats.todaysAppointments ?? 0,
+      description: 'Appointments scheduled for today',
+      value: hasOverviewDateFilter
+        ? overviewAppointments.filter((a) => a.appointmentDate === todayDate).length
+        : (stats.todaysAppointments ??
+          overviewAppointments.filter((a) => a.appointmentDate === todayDate).length),
       icon: Clock,
       theme: 'cyan',
     },
     {
+      key: 'Scheduled',
       label: 'Scheduled / Pending',
-      value: stats.scheduled ?? 0,
+      description: 'Awaiting arrival at hospital',
+      value: hasOverviewDateFilter
+        ? overviewAppointments.filter((a) => a.status === 'Scheduled').length
+        : (stats.scheduled ??
+          overviewAppointments.filter((a) => a.status === 'Scheduled').length),
       icon: AlertCircle,
       theme: 'purple',
     },
     {
+      key: 'Arrived',
       label: 'Arrived Patients',
-      value: stats.arrived ?? 0,
+      description: 'Checked in for consultation',
+      value: hasOverviewDateFilter
+        ? overviewAppointments.filter((a) => a.status === 'Arrived').length
+        : (stats.arrived ??
+          overviewAppointments.filter((a) => a.status === 'Arrived').length),
       icon: Users,
       theme: 'green',
     },
     {
+      key: 'Package Proposal',
       label: 'Package Proposal',
-      value: stats.packageProposal ?? 0,
+      description: 'Surgical package quotes shared',
+      value: hasOverviewDateFilter
+        ? overviewAppointments.filter((a) => a.status === 'Package Proposal').length
+        : (stats.packageProposal ??
+          overviewAppointments.filter((a) => a.status === 'Package Proposal').length),
       icon: Stethoscope,
       theme: 'purple',
     },
     {
+      key: 'Surgery Scheduled',
       label: 'Surgery Scheduled',
-      value: stats.surgeryScheduled ?? 0,
+      description: 'Confirmed operative cases',
+      value: hasOverviewDateFilter
+        ? overviewAppointments.filter((a) => a.status === 'Surgery Scheduled').length
+        : (stats.surgeryScheduled ??
+          overviewAppointments.filter((a) => a.status === 'Surgery Scheduled').length),
       icon: CalendarCheck,
       theme: 'indigo',
     },
     {
+      key: 'Follow Up',
       label: 'Follow-up Visits',
-      value: stats.followUp ?? 0,
+      description: 'Scheduled post-visit reviews',
+      value: hasOverviewDateFilter
+        ? overviewAppointments.filter((a) => a.status === 'Follow Up').length
+        : (stats.followUp ??
+          overviewAppointments.filter((a) => a.status === 'Follow Up').length),
       icon: RefreshCw,
       theme: 'orange',
     },
@@ -244,7 +324,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   if (!canAccessAdminTab(currentUser.role, activeTab)) {
     const fallbackTab = getDefaultAdminTabForRole(currentUser.role);
     return (
-      <div className="bg-white border border-rose-200 rounded-2xl p-8 text-center max-w-lg mx-auto my-8 space-y-3">
+      <div className="bg-white border border-rose-200 rounded-xl p-8 text-center max-w-lg mx-auto my-8 space-y-3 shadow-[0_1px_3px_rgba(15,23,42,0.04)]">
         <ShieldAlert className="w-10 h-10 text-rose-600 mx-auto" />
         <h2 className="text-base font-bold text-slate-900">Access Restricted</h2>
         <p className="text-xs text-slate-600">
@@ -253,7 +333,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         <button
           type="button"
           onClick={() => onChangeTab(fallbackTab)}
-          className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer"
+          className="h-9 px-4 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer transition-colors"
         >
           Return to Permitted Workspace
         </button>
@@ -262,24 +342,165 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   }
 
   if (activeTab === 'overview') {
-    const recentAppointments = appointments.slice(0, 6);
+    const recentAppointments = overviewAppointments.slice(0, 6);
+    const activeOverviewFilterCount =
+      (overviewStartDate !== '' ? 1 : 0) + (overviewEndDate !== '' ? 1 : 0);
+
+    const activeDateRangeLabel = hasOverviewDateFilter
+      ? overviewStartDate && overviewEndDate
+        ? `${overviewStartDate} to ${overviewEndDate}`
+        : overviewStartDate
+          ? `From ${overviewStartDate}`
+          : `Until ${overviewEndDate}`
+      : undefined;
+
+    const handleToggleOverviewFilter = () => {
+      if (!overviewFilterOpen) {
+        setDraftOverviewStartDate(overviewStartDate);
+        setDraftOverviewEndDate(overviewEndDate);
+      }
+      setOverviewFilterOpen((prev) => !prev);
+    };
+
+    const handleApplyOverviewFilter = () => {
+      let nextStart = draftOverviewStartDate;
+      let nextEnd = draftOverviewEndDate;
+      if (nextStart && nextEnd && nextStart > nextEnd) {
+        [nextStart, nextEnd] = [nextEnd, nextStart];
+      }
+      setOverviewStartDate(nextStart);
+      setOverviewEndDate(nextEnd);
+      setDraftOverviewStartDate(nextStart);
+      setDraftOverviewEndDate(nextEnd);
+    };
+
+    const handleClearOverviewFilter = () => {
+      setOverviewStartDate('');
+      setOverviewEndDate('');
+      setDraftOverviewStartDate('');
+      setDraftOverviewEndDate('');
+    };
+
+    const selectedCardMeta = selectedOverviewCard
+      ? kpiCards.find((card) => card.key === selectedOverviewCard) || null
+      : null;
+
+    const selectedCardRecords: Appointment[] = (() => {
+      switch (selectedOverviewCard) {
+        case 'hospitals':
+        case 'total_appointments':
+          return overviewAppointments;
+        case 'today':
+          return overviewAppointments.filter((a) => a.appointmentDate === todayDate);
+        case 'Scheduled':
+        case 'Arrived':
+        case 'Package Proposal':
+        case 'Surgery Scheduled':
+        case 'Follow Up':
+          return overviewAppointments.filter((a) => a.status === selectedOverviewCard);
+        default:
+          return [];
+      }
+    })();
+
     return (
       <div className="space-y-6">
-        {/* Colorful KPI Grid */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-          {kpiCards.map((card) => (
-            <KpiCard
-              key={card.label}
-              label={card.label}
-              value={card.value}
-              icon={card.icon}
-              theme={card.theme}
-            />
-          ))}
-        </div>
+        {/* Dashboard Overview Heading + Date Range Filter */}
+        <section aria-labelledby="admin-overview-heading" className="space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h2
+                  id="admin-overview-heading"
+                  className="font-display text-base font-bold tracking-tight text-slate-900"
+                >
+                  Dashboard Overview
+                </h2>
+                {activeDateRangeLabel && (
+                  <span
+                    data-testid="admin-overview-active-date-range"
+                    className="text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-md px-2 py-0.5 tabular-nums"
+                  >
+                    {activeDateRangeLabel}
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Monitor hospital network bookings, arrivals, surgical pipeline, and follow-up
+                volume.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0 self-start sm:self-auto">
+              <UnifiedFilterPanel
+                open={overviewFilterOpen}
+                onToggle={handleToggleOverviewFilter}
+                onClose={() => setOverviewFilterOpen(false)}
+                onApply={handleApplyOverviewFilter}
+                onReset={handleClearOverviewFilter}
+                activeCount={activeOverviewFilterCount}
+                title="Overview Date Range Filter"
+                subtitle="Filter dashboard cards and summaries by appointment date"
+                applyLabel="Apply Filter"
+                resetLabel="Clear Filter"
+                panelWidth={420}
+              >
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="admin-overview-start-date"
+                      className="block text-xs font-bold text-slate-700"
+                    >
+                      Start Date
+                    </label>
+                    <input
+                      id="admin-overview-start-date"
+                      type="date"
+                      value={draftOverviewStartDate}
+                      onChange={(e) => setDraftOverviewStartDate(e.target.value)}
+                      className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="admin-overview-end-date"
+                      className="block text-xs font-bold text-slate-700"
+                    >
+                      End Date
+                    </label>
+                    <input
+                      id="admin-overview-end-date"
+                      type="date"
+                      value={draftOverviewEndDate}
+                      onChange={(e) => setDraftOverviewEndDate(e.target.value)}
+                      className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums"
+                    />
+                  </div>
+                </div>
+              </UnifiedFilterPanel>
+            </div>
+          </div>
+
+          {/* KPI Overview Grid */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+            {kpiCards.map((card) => (
+              <KpiCard
+                key={card.key}
+                label={card.label}
+                description={card.description}
+                value={card.value}
+                icon={card.icon}
+                theme={card.theme}
+                active={selectedOverviewCard === card.key}
+                onClick={() => setSelectedOverviewCard(card.key)}
+              />
+            ))}
+          </div>
+        </section>
 
         {/* Recent Activity Table */}
-        <div className="bg-white border border-slate-200/90 rounded-2xl shadow-[0_2px_10px_-3px_rgba(15,23,42,0.06)] overflow-hidden">
+        <div className="bg-white border border-slate-200/90 rounded-xl shadow-[0_1px_3px_rgba(15,23,42,0.04)] overflow-hidden">
           <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h2 className="text-sm font-bold text-slate-900">Recent Bookings Overview</h2>
@@ -291,7 +512,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <button
                 type="button"
                 onClick={() => onChangeTab('appointments')}
-                className="h-9 px-3.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap"
+                className="h-9 px-3.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
               >
                 View All Appointments →
               </button>
@@ -301,7 +522,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           <div className="hms-table-wrap">
             <table className="hms-table w-full text-left border-collapse">
               <thead>
-                <tr className="bg-[#f4f7fb] border-b border-slate-200 text-xs font-bold text-slate-700 tracking-[0.015em]">
+                <tr>
                   <th className="py-3.5 px-5 whitespace-nowrap w-[115px]">Patient ID</th>
                   <th className="py-3.5 px-4 whitespace-nowrap min-w-[175px]">Patient Name</th>
                   <th className="py-3.5 px-4 whitespace-nowrap min-w-[165px]">Hospital</th>
@@ -309,6 +530,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     Department / Doctor
                   </th>
                   <th className="py-3.5 px-4 whitespace-nowrap w-[135px]">Schedule</th>
+                  <th className="py-3.5 px-4 whitespace-nowrap min-w-[130px]">Source</th>
                   <th className="py-3.5 px-4 whitespace-nowrap min-w-[165px]">Status</th>
                   <th className="py-3.5 px-5 text-right whitespace-nowrap w-[124px]">
                     Actions
@@ -317,313 +539,154 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </thead>
               <tbody className="divide-y divide-slate-100 text-[13px]">
                 {recentAppointments.length === 0 ? (
-                  <tr>
-                    <td colSpan={7} className="py-12 text-center text-xs text-slate-500">
-                      No appointments recorded yet.
-                    </td>
-                  </tr>
-                ) : (
-                  recentAppointments.map((apt) => {
-                    const hosp = hospitals.find((h) => h.id === apt.hospitalId);
-                    const pat =
-                      patients.find(
-                        (p) =>
-                          p.patientId === apt.patientId || p.mobile === apt.patientMobile
-                      ) || null;
-                    const assignedPatientId = getRegisteredPatientId(apt, pat, appointments);
-                    return (
-                      <tr
-                        key={apt.id}
-                        className="odd:bg-white even:bg-slate-50/45 hover:bg-blue-50/40 transition-colors duration-150"
-                      >
-                        <td className="py-3.5 px-5 align-middle font-mono text-xs font-semibold text-slate-700 tabular-nums whitespace-nowrap">
-                          {assignedPatientId}
-                        </td>
-                        <td className="py-3.5 px-4 align-middle">
-                          <div className="flex items-center gap-3">
-                            <div
-                              className={`w-9 h-9 rounded-full font-display text-xs font-bold flex items-center justify-center shrink-0 ${getPatientAvatarClasses(
-                                apt.patientName
-                              )}`}
-                            >
-                              {getPatientInitials(apt.patientName)}
+                    <tr>
+                      <td colSpan={8} className="py-12 text-center text-xs text-slate-500">
+                        {hasOverviewDateFilter
+                          ? 'No appointments match the selected date range.'
+                          : 'No appointments recorded yet.'}
+                      </td>
+                    </tr>
+                  ) : (
+                    recentAppointments.map((apt) => {
+                      const hosp = hospitals.find((h) => h.id === apt.hospitalId);
+                      const pat =
+                        patients.find(
+                          (p) =>
+                            p.patientId === apt.patientId || p.mobile === apt.patientMobile
+                        ) || null;
+                      const assignedPatientId = getRegisteredPatientId(apt, pat, appointments);
+                      return (
+                        <tr
+                          key={apt.id}
+                          className="hover:bg-blue-50/40 transition-colors duration-150"
+                        >
+                          <td className="py-3.5 px-5 align-middle font-mono text-xs font-semibold text-slate-700 tabular-nums whitespace-nowrap">
+                            {assignedPatientId}
+                          </td>
+                          <td className="py-3.5 px-4 align-middle">
+                            <div className="flex items-center gap-3">
+                              <div
+                                className={`w-9 h-9 rounded-full font-display text-xs font-bold flex items-center justify-center shrink-0 ${getPatientAvatarClasses(
+                                  apt.patientName
+                                )}`}
+                              >
+                                {getPatientInitials(apt.patientName)}
+                              </div>
+                              <div className="font-display text-[14px] font-bold text-slate-900 max-w-[200px] truncate">
+                                {apt.patientName}
+                              </div>
                             </div>
-                            <div className="font-display text-[14px] font-bold text-slate-900 max-w-[200px] truncate">
-                              {apt.patientName}
+                          </td>
+                          <td className="py-3.5 px-4 align-middle text-slate-700 font-medium">
+                            <div className="max-w-[180px] truncate">
+                              {hosp?.name || 'Unknown'}
                             </div>
-                          </div>
-                        </td>
-                        <td className="py-3.5 px-4 align-middle text-slate-700 font-medium">
-                          <div className="max-w-[180px] truncate">
-                            {hosp?.name || 'Unknown'}
-                          </div>
-                        </td>
-                        <td className="py-3.5 px-4 align-middle">
-                          <div className="text-slate-900 font-semibold">
-                            {apt.chiefComplaint || apt.department}
-                          </div>
-                          <div className="text-xs text-slate-500 mt-0.5">
-                            {apt.doctorName}
-                            {apt.chiefComplaint && apt.department ? ` · ${apt.department}` : ''}
-                          </div>
-                        </td>
-                        <td className="py-3.5 px-4 align-middle tabular-nums whitespace-nowrap">
-                          <div className="font-medium text-slate-900">{apt.appointmentDate}</div>
-                          <div className="text-xs text-slate-500 mt-0.5">
-                            {apt.appointmentTime}
-                          </div>
-                        </td>
-                        <td className="py-3.5 px-4 align-middle whitespace-nowrap">
-                          <StatusBadge status={apt.status} />
-                          {getLeadStatus(apt) === 'Closed' && (
-                            <div className="text-[11px] font-semibold text-emerald-700 mt-0.5">
-                              Lead: Closed
+                          </td>
+                          <td className="py-3.5 px-4 align-middle">
+                            <div className="text-slate-900 font-semibold">
+                              {apt.chiefComplaint || apt.department}
                             </div>
-                          )}
-                          {(apt.packageAmount != null || apt.surgeryBudget != null) && (
-                            <div className="text-[11px] font-medium text-violet-800 tabular-nums mt-0.5">
-                              Package: {formatCurrency((apt.packageAmount ?? apt.surgeryBudget)!)}
+                            <div className="text-xs text-slate-500 mt-0.5">
+                              {apt.doctorName}
+                              {apt.chiefComplaint && apt.department ? ` · ${apt.department}` : ''}
                             </div>
-                          )}
-                          {apt.cancellationReason && (
-                            <div
-                              className="text-[11px] font-medium text-rose-700 max-w-[165px] truncate mt-0.5"
-                              title={apt.cancellationReason}
-                            >
-                              Reason: {apt.cancellationReason}
+                          </td>
+                          <td className="py-3.5 px-4 align-middle tabular-nums whitespace-nowrap">
+                            <div className="font-medium text-slate-900">{apt.appointmentDate}</div>
+                            <div className="text-xs text-slate-500 mt-0.5">
+                              {apt.appointmentTime}
                             </div>
-                          )}
-                        </td>
-                        <td className="py-3.5 px-5 align-middle text-right whitespace-nowrap">
-                          <div className="inline-flex items-center justify-end gap-1.5">
-                            <IconButtonWithTooltip
-                              tooltip="View Details"
-                              icon={Eye}
-                              onClick={() => onViewAppointmentDetails(apt)}
-                            />
-                            {onEditAppointment && canUserEditAppointment(currentUser, apt) && (
-                              <IconButtonWithTooltip
-                                tooltip="Edit Record"
-                                icon={Pencil}
-                                variant="indigo"
-                                onClick={() => onEditAppointment(apt)}
-                              />
+                          </td>
+                          <td className="py-3.5 px-4 align-middle whitespace-nowrap text-xs font-medium text-slate-700">
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200">
+                              {resolveRecordSource(apt, pat, appointments)}
+                            </span>
+                          </td>
+                          <td className="py-3.5 px-4 align-middle whitespace-nowrap">
+                            <StatusBadge status={apt.status} />
+                            {getLeadStatus(apt) === 'Closed' && (
+                              <div className="text-[11px] font-semibold text-emerald-700 mt-0.5">
+                                Lead: Closed
+                              </div>
                             )}
-                            <IconButtonWithTooltip
-                              tooltip="Update Status"
-                              icon={RefreshCw}
-                              variant="teal"
-                              onClick={() => onOpenStatusModal(apt)}
-                            />
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
+                            {(apt.packageAmount != null || apt.surgeryBudget != null) && (
+                              <div className="text-[11px] font-medium text-violet-800 tabular-nums mt-0.5">
+                                Package: {formatCurrency((apt.packageAmount ?? apt.surgeryBudget)!)}
+                              </div>
+                            )}
+                            {apt.cancellationReason && (
+                              <div
+                                className="text-[11px] font-medium text-rose-700 max-w-[165px] truncate mt-0.5"
+                                title={apt.cancellationReason}
+                              >
+                                Reason: {apt.cancellationReason}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-3.5 px-5 align-middle text-right whitespace-nowrap">
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              <IconButtonWithTooltip
+                                tooltip="View Details"
+                                icon={Eye}
+                                onClick={() => onViewAppointmentDetails(apt)}
+                              />
+                              {onEditAppointment && canUserEditAppointment(currentUser, apt) && (
+                                <IconButtonWithTooltip
+                                  tooltip="Edit Record"
+                                  icon={Pencil}
+                                  variant="indigo"
+                                  onClick={() => onEditAppointment(apt)}
+                                />
+                              )}
+                              <IconButtonWithTooltip
+                                tooltip="Update Status"
+                                icon={RefreshCw}
+                                variant="teal"
+                                onClick={() => onOpenStatusModal(apt)}
+                              />
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
+
+          <OverviewCardModal
+            open={selectedOverviewCard !== null}
+            mode={selectedOverviewCard === 'hospitals' ? 'hospitals' : 'appointments'}
+            cardTitle={selectedCardMeta?.label || 'Overview Records'}
+            cardDescription={selectedCardMeta?.description}
+            records={selectedCardRecords}
+            allAppointments={appointments}
+            patients={patients}
+            hospitals={hospitals}
+            doctors={doctors}
+            isAdmin={true}
+            currentUserRole={currentUser.role}
+            activeDateRangeLabel={activeDateRangeLabel}
+            onClose={() => setSelectedOverviewCard(null)}
+            onViewDetails={onViewAppointmentDetails}
+          />
         </div>
-      </div>
-    );
-  }
+      );
+    }
 
   if (activeTab === 'hospitals') {
     return (
-      <div className="bg-white border border-slate-200/90 rounded-xl shadow-sm overflow-hidden">
-        <div className="p-4 sm:px-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="relative flex-1 min-w-0 max-w-md">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
-            <input
-              type="text"
-              value={hospSearch}
-              onChange={(e) => {
-                setHospSearch(e.target.value);
-                setHospPage(1);
-              }}
-              placeholder="Search hospital name, code, or contact..."
-              aria-label="Search hospitals"
-              className="w-full h-[38px] pl-9 pr-3 text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600"
-            />
-          </div>
-
-          <div className="flex flex-wrap items-center justify-end gap-2.5 shrink-0">
-            <UnifiedFilterPanel
-              open={hospFilterOpen}
-              onToggle={handleToggleHospFilter}
-              onClose={() => setHospFilterOpen(false)}
-              onApply={handleApplyHospFilter}
-              onReset={handleResetHospFilter}
-              activeCount={hospActiveFilterCount}
-              title="Hospitals Directory Filters"
-              subtitle="Filter registered facilities by portal access status"
-              panelWidth={400}
-            >
-              <div className="space-y-1.5">
-                <label className="block text-xs font-bold text-slate-700">
-                  Access Status
-                </label>
-                <SearchableSelect
-                  ariaLabel="Access Status"
-                  searchable={false}
-                  value={draftHospStatus}
-                  onChange={setDraftHospStatus}
-                  options={[
-                    { value: 'All', label: 'All Statuses' },
-                    { value: 'active', label: 'Active' },
-                    { value: 'inactive', label: 'Inactive' },
-                    { value: 'suspended', label: 'Suspended' },
-                  ]}
-                />
-              </div>
-            </UnifiedFilterPanel>
-
-            <button
-              type="button"
-              onClick={onOpenNewHospital}
-              className="h-[38px] inline-flex items-center justify-center gap-1.5 px-4 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Register Hospital</span>
-            </button>
-          </div>
-        </div>
-
-        <div className="hms-table-wrap">
-          <table className="hms-table w-full text-left border-collapse">
-            <thead>
-              <tr className="bg-[#f4f7fb] border-b border-slate-200 text-xs font-bold text-slate-700 tracking-[0.015em]">
-                <th className="py-3.5 px-5 whitespace-nowrap min-w-[200px]">Facility Name</th>
-                <th className="py-3.5 px-4 whitespace-nowrap w-[85px]">Code</th>
-                <th className="py-3.5 px-4 whitespace-nowrap min-w-[145px]">Primary Contact</th>
-                <th className="py-3.5 px-4 whitespace-nowrap min-w-[175px]">
-                  Phone / Portal Email
-                </th>
-                <th className="py-3.5 px-4 text-right whitespace-nowrap w-[95px]">Bookings</th>
-                <th className="py-3.5 px-4 whitespace-nowrap w-[135px]">Access Status</th>
-                <th className="py-3.5 px-5 text-right whitespace-nowrap w-[144px]">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 text-[13px]">
-              {loading ? (
-                Array.from({ length: 3 }).map((_, i) => (
-                  <tr key={i} className="animate-pulse">
-                    <td colSpan={7} className="py-4 px-5">
-                      <div className="h-4 bg-slate-100 rounded w-full" />
-                    </td>
-                  </tr>
-                ))
-              ) : paginatedHospitals.items.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="py-14 px-4 text-center">
-                    <Building2 className="w-9 h-9 text-slate-300 mx-auto mb-2" />
-                    <p className="text-sm font-semibold text-slate-700">No hospitals found</p>
-                    <p className="text-xs text-slate-500 mt-1">
-                      Register a new hospital or adjust your search filter.
-                    </p>
-                  </td>
-                </tr>
-              ) : (
-                paginatedHospitals.items.map((h) => {
-                  const aptCount = appointments.filter((a) => a.hospitalId === h.id).length;
-                  return (
-                    <tr
-                      key={h.id}
-                      className="odd:bg-white even:bg-slate-50/45 hover:bg-sky-50/55 transition-colors duration-150"
-                    >
-                      <td className="py-3.5 px-5 align-middle">
-                        <div className="font-semibold text-slate-900">{h.name}</div>
-                        <div className="text-xs text-slate-500 max-w-[240px] truncate mt-0.5">
-                          {h.address}
-                        </div>
-                      </td>
-                      <td className="py-3.5 px-4 align-middle font-mono text-xs font-semibold text-slate-700 whitespace-nowrap">
-                        {h.code}
-                      </td>
-                      <td className="py-3.5 px-4 align-middle text-slate-700 font-medium whitespace-nowrap">
-                        {h.contactPerson}
-                      </td>
-                      <td className="py-3.5 px-4 align-middle whitespace-nowrap">
-                        <div className="text-slate-700 tabular-nums">{h.phone}</div>
-                        <div className="text-xs text-slate-500 mt-0.5">{h.email}</div>
-                      </td>
-                      <td className="py-3.5 px-4 align-middle text-right text-slate-900 font-bold tabular-nums whitespace-nowrap">
-                        {aptCount}
-                      </td>
-                      <td className="py-3.5 px-4 align-middle whitespace-nowrap">
-                        <StatusBadge status={h.status} />
-                      </td>
-                      <td className="py-3.5 px-5 align-middle text-right whitespace-nowrap">
-                        <div className="inline-flex items-center justify-end gap-1.5">
-                          <IconButtonWithTooltip
-                            tooltip="Manage Hospital Treatments"
-                            icon={Stethoscope}
-                            variant="indigo"
-                            onClick={() => onManageTreatments(h)}
-                          />
-                          <IconButtonWithTooltip
-                            tooltip="Edit Facility Details"
-                            icon={RefreshCw}
-                            onClick={() => onEditHospital(h)}
-                          />
-                          <ActionMenu
-                            ariaLabel={`More actions for ${h.name}`}
-                            items={[
-                              {
-                                label:
-                                  h.status === 'active'
-                                    ? 'Deactivate Access'
-                                    : 'Activate Access',
-                                icon: Power,
-                                onClick: () =>
-                                  onChangeHospitalStatus(
-                                    h,
-                                    h.status === 'active' ? 'inactive' : 'active'
-                                  ),
-                              },
-                              ...(h.status !== 'suspended'
-                                ? [
-                                    {
-                                      label: 'Suspend Access',
-                                      icon: ShieldOff,
-                                      variant: 'danger' as const,
-                                      onClick: () => onChangeHospitalStatus(h, 'suspended'),
-                                    },
-                                  ]
-                                : []),
-                              {
-                                label: 'Delete Hospital',
-                                icon: Trash2,
-                                variant: 'danger',
-                                onClick: () => onDeleteHospital(h),
-                              },
-                            ]}
-                          />
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-
-        <Pagination
-          currentPage={paginatedHospitals.currentPage}
-          totalPages={paginatedHospitals.totalPages}
-          totalItems={paginatedHospitals.totalItems}
-          startIndex={paginatedHospitals.startIndex}
-          endIndex={paginatedHospitals.endIndex}
-          pageSize={hospPageSize}
-          onPageChange={setHospPage}
-          onPageSizeChange={(s) => {
-            setHospPageSize(s);
-            setHospPage(1);
-          }}
-        />
-      </div>
+      <HospitalStaffManagementView
+        currentUser={currentUser}
+        hospitals={hospitals}
+        onNotify={onNotify}
+        onManageTreatments={onManageTreatments}
+        onEditHospital={onEditHospital}
+        onChangeHospitalStatus={onChangeHospitalStatus}
+        onDeleteHospital={onDeleteHospital}
+        onRefreshHospitals={() => onRefreshData?.()}
+      />
     );
   }
 
@@ -645,6 +708,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           onRescheduleAppointment={onRescheduleAppointment}
           onUpdateStatus={onOpenStatusModal}
           onCancelAppointment={onCancelAppointment}
+          onOpenPendingFollowUps={() => onChangeTab('pending-followups')}
+          onAddFollowUp={onAddFollowUp}
         />
       );
     }
@@ -692,6 +757,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     );
   }
 
+  if (activeTab === 'pending-followups') {
+    return (
+      <SalesPendingFollowUpsView
+        appointments={appointments}
+        allAppointments={appointments}
+        hospitals={hospitals}
+        patients={patients}
+        currentUserRole={currentUser.role}
+        loading={loading}
+        onBackToAppointments={() => onChangeTab('appointments')}
+        onViewDetails={onViewAppointmentDetails}
+        onAddFollowUp={(apt) => onAddFollowUp?.(apt)}
+        onEditFollowUp={(apt) => onEditFollowUp?.(apt)}
+        onCompleteFollowUp={(apt) => onCompleteFollowUp?.(apt)}
+        onSuccess={() => onRefreshData?.()}
+        onNotify={onNotify}
+      />
+    );
+  }
+
   if (activeTab === 'arrived-patients') {
     return (
       <AdminArrivedPatientsView
@@ -707,6 +792,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             ? (pat, apt) => onEditRegistryRecord('appointment', pat, apt)
             : undefined
         }
+        onOpenStatusModal={onOpenStatusModal}
         onRefreshData={onRefreshData}
         onNotify={onNotify}
       />
@@ -729,6 +815,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             : undefined
         }
         onRefreshData={onRefreshData}
+        onScheduleRevisit={onScheduleRevisit}
+        onRevisitArrived={onRevisitArrived}
       />
     );
   }
@@ -760,23 +848,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     );
   }
 
-  if (activeTab === 'users') {
-    return (
-      <UsersPermissionsView
-        currentUser={currentUser}
-        hospitals={hospitals}
-        onNotify={onNotify}
-      />
-    );
-  }
-
   return (
     <ReportsView
       appointments={appointments}
       hospitals={hospitals}
       doctors={doctors}
+      patients={patients}
       isAdmin={true}
+      currentUserRole={currentUser.role}
       onExportCSV={onExportCSV}
+      onRefreshData={onRefreshData}
+      onViewDetails={onViewAppointmentDetails}
     />
   );
 };

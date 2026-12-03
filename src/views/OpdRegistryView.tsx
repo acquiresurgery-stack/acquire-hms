@@ -165,12 +165,12 @@ export const OpdRegistryView: React.FC<OpdRegistryViewProps> = ({
     ) || null;
 
   return (
-    <div className="bg-white border border-slate-200/90 rounded-2xl shadow-[0_2px_10px_-3px_rgba(15,23,42,0.06)] overflow-hidden">
+    <div className="bg-white border border-slate-200/90 rounded-xl shadow-[0_1px_3px_rgba(15,23,42,0.04)] overflow-hidden">
       {/* Header & Unified Filter Toolbar */}
       <div className="p-4 sm:px-5 border-b border-slate-200 space-y-3.5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-teal-600 to-emerald-600 text-white flex items-center justify-center shrink-0 shadow-sm shadow-teal-600/20">
+            <div className="w-10 h-10 rounded-lg bg-teal-50 border border-teal-200/80 text-teal-700 flex items-center justify-center shrink-0">
               <ClipboardCheck className="w-5 h-5" />
             </div>
             <div className="min-w-0">
@@ -191,7 +191,7 @@ export const OpdRegistryView: React.FC<OpdRegistryViewProps> = ({
 
           <div className="flex flex-wrap items-center justify-end gap-2.5 shrink-0">
             <div className="relative w-full sm:w-64">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={searchTerm}
@@ -201,7 +201,7 @@ export const OpdRegistryView: React.FC<OpdRegistryViewProps> = ({
                 }}
                 placeholder="Search name, mobile, ID, complaint..."
                 aria-label={`Search ${title}`}
-                className="w-full h-[38px] pl-9 pr-8 text-xs font-medium bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600"
+                className="w-full h-10 pl-9 pr-8 text-xs font-medium bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
               />
               {searchTerm && (
                 <button
@@ -211,7 +211,7 @@ export const OpdRegistryView: React.FC<OpdRegistryViewProps> = ({
                     setPage(1);
                   }}
                   aria-label="Clear search"
-                  className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-600"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -264,7 +264,7 @@ export const OpdRegistryView: React.FC<OpdRegistryViewProps> = ({
                     value={draftDate}
                     onChange={(e) => setDraftDate(e.target.value)}
                     aria-label={dateFieldLabel}
-                    className="w-full h-[38px] px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/30 focus:border-blue-600 tabular-nums"
+                    className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums"
                   />
                 </div>
 
@@ -324,7 +324,7 @@ export const OpdRegistryView: React.FC<OpdRegistryViewProps> = ({
             <button
               type="button"
               onClick={() => onExportCSV(filtered)}
-              className="h-[38px] inline-flex items-center gap-1.5 px-3.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-xl transition-colors whitespace-nowrap cursor-pointer"
+              className="h-10 inline-flex items-center gap-1.5 px-3.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
               <span>Export CSV</span>
@@ -337,7 +337,7 @@ export const OpdRegistryView: React.FC<OpdRegistryViewProps> = ({
       <div className="hms-table-wrap">
         <table className="hms-table w-full text-left border-collapse">
           <thead>
-            <tr className="bg-[#f4f7fb] border-b border-slate-200 text-xs font-bold text-slate-700 tracking-[0.015em]">
+            <tr>
               <th className="py-3.5 pl-4 pr-2.5 whitespace-nowrap">Patient ID</th>
               <th className="py-3.5 px-2.5 whitespace-nowrap">Patient Name</th>
               <th className="py-3.5 px-2.5 whitespace-nowrap">Gender</th>
@@ -350,7 +350,7 @@ export const OpdRegistryView: React.FC<OpdRegistryViewProps> = ({
             </tr>
           </thead>
 
-          <tbody className="divide-y divide-slate-100 text-[13px]">
+          <tbody className="text-[13px]">
             {loading ? (
               Array.from({ length: 4 }).map((_, i) => (
                 <tr key={i} className="animate-pulse">
@@ -409,7 +409,7 @@ export const OpdRegistryView: React.FC<OpdRegistryViewProps> = ({
                 return (
                   <tr
                     key={apt.id}
-                    className="odd:bg-white even:bg-slate-50/40 hover:bg-teal-50/35 transition-colors duration-150"
+                    className="transition-colors duration-150"
                   >
                     <td className="py-3.5 pl-4 pr-2.5 align-middle font-mono text-xs font-semibold text-slate-700 tabular-nums whitespace-nowrap">
                       {assignedPatientId}
@@ -418,7 +418,7 @@ export const OpdRegistryView: React.FC<OpdRegistryViewProps> = ({
                       <button
                         type="button"
                         onClick={() => onViewDetails(apt)}
-                        className="flex items-center gap-3 text-left group focus:outline-none"
+                        className="flex items-center gap-3 text-left group focus:outline-none cursor-pointer"
                         title={`View details for ${patientName}`}
                       >
                         <div
@@ -468,7 +468,7 @@ export const OpdRegistryView: React.FC<OpdRegistryViewProps> = ({
                         type="button"
                         onClick={() => onUpdateStatus(apt)}
                         title="Click to update patient status"
-                        className="focus:outline-none hover:opacity-90 transition-opacity"
+                        className="focus:outline-none hover:opacity-90 transition-opacity cursor-pointer"
                       >
                         <StatusBadge status={actualStatus} />
                       </button>

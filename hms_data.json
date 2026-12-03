@@ -677,5 +677,35 @@
       "statusHistory": [],
       "createdAt": "2026-11-30T08:45:00.000Z"
     }
+  ],
+  "users": [
+    {
+      "id": "usr-demo-admin-1796212187242",
+      "name": "Master Admin Demo",
+      "phone": "+919999999999",
+      "email": "admin@acquirehms.com",
+      "role": "admin",
+      "hospitalId": null,
+      "status": "active",
+      "passwordHash": "3c8767089ebca165972d4f09c4c969495d72b7cd8e41f04924664dc875297d7c09d76488b772a0195b05defc97ac7ed13b1885a0230d1ac11be723e73d7cf94a",
+      "passwordSalt": "911afa53f474a5e1b2ec4be6ceaafb88",
+      "createdAt": "2026-12-02T11:49:47.188Z",
+      "createdBy": "Demo Quick Login",
+      "updatedAt": "2026-12-02T11:49:47.188Z"
+    },
+    {
+      "id": "usr-demo-hospital_admin-1796212187308",
+      "name": "Dr. Rao (Hospital Admin)",
+      "phone": "+919666666666",
+      "email": "hospadmin@acquirehms.com",
+      "role": "hospital_admin",
+      "hospitalId": "hosp-1",
+      "status": "active",
+      "passwordHash": "6c5f14f20c147ccb2a96e03dc54e260f68ab12bed01398830ce1b905d7f950b22fdf8dc2cf47286c701b33b8025cfd1390e0178a882c2cdf20f3dfd00562f667",
+      "passwordSalt": "61bbeed909f2599ba4b1ddf616def6e0",
+      "createdAt": "2026-12-02T11:49:47.257Z",
+      "createdBy": "Demo Quick Login",
+      "updatedAt": "2026-12-02T11:49:47.257Z"
+    }
   ]
 }

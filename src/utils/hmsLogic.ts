@@ -12,15 +12,19 @@ import {
   type DoctorAvailabilityStatus,
   type DoctorLongLeave,
   type DoctorScheduleSlot,
+  type FollowUpDueState,
   type Hospital,
   type HospitalTreatment,
   type LeadStatus,
   type Patient,
   type PatientRegistrationFormValues,
   type RoleMode,
+  type SalesFollowUpCategory,
+  type UserAccount,
   type VisitType,
   type WeekDay,
 } from '../types/hms';
+import { isAppointmentOwnedBySalesUser } from './rbac';
 
 export interface AppointmentFilters {
   searchTerm: string;
@@ -49,10 +53,12 @@ export function isArrivedOrPostArrivalStatus(status: string): boolean {
     'arrived',
     'medication done',
     'package proposal',
+    'surgery recommended',
     'surgery scheduled',
     'follow-up surgery',
     'surgery completed',
     'follow up',
+    'follow-up',
     'surgery lost',
     'surgery cancelled',
     'discharged',
@@ -66,6 +72,9 @@ export function getActualAppointmentStatus(apt: Appointment): string {
   const rawStatus = (apt.status || 'Scheduled').trim();
   if (ALLOWED_CLINICAL_STATUS_SET.has(rawStatus)) {
     return rawStatus;
+  }
+  if (rawStatus === 'Follow-Up' || rawStatus.toLowerCase() === 'follow-up') {
+    return 'Follow Up';
   }
   if (rawStatus === 'Cancelled') {
     return 'Surgery Cancelled';
@@ -885,39 +894,32 @@ export function validateStatusUpdateForm(form: {
   status: string;
   remarks: string;
   followUpDate: string;
+  followUpTime?: string;
+  followUpNotes?: string;
   surgeryDate: string;
   surgeryName: string;
   surgeryBudget?: string;
   packageAmount?: string;
   cancellationReason?: string;
+  otherCancellationReason?: string;
   finalSurgeryAmount?: string;
 }): Record<string, string> {
   const errors: Record<string, string> = {};
-  if (!form.status) {
+  const normalizedStatus =
+    form.status === 'Follow-Up' ? 'Follow Up' : form.status;
+  if (!normalizedStatus) {
     errors.status = 'Status is required.';
   }
-  if (form.status === 'Surgery Cancelled') {
-    if (!(form.cancellationReason || '').trim()) {
+
+  if (normalizedStatus === 'Surgery Cancelled') {
+    const reason = (form.cancellationReason || '').trim();
+    if (!reason) {
       errors.cancellationReason = 'Please select a surgery cancellation reason.';
+    } else if ((reason === 'Other' || reason === 'Other Reason') && !(form.otherCancellationReason || '').trim()) {
+      errors.otherCancellationReason = 'Please specify the cancellation reason.';
     }
-  } else if (form.status !== 'Revisit' && !form.remarks.trim()) {
-    errors.remarks =
-      form.status === 'Package Proposal'
-        ? 'Please enter package proposal remarks.'
-        : 'Please provide clinical remarks or update notes.';
-  }
-  if (form.status === 'Follow Up' && !form.followUpDate) {
-    errors.followUpDate = 'Please select a follow-up date.';
-  }
-  if (form.status === 'Surgery Scheduled' && !form.surgeryDate) {
-    errors.surgeryDate = 'Please select the scheduled surgery date.';
-  }
-  if (form.status === 'Surgery Scheduled' && !form.surgeryName.trim()) {
-    errors.surgeryName = 'Please enter the scheduled procedure name.';
-  }
-  if (form.status === 'Package Proposal') {
-    const rawPackage =
-      form.packageAmount !== undefined ? form.packageAmount : (form.surgeryBudget ?? '');
+  } else if (normalizedStatus === 'Package Proposal') {
+    const rawPackage = form.packageAmount !== undefined ? form.packageAmount : (form.surgeryBudget ?? '');
     const parsedPkg = parseCurrencyInput(rawPackage);
     if (parsedPkg.isEmpty) {
       errors.packageAmount = 'Package Amount is required for Package Proposal.';
@@ -926,24 +928,58 @@ export function validateStatusUpdateForm(form: {
       errors.packageAmount = parsedPkg.error;
       errors.surgeryBudget = parsedPkg.error;
     }
-  } else if (form.surgeryBudget !== undefined) {
-    const parsedBudget = parseCurrencyInput(form.surgeryBudget);
-    if (!parsedBudget.valid && parsedBudget.error) {
-      errors.surgeryBudget = parsedBudget.error;
+    if (!(form.surgeryName || '').trim()) {
+      errors.surgeryName = 'Surgery / Procedure Name is required for Package Proposal.';
     }
-  }
-  if (form.status === 'Surgery Completed') {
+    if (!(form.remarks || '').trim()) {
+      errors.remarks = 'Clinical Remarks & Consultation Notes are required.';
+    }
+  } else if (normalizedStatus === 'Surgery Recommended') {
+    if (!(form.surgeryName || '').trim()) {
+      errors.surgeryName = 'Surgery / Procedure Name is required for Surgery Recommended.';
+    }
+    if (!(form.remarks || '').trim()) {
+      errors.remarks = 'Clinical Remarks & Consultation Notes are required.';
+    }
+  } else if (normalizedStatus === 'Surgery Scheduled') {
+    const rawPackage = form.packageAmount !== undefined ? form.packageAmount : (form.surgeryBudget ?? '');
+    const parsedPkg = parseCurrencyInput(rawPackage);
+    if (parsedPkg.isEmpty) {
+      errors.packageAmount = 'Package Amount is required for Surgery Scheduled.';
+      errors.surgeryBudget = 'Package Amount is required for Surgery Scheduled.';
+    } else if (!parsedPkg.valid && parsedPkg.error) {
+      errors.packageAmount = parsedPkg.error;
+      errors.surgeryBudget = parsedPkg.error;
+    }
+    if (!(form.surgeryName || '').trim()) {
+      errors.surgeryName = 'Surgery / Procedure Name is required for Surgery Scheduled.';
+    }
+    if (!(form.surgeryDate || '').trim()) {
+      errors.surgeryDate = 'Surgery Date is required for Surgery Scheduled.';
+    }
+    if (!(form.remarks || '').trim()) {
+      errors.remarks = 'Clinical Remarks & Consultation Notes are required.';
+    }
+  } else if (normalizedStatus === 'Surgery Completed') {
     const parsedFinal = parseCurrencyInput(form.finalSurgeryAmount || '');
     if (parsedFinal.isEmpty) {
-      errors.finalSurgeryAmount = 'Final Surgery Amount is required after surgery completion.';
+      errors.finalSurgeryAmount = 'Discharge Total Amount is required for Surgery Completed.';
     } else if (!parsedFinal.valid && parsedFinal.error) {
       errors.finalSurgeryAmount = parsedFinal.error;
     }
-  } else if (form.finalSurgeryAmount !== undefined && form.finalSurgeryAmount.trim() !== '') {
-    const parsedFinal = parseCurrencyInput(form.finalSurgeryAmount);
-    if (!parsedFinal.valid && parsedFinal.error) {
-      errors.finalSurgeryAmount = parsedFinal.error;
+  } else if (normalizedStatus === 'Follow Up') {
+    if (!(form.followUpDate || '').trim()) {
+      errors.followUpDate = 'Follow-Up Date is required.';
     }
+    if (!(form.followUpTime || '').trim()) {
+      errors.followUpTime = 'Follow-Up Time is required.';
+    }
+    const notesText = (form.followUpNotes !== undefined ? form.followUpNotes : form.remarks) || '';
+    if (!notesText.trim()) {
+      errors.remarks = 'Follow-Up Notes are required.';
+    }
+  } else if (normalizedStatus !== 'Revisit' && !form.remarks.trim()) {
+    errors.remarks = 'Please provide clinical remarks or update notes.';
   }
   return errors;
 }
@@ -1304,6 +1340,7 @@ export const STAGE_DEFAULT_REVENUE: Record<string, number> = {
   'Not Arrived': 0,
   'Medication Done': 220,
   'Package Proposal': 350,
+  'Surgery Recommended': 0,
   'Surgery Scheduled': 1200,
   'Follow-Up Surgery': 250,
   'Surgery Lost': 0,
@@ -1542,9 +1579,9 @@ export function computeDoctorVolumeReport(
 
 export function formatCurrency(amount: number): string {
   const hasCents = Math.abs(amount % 1) > 0.001;
-  return new Intl.NumberFormat('en-US', {
+  return new Intl.NumberFormat('en-IN', {
     style: 'currency',
-    currency: 'USD',
+    currency: 'INR',
     minimumFractionDigits: hasCents ? 2 : 0,
     maximumFractionDigits: hasCents ? 2 : 0,
   }).format(amount);
@@ -1562,6 +1599,7 @@ export const FRONT_DESK_STAGE_STATUS_OPTIONS = [
   'Arrived',
   'Medication Done',
   'Package Proposal',
+  'Surgery Recommended',
   'Surgery Scheduled',
   'Follow Up',
   'Follow-Up Surgery',
@@ -1639,6 +1677,33 @@ export function matchesDateRange(
   if (bounds.startDate && clean < bounds.startDate) return false;
   if (bounds.endDate && clean > bounds.endDate) return false;
   return true;
+}
+
+export function filterAppointmentsByDateRange(
+  appointments: Appointment[],
+  startDate?: string,
+  endDate?: string
+): Appointment[] {
+  const cleanStart = String(startDate || '').trim().slice(0, 10);
+  const cleanEnd = String(endDate || '').trim().slice(0, 10);
+  if (!cleanStart && !cleanEnd) {
+    return appointments;
+  }
+
+  const [effectiveStart, effectiveEnd] =
+    cleanStart && cleanEnd && cleanStart > cleanEnd
+      ? [cleanEnd, cleanStart]
+      : [cleanStart, cleanEnd];
+
+  return appointments.filter((apt) => {
+    const targetDate = String(apt.appointmentDate || resolveBookingDate(apt) || '')
+      .trim()
+      .slice(0, 10);
+    if (!targetDate) return false;
+    if (effectiveStart && targetDate < effectiveStart) return false;
+    if (effectiveEnd && targetDate > effectiveEnd) return false;
+    return true;
+  });
 }
 
 export function getConfirmationStatus(apt: Appointment): ConfirmationStatus {
@@ -2652,6 +2717,7 @@ export interface MasterAdminPatientRow {
   bookingDate: string;
   appointmentDate: string;
   appointmentTime: string;
+  source?: string;
   visitType: VisitType;
   currentStatus: string;
   patient: Patient | null;
@@ -2667,6 +2733,7 @@ export type MasterAdminSortField =
   | 'bookedBy'
   | 'bookingDate'
   | 'appointmentDate'
+  | 'source'
   | 'visitType'
   | 'currentStatus';
 
@@ -2755,6 +2822,7 @@ export function buildMasterAdminArrivedRows(
         bookingDate: resolveBookingDate(apt, pat),
         appointmentDate: apt.appointmentDate || '',
         appointmentTime: apt.appointmentTime || '',
+        source: resolveRecordSource(apt, pat, appointments),
         visitType: getAppointmentVisitType(apt, appointments, pat),
         currentStatus: getActualAppointmentStatus(apt),
         patient: pat,
@@ -2769,101 +2837,81 @@ export function buildGlobalPatientRegistryRows(
   appointments: Appointment[],
   hospitals: Hospital[]
 ): MasterAdminPatientRow[] {
-  const deduplicated: Patient[] = [];
-  const seenIds = new Set<string>();
-  const seenMobiles = new Set<string>();
+  const processedPatientKeys = new Set<string>();
+  const rows: MasterAdminPatientRow[] = [];
 
-  // Sort so richer / registered records win if duplicate entries ever exist
-  const orderedPatients = [...patients].sort((a, b) => {
-    const regDiff = Number(Boolean(b.registrationCompleted)) - Number(Boolean(a.registrationCompleted));
-    if (regDiff !== 0) return regDiff;
-    return String(b.registeredAt || b.createdAt || '').localeCompare(
-      String(a.registeredAt || a.createdAt || '')
-    );
-  });
-
-  for (const pat of orderedPatients) {
-    const idKey = String(pat.caseNumber || pat.patientId || '')
-      .trim()
-      .toLowerCase();
-    const mobKey = String(pat.mobile || '')
-      .replace(/\s+/g, '')
-      .toLowerCase();
-
-    if ((idKey && seenIds.has(idKey)) || (mobKey && seenMobiles.has(mobKey))) {
-      continue;
-    }
-    if (idKey) seenIds.add(idKey);
-    if (mobKey) seenMobiles.add(mobKey);
-    deduplicated.push(pat);
-  }
-
-  // Include any appointment-linked patient that wasn't already in patients[]
+  // Group appointments by patient key
+  const appointmentsByPatientKey = new Map<string, Appointment[]>();
   for (const apt of appointments) {
-    const idKey = String(apt.patientId || '').trim().toLowerCase();
-    const mobKey = String(apt.patientMobile || '')
-      .replace(/\s+/g, '')
-      .toLowerCase();
-    if ((idKey && seenIds.has(idKey)) || (mobKey && seenMobiles.has(mobKey))) {
-      continue;
+    const pat = findPatientForAppointment(apt, patients);
+    const key = (pat?.patientId || apt.patientId || pat?.mobile || apt.patientMobile || apt.id).trim().toLowerCase();
+    if (!appointmentsByPatientKey.has(key)) {
+      appointmentsByPatientKey.set(key, []);
     }
-    if (idKey) seenIds.add(idKey);
-    if (mobKey) seenMobiles.add(mobKey);
-    deduplicated.push({
-      id: `apt-pat-${apt.id}`,
-      patientId: apt.patientId || apt.id,
-      name: apt.patientName,
-      mobile: apt.patientMobile,
-      age: apt.age ?? null,
-      gender: apt.gender || '',
-      address: '',
-      email: '',
-      bloodGroup: '',
-      medicalHistory: apt.chiefComplaint || '',
-      hospitalId: apt.hospitalId,
-      bookedBy: apt.bookedBy,
-      bookedByRole: apt.bookedByRole,
-      originalBookedBy: apt.originalBookedBy,
-      createdAt: apt.createdAt,
-    });
+    appointmentsByPatientKey.get(key)!.push(apt);
   }
 
-  return deduplicated.map((pat) => {
-    const patApts = appointments
-      .filter((a) => matchesPatientRecord(a, pat.patientId, pat.mobile))
-      .sort((a, b) => {
-        const chrono = compareAppointmentsChronological(b, a);
-        if (chrono !== 0) return chrono;
-        return getLatestActivityTimestamp(b).localeCompare(getLatestActivityTimestamp(a));
-      });
+  // Also register patients who may not have appointments
+  for (const pat of patients) {
+    const key = (pat.patientId || pat.mobile || pat.id).trim().toLowerCase();
+    if (!appointmentsByPatientKey.has(key)) {
+      appointmentsByPatientKey.set(key, []);
+    }
+  }
 
-    const latestApt = patApts[0] || null;
-    const effectiveHospitalId = latestApt?.hospitalId || pat.hospitalId || '';
-    const creator = resolveAppointmentBookedBy(latestApt, appointments, hospitals, pat);
-    const displayPatientId = (pat.caseNumber || pat.patientId || '').trim();
+  for (const [key, aptList] of appointmentsByPatientKey) {
+    if (processedPatientKeys.has(key)) continue;
+    processedPatientKeys.add(key);
 
-    return {
-      id: pat.id || pat.patientId,
-      appointmentId: latestApt?.id || pat.appointmentId || '',
-      patientRecordId: pat.id || '',
-      bookedByUserId: latestApt?.bookedByUserId || '',
+    // Sort patient's appointments descending by date to pick the latest
+    const sortedApts = [...aptList].sort((a, b) => {
+      const dateA = a.appointmentDate || '';
+      const dateB = b.appointmentDate || '';
+      if (dateA !== dateB) return dateB.localeCompare(dateA);
+      return (b.createdAt || '').localeCompare(a.createdAt || '');
+    });
+
+    const latestApt = sortedApts[0] || null;
+    const pat = latestApt
+      ? findPatientForAppointment(latestApt, patients)
+      : patients.find(p => (p.patientId || p.mobile || p.id).trim().toLowerCase() === key) || null;
+    const effectiveHospitalId = latestApt?.hospitalId || pat?.hospitalId || '';
+    const creator = latestApt
+      ? resolveAppointmentBookedBy(latestApt, appointments, hospitals, pat)
+      : { name: pat?.bookedBy || 'System', role: pat?.bookedByRole || 'front_desk' };
+
+    const displayPatientId = (
+      pat?.caseNumber ||
+      pat?.patientId ||
+      latestApt?.patientId ||
+      ''
+    ).trim();
+
+    rows.push({
+      id: latestApt?.id || pat?.id || key,
+      appointmentId: latestApt?.id || '',
+      patientRecordId: pat?.id || '',
+      bookedByUserId: latestApt?.bookedByUserId || pat?.bookedByUserId || '',
       patientId: displayPatientId || '—',
-      patientName: (pat.name || latestApt?.patientName || '').trim(),
-      patientMobile: (pat.mobile || latestApt?.patientMobile || '').trim(),
+      patientName: (pat?.name || latestApt?.patientName || '').trim(),
+      patientMobile: (pat?.mobile || latestApt?.patientMobile || '').trim(),
       hospitalId: effectiveHospitalId,
       hospitalName: resolveHospitalName(effectiveHospitalId, hospitals),
       bookedBy: creator.name,
       bookedByRole: creator.role,
-      bookingDate: resolveBookingDate(latestApt, pat),
+      bookingDate: latestApt ? resolveBookingDate(latestApt, pat) : (pat?.createdAt || ''),
       appointmentDate: latestApt?.appointmentDate || '',
       appointmentTime: latestApt?.appointmentTime || '',
-      visitType: getPatientVisitType(pat, patApts),
-      currentStatus: resolveCurrentRegistryStatus(latestApt, pat),
+      source: resolveRecordSource(latestApt, pat, appointments),
+      visitType: latestApt ? getAppointmentVisitType(latestApt, appointments, pat) : 'New',
+      currentStatus: latestApt ? resolveCurrentRegistryStatus(latestApt, pat) : 'Scheduled',
       patient: pat,
       appointment: latestApt,
-      totalVisits: patApts.length,
-    };
-  });
+      totalVisits: Math.max(aptList.length, 1),
+    });
+  }
+
+  return rows;
 }
 
 export function filterAndSortMasterAdminRows(
@@ -2929,6 +2977,7 @@ export function filterAndSortMasterAdminRows(
         row.bookedByRole,
         row.bookingDate,
         row.appointmentDate,
+        row.source,
         row.visitType,
         row.currentStatus,
         row.appointment?.doctorName,
@@ -3142,6 +3191,1382 @@ export function validatePatientAppointmentEditForm(
 
   return errors;
 }
+
+export function parseFollowUpTimeParts(
+  rawTime: string
+): { hours: number; minutes: number } | null {
+  const clean = String(rawTime || '').trim();
+  if (!clean) return null;
+
+  const ampmMatch = clean.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+  if (ampmMatch) {
+    let hours = Number(ampmMatch[1]);
+    const minutes = Number(ampmMatch[2]);
+    const period = ampmMatch[3].toUpperCase();
+    if (hours < 1 || hours > 12 || minutes < 0 || minutes > 59) return null;
+    if (period === 'AM' && hours === 12) hours = 0;
+    if (period === 'PM' && hours !== 12) hours += 12;
+    return { hours, minutes };
+  }
+
+  const h24Match = clean.match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
+  if (h24Match) {
+    const hours = Number(h24Match[1]);
+    const minutes = Number(h24Match[2]);
+    if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) return null;
+    return { hours, minutes };
+  }
+
+  return null;
+}
+
+export function normalizeFollowUpTime24(rawTime: string): string {
+  const parts = parseFollowUpTimeParts(rawTime);
+  if (!parts) return '';
+  return `${String(parts.hours).padStart(2, '0')}:${String(parts.minutes).padStart(2, '0')}`;
+}
+
+export function formatFollowUpTimeDisplay(rawTime: string): string {
+  const clean = String(rawTime || '').trim();
+  if (!clean) return '';
+  const parts = parseFollowUpTimeParts(clean);
+  if (!parts) return clean;
+  const period = parts.hours >= 12 ? 'PM' : 'AM';
+  const h12 = parts.hours % 12 === 0 ? 12 : parts.hours % 12;
+  return `${String(h12).padStart(2, '0')}:${String(parts.minutes).padStart(2, '0')} ${period}`;
+}
+
+export function parseLocalFollowUpDateTimeMs(
+  dateStr: string,
+  timeStr?: string
+): number | null {
+  const cleanDate = String(dateStr || '').trim().slice(0, 10);
+  const dateMatch = cleanDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!dateMatch) return null;
+
+  const year = Number(dateMatch[1]);
+  const month = Number(dateMatch[2]);
+  const day = Number(dateMatch[3]);
+  const timeParts = timeStr ? parseFollowUpTimeParts(timeStr) : null;
+  const hours = timeParts ? timeParts.hours : 0;
+  const minutes = timeParts ? timeParts.minutes : 0;
+
+  const dt = new Date(year, month - 1, day, hours, minutes, 0, 0);
+  if (
+    dt.getFullYear() !== year ||
+    dt.getMonth() !== month - 1 ||
+    dt.getDate() !== day
+  ) {
+    return null;
+  }
+  return dt.getTime();
+}
+
+export function getEffectiveSalesFollowUpDate(
+  apt: Pick<Appointment, 'nextFollowUpDate' | 'followUpDate' | 'followUpStatus'> &
+    Partial<Pick<Appointment, 'status' | 'appointmentDate'>>
+): string {
+  if (apt.followUpStatus === 'completed') {
+    return '';
+  }
+  const statusClean = String(apt.status || '').trim();
+  if (
+    statusClean === 'Cancelled' ||
+    statusClean === 'Surgery Cancelled' ||
+    statusClean === 'Not Arrived'
+  ) {
+    return '';
+  }
+  const raw = String(apt.nextFollowUpDate || apt.followUpDate || '').trim();
+  if (raw) {
+    return raw.length >= 10 ? raw.slice(0, 10) : raw;
+  }
+  if (statusClean === 'Follow Up' || statusClean === 'Follow-Up') {
+    const fallback = String(apt.appointmentDate || '').trim();
+    return fallback.length >= 10 ? fallback.slice(0, 10) : fallback;
+  }
+  return '';
+}
+
+export function getEffectiveSalesFollowUpTime(
+  apt: Pick<Appointment, 'nextFollowUpTime' | 'followUpTime' | 'followUpStatus'>
+): string {
+  if (apt.followUpStatus === 'completed') {
+    return '';
+  }
+  return String(apt.nextFollowUpTime || apt.followUpTime || '').trim();
+}
+
+export function getEffectiveFollowUpNotes(
+  apt: Pick<
+    Appointment,
+    'followUpNotes' | 'followUpRemarks' | 'followUpConversationNotes' | 'followUpHistory' | 'remarks'
+  >
+): string {
+  const latestHistoryRemark =
+    Array.isArray(apt.followUpHistory) && apt.followUpHistory.length > 0
+      ? apt.followUpHistory[apt.followUpHistory.length - 1]?.remarks
+      : '';
+  return String(
+    apt.followUpNotes ||
+      apt.followUpRemarks ||
+      latestHistoryRemark ||
+      apt.followUpConversationNotes ||
+      apt.remarks ||
+      ''
+  ).trim();
+}
+
+export function getFollowUpDueState(
+  apt: Pick<
+    Appointment,
+    'nextFollowUpDate' | 'followUpDate' | 'nextFollowUpTime' | 'followUpTime' | 'followUpStatus'
+  > &
+    Partial<Pick<Appointment, 'status' | 'appointmentDate'>>,
+  now: Date = new Date()
+): FollowUpDueState {
+  if (apt.followUpStatus === 'completed') return 'completed';
+  const statusClean = String(apt.status || '').trim();
+  if (
+    statusClean === 'Cancelled' ||
+    statusClean === 'Surgery Cancelled' ||
+    statusClean === 'Not Arrived'
+  ) {
+    return 'none';
+  }
+  const dateStr = getEffectiveSalesFollowUpDate(apt);
+  if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return 'none';
+
+  const todayDate = getLocalIsoDate(now);
+  if (dateStr < todayDate) return 'overdue';
+  if (dateStr > todayDate) return 'scheduled';
+
+  // Same calendar date as today in local timezone
+  const timeStr = getEffectiveSalesFollowUpTime(apt);
+  if (!timeStr) return 'due';
+
+  const scheduledMs = parseLocalFollowUpDateTimeMs(dateStr, timeStr);
+  if (scheduledMs === null) return 'due';
+  return scheduledMs > now.getTime() ? 'scheduled' : 'due';
+}
+
+export function isFollowUpDueOrOverdue(
+  apt: Pick<
+    Appointment,
+    'nextFollowUpDate' | 'followUpDate' | 'nextFollowUpTime' | 'followUpTime' | 'followUpStatus'
+  > &
+    Partial<Pick<Appointment, 'status' | 'appointmentDate'>>,
+  now: Date = new Date()
+): boolean {
+  const state = getFollowUpDueState(apt, now);
+  return state === 'due' || state === 'overdue';
+}
+
+export function isSalesLeadPendingFollowUp(
+  apt: Pick<Appointment, 'nextFollowUpDate' | 'followUpDate' | 'followUpStatus'> &
+    Partial<Pick<Appointment, 'status' | 'appointmentDate'>>
+): boolean {
+  if (apt.followUpStatus === 'completed') return false;
+  return Boolean(getEffectiveSalesFollowUpDate(apt));
+}
+
+export function getSalesFollowUpCategory(
+  nextFollowUpDate: string,
+  todayDate: string = getLocalIsoDate(),
+  nextFollowUpTime?: string,
+  now?: Date
+): SalesFollowUpCategory | null {
+  const raw = String(nextFollowUpDate || '').trim();
+  if (!raw) return null;
+  const normalized = raw.length >= 10 ? raw.slice(0, 10) : raw;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(normalized)) return null;
+  if (normalized < todayDate) return 'overdue';
+  if (normalized > todayDate) return 'upcoming';
+
+  if (nextFollowUpTime && now) {
+    const scheduledMs = parseLocalFollowUpDateTimeMs(normalized, nextFollowUpTime);
+    if (scheduledMs !== null && scheduledMs > now.getTime()) {
+      return 'upcoming';
+    }
+  }
+  return 'today';
+}
+
+export interface SalesFollowUpSummary {
+  totalPending: number;
+  overdue: number;
+  today: number;
+  upcoming: number;
+}
+
+export function computeSalesFollowUpSummary(
+  appointments: Appointment[],
+  todayDate: string = getLocalIsoDate(),
+  now?: Date
+): SalesFollowUpSummary {
+  const summary: SalesFollowUpSummary = {
+    totalPending: 0,
+    overdue: 0,
+    today: 0,
+    upcoming: 0,
+  };
+
+  for (const apt of appointments) {
+    if (!isSalesLeadPendingFollowUp(apt)) continue;
+    const nextDate = getEffectiveSalesFollowUpDate(apt);
+    const nextTime = getEffectiveSalesFollowUpTime(apt);
+    const category = getSalesFollowUpCategory(nextDate, todayDate, nextTime, now);
+    if (!category) continue;
+    summary.totalPending += 1;
+    summary[category] += 1;
+  }
+
+  return summary;
+}
+
+function compareFollowUpsChronologically(a: Appointment, b: Appointment): number {
+  const dateA = getEffectiveSalesFollowUpDate(a);
+  const dateB = getEffectiveSalesFollowUpDate(b);
+  if (dateA !== dateB) {
+    return dateA.localeCompare(dateB);
+  }
+  const timeA = normalizeFollowUpTime24(getEffectiveSalesFollowUpTime(a)) || '23:59';
+  const timeB = normalizeFollowUpTime24(getEffectiveSalesFollowUpTime(b)) || '23:59';
+  if (timeA !== timeB) {
+    return timeA.localeCompare(timeB);
+  }
+  return (a.patientName || '').localeCompare(b.patientName || '', undefined, {
+    sensitivity: 'base',
+  });
+}
+
+export function getActionablePendingFollowUps(
+  appointments: Appointment[],
+  now: Date = new Date()
+): Appointment[] {
+  return appointments
+    .filter((apt) => isFollowUpDueOrOverdue(apt, now))
+    .sort((a, b) => {
+      const stateA = getFollowUpDueState(a, now);
+      const stateB = getFollowUpDueState(b, now);
+      if (stateA !== stateB) {
+        return stateA === 'overdue' ? -1 : 1;
+      }
+      return compareFollowUpsChronologically(a, b);
+    });
+}
+
+export function getScheduledFutureFollowUps(
+  appointments: Appointment[],
+  now: Date = new Date()
+): Appointment[] {
+  return appointments
+    .filter((apt) => getFollowUpDueState(apt, now) === 'scheduled')
+    .sort(compareFollowUpsChronologically);
+}
+
+export function getCompletedFollowUps(appointments: Appointment[]): Appointment[] {
+  return appointments
+    .filter(
+      (apt) =>
+        apt.followUpStatus === 'completed' &&
+        Boolean(
+          apt.followUpCompletedAt ||
+            apt.lastFollowUpDate ||
+            (Array.isArray(apt.followUpHistory) && apt.followUpHistory.length > 0)
+        )
+    )
+    .sort((a, b) => {
+      const timeA = a.followUpCompletedAt || a.lastFollowUpDate || '';
+      const timeB = b.followUpCompletedAt || b.lastFollowUpDate || '';
+      return timeB.localeCompare(timeA);
+    });
+}
+
+export function getSalesPendingFollowUpAppointments(
+  appointments: Appointment[],
+  todayDate: string = getLocalIsoDate(),
+  now?: Date
+): Appointment[] {
+  const categoryOrder: Record<SalesFollowUpCategory, number> = {
+    overdue: 0,
+    today: 1,
+    upcoming: 2,
+  };
+
+  return appointments
+    .filter((apt) => {
+      if (!isSalesLeadPendingFollowUp(apt)) return false;
+      return (
+        getSalesFollowUpCategory(
+          getEffectiveSalesFollowUpDate(apt),
+          todayDate,
+          getEffectiveSalesFollowUpTime(apt),
+          now
+        ) !== null
+      );
+    })
+    .sort((a, b) => {
+      const dateA = getEffectiveSalesFollowUpDate(a);
+      const dateB = getEffectiveSalesFollowUpDate(b);
+      const catA =
+        getSalesFollowUpCategory(dateA, todayDate, getEffectiveSalesFollowUpTime(a), now) ||
+        'upcoming';
+      const catB =
+        getSalesFollowUpCategory(dateB, todayDate, getEffectiveSalesFollowUpTime(b), now) ||
+        'upcoming';
+      if (categoryOrder[catA] !== categoryOrder[catB]) {
+        return categoryOrder[catA] - categoryOrder[catB];
+      }
+      return compareFollowUpsChronologically(a, b);
+    });
+}
+
+export function resolveSalespersonDisplayName(
+  apt: Pick<
+    Appointment,
+    | 'salespersonName'
+    | 'salesPersonName'
+    | 'originalBookedBy'
+    | 'bookedBy'
+    | 'createdBy'
+  >
+): string {
+  return (
+    String(
+      apt.salespersonName ||
+        apt.salesPersonName ||
+        apt.originalBookedBy ||
+        apt.bookedBy ||
+        apt.createdBy ||
+        ''
+    ).trim() || '—'
+  );
+}
+
+export interface SalesPendingFollowUpFilterOptions {
+  todayDate?: string;
+  now?: Date;
+  searchTerm?: string;
+  hospitalFilter?: string;
+  followUpDateStart?: string;
+  followUpDateEnd?: string;
+  categories?: SalesFollowUpCategory[];
+  stages?: string[];
+  visitTypes?: VisitType[];
+  hospitals?: Hospital[];
+  allAppointmentsForVisitType?: Appointment[];
+  patientsForVisitType?: Patient[];
+}
+
+export function filterSalesPendingFollowUps(
+  appointments: Appointment[],
+  options: SalesPendingFollowUpFilterOptions = {}
+): Appointment[] {
+  const todayDate = options.todayDate || getLocalIsoDate();
+  const ordered = getSalesPendingFollowUpAppointments(appointments, todayDate, options.now);
+  const q = String(options.searchTerm || '').trim().toLowerCase();
+  const hospitalMap = new Map((options.hospitals || []).map((h) => [h.id, h.name]));
+  const patientMap = new Map<string, Patient>();
+  for (const p of options.patientsForVisitType || []) {
+    if (p.patientId) patientMap.set(String(p.patientId).trim().toLowerCase(), p);
+  }
+  const allAptsForVisit = options.allAppointmentsForVisitType || appointments;
+
+  return ordered.filter((apt) => {
+    const nextDate = getEffectiveSalesFollowUpDate(apt);
+    const nextTime = getEffectiveSalesFollowUpTime(apt);
+    const category = getSalesFollowUpCategory(nextDate, todayDate, nextTime, options.now);
+    if (!category) return false;
+
+    if (options.categories && options.categories.length > 0) {
+      if (!options.categories.includes(category)) return false;
+    }
+
+    if (options.hospitalFilter && options.hospitalFilter !== 'All') {
+      if (apt.hospitalId !== options.hospitalFilter) return false;
+    }
+
+    if (options.followUpDateStart && nextDate < options.followUpDateStart) {
+      return false;
+    }
+    if (options.followUpDateEnd && nextDate > options.followUpDateEnd) {
+      return false;
+    }
+
+    if (options.stages && options.stages.length > 0) {
+      const actualStatus = getActualAppointmentStatus(apt);
+      const normalizedStatus =
+        actualStatus === 'Cancelled' ? 'Surgery Cancelled' : actualStatus;
+      if (
+        !options.stages.includes(actualStatus) &&
+        !options.stages.includes(normalizedStatus)
+      ) {
+        return false;
+      }
+    }
+
+    if (options.visitTypes && options.visitTypes.length > 0) {
+      const linkedPatient = patientMap.get(
+        String(apt.patientId || '').trim().toLowerCase()
+      );
+      const visitType = getAppointmentVisitType(apt, allAptsForVisit, linkedPatient);
+      if (!options.visitTypes.includes(visitType)) return false;
+    }
+
+    if (q) {
+      const hospitalName = hospitalMap.get(apt.hospitalId) || '';
+      const salespersonName = resolveSalespersonDisplayName(apt);
+      const followUpRemarks = getEffectiveFollowUpNotes(apt);
+      const fields = [
+        apt.patientId,
+        apt.patientName,
+        apt.patientMobile,
+        hospitalName,
+        apt.chiefComplaint,
+        apt.appointmentDate,
+        getActualAppointmentStatus(apt),
+        apt.lastFollowUpDate,
+        nextDate,
+        nextTime,
+        followUpRemarks,
+        apt.followUpConversationNotes,
+        salespersonName,
+      ];
+      if (!fields.some((f) => String(f || '').toLowerCase().includes(q))) {
+        return false;
+      }
+    }
+
+    return true;
+  });
+}
+
+export function formatBookedByDisplay(
+  apt?: Appointment | null,
+  allAppointments: Appointment[] = [],
+  hospitals: Hospital[] = [],
+  patient?: Patient | null,
+  viewerRole?: string
+): string {
+  const resolved = resolveAppointmentBookedBy(apt, allAppointments, hospitals, patient);
+  const roleLower = String(resolved.role || apt?.bookedByRole || '').toLowerCase();
+  const nameLower = String(resolved.name || '').toLowerCase();
+  const rawName = String(resolved.name || '').trim();
+
+  const isSales =
+    roleLower.includes('sales') ||
+    Boolean(apt?.salespersonName || apt?.salesPersonName) ||
+    nameLower.includes('sales') ||
+    (apt?.bookedByUserId &&
+      !roleLower.includes('front') &&
+      !roleLower.includes('hospital') &&
+      !roleLower.includes('admin') &&
+      !roleLower.includes('acquire opd') &&
+      !roleLower.includes('master'));
+
+  const isFrontDesk =
+    roleLower.includes('front') ||
+    nameLower.includes('front desk') ||
+    nameLower.includes('front office');
+
+  const isHospitalAdmin =
+    roleLower.includes('hospital admin') ||
+    nameLower.includes('hospital admin') ||
+    nameLower.includes('hosp admin');
+
+  const isMasterAdmin =
+    (roleLower.includes('admin') && !roleLower.includes('hospital')) ||
+    nameLower.includes('master admin') ||
+    nameLower === 'admin';
+
+  const isAcquireOpd =
+    roleLower.includes('acquire opd') ||
+    nameLower.includes('acquire opd');
+
+  const viewer = String(viewerRole || '').toLowerCase();
+  const isRestrictedViewer = viewer === 'front_desk' || viewer === 'hospital_admin';
+
+  if (isSales) {
+    if (isRestrictedViewer) {
+      return 'Acquire OPD';
+    }
+    return rawName || apt?.salespersonName || 'Sales Team';
+  }
+
+  if (isFrontDesk) return 'Front Desk';
+  if (isHospitalAdmin) return 'Hospital Admin';
+  if (isMasterAdmin) return 'Master Admin';
+  if (isAcquireOpd) return 'Acquire OPD';
+
+  if (nameLower === 'front office' || nameLower === 'front desk') {
+    return 'Front Desk';
+  }
+  if (nameLower === 'master admin' || nameLower === 'admin') {
+    return 'Master Admin';
+  }
+  if (nameLower === 'hospital admin') {
+    return 'Hospital Admin';
+  }
+  if (nameLower.includes('acquire opd')) {
+    return 'Acquire OPD';
+  }
+
+  if (isRestrictedViewer && (apt?.bookedByRole === 'Sales Team' || apt?.salespersonName)) {
+    return 'Acquire OPD';
+  }
+
+  return rawName || 'Front Desk';
+}
+
+export type ReportCardKey =
+  | 'scheduled'
+  | 'arrived'
+  | 'surgery_scheduled'
+  | 'surgery_completed'
+  | 'surgery_recommended'
+  | 'package_proposal';
+
+export interface HospitalReportCardDefinition {
+  key: ReportCardKey;
+  title: string;
+  description: string;
+}
+
+export const HOSPITAL_REPORT_CARDS: HospitalReportCardDefinition[] = [
+  {
+    key: 'scheduled',
+    title: 'Total Scheduled',
+    description: 'Appointments in Scheduled status that have never reached Arrived',
+  },
+  {
+    key: 'arrived',
+    title: 'Total Arrived',
+    description: 'Patients who have reached Arrived, including all downstream care stages',
+  },
+  {
+    key: 'surgery_scheduled',
+    title: 'Total Surgery Scheduled',
+    description: 'Appointments that have reached the Surgery Scheduled stage',
+  },
+  {
+    key: 'surgery_completed',
+    title: 'Total Surgery Completed',
+    description: 'Appointments that have reached Surgery Completed',
+  },
+  {
+    key: 'surgery_recommended',
+    title: 'Total Surgery Recommended',
+    description: 'Appointments where surgery was recommended during evaluation',
+  },
+  {
+    key: 'package_proposal',
+    title: 'Total Package Proposal',
+    description: 'Appointments that have reached Package Proposal stage',
+  },
+];
+
+function normalizeReportStageLabel(status: unknown): string {
+  const raw = String(status || '').trim();
+  const lower = raw.toLowerCase();
+  if (lower === 'follow-up' || lower === 'follow up') return 'Follow Up';
+  if (lower === 'cancelled' || lower === 'surgery cancelled') return 'Surgery Cancelled';
+  if (lower === 'surgery completed') return 'Surgery Completed';
+  if (lower === 'surgery scheduled') return 'Surgery Scheduled';
+  if (lower === 'surgery recommended') return 'Surgery Recommended';
+  if (lower === 'package proposal') return 'Package Proposal';
+  if (lower === 'medication done') return 'Medication Done';
+  if (lower === 'follow-up surgery') return 'Follow-Up Surgery';
+  if (lower === 'surgery lost') return 'Surgery Lost';
+  if (lower === 'not arrived') return 'Not Arrived';
+  if (lower === 'discharged') return 'Discharged';
+  if (lower === 'arrived') return 'Arrived';
+  if (lower === 'scheduled') return 'Scheduled';
+  return raw;
+}
+
+export function deduplicateAppointmentsById(appointments: Appointment[]): Appointment[] {
+  const seen = new Set<string>();
+  const result: Appointment[] = [];
+  for (const apt of appointments) {
+    if (!apt) continue;
+    const id = String(apt.id || '').trim();
+    if (id) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+    }
+    result.push(apt);
+  }
+  return result;
+}
+
+export function hasAppointmentReachedArrived(apt: Appointment): boolean {
+  if (!apt) return false;
+  if (Boolean(apt.registrationCompleted)) return true;
+  if (
+    Boolean(String(apt.arrivedAt || '').trim()) ||
+    Boolean(String(apt.arrivalDate || '').trim()) ||
+    Boolean(String(apt.registeredAt || '').trim())
+  ) {
+    return true;
+  }
+
+  const rawStatus = String(apt.status || '').trim();
+  const actualStatus = getActualAppointmentStatus(apt);
+  if (
+    rawStatus !== 'Not Arrived' &&
+    (isArrivedOrPostArrivalStatus(rawStatus) || isArrivedOrPostArrivalStatus(actualStatus))
+  ) {
+    return true;
+  }
+
+  if (Array.isArray(apt.statusHistory)) {
+    for (const entry of apt.statusHistory) {
+      if (!entry) continue;
+      if (entry.actionType === 'registration_arrival') {
+        return true;
+      }
+      if (entry.status && isArrivedOrPostArrivalStatus(entry.status)) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+export function hasAppointmentReachedStage(apt: Appointment, targetStage: string): boolean {
+  if (!apt) return false;
+  const targetNorm = normalizeReportStageLabel(targetStage).toLowerCase();
+  const rawNorm = normalizeReportStageLabel(apt.status).toLowerCase();
+  if (rawNorm === targetNorm) return true;
+
+  if (String(apt.status || '').trim() !== 'Not Arrived') {
+    const actualNorm = normalizeReportStageLabel(getActualAppointmentStatus(apt)).toLowerCase();
+    if (actualNorm === targetNorm) return true;
+  }
+
+  if (Array.isArray(apt.statusHistory)) {
+    for (const entry of apt.statusHistory) {
+      if (!entry?.status) continue;
+      if (normalizeReportStageLabel(entry.status).toLowerCase() === targetNorm) {
+        return true;
+      }
+    }
+  }
+
+  if (
+    targetNorm === 'surgery completed' &&
+    Boolean(String(apt.leadClosedAt || '').trim()) &&
+    rawNorm !== 'surgery cancelled' &&
+    rawNorm !== 'surgery lost'
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+export function isStrictScheduledAppointment(apt: Appointment): boolean {
+  if (!apt) return false;
+  const rawStatus = String(apt.status || 'Scheduled').trim();
+  if (
+    rawStatus === 'Not Arrived' ||
+    rawStatus === 'Cancelled' ||
+    rawStatus === 'Surgery Cancelled' ||
+    rawStatus === 'Surgery Lost'
+  ) {
+    return false;
+  }
+  const actualStatus = getActualAppointmentStatus(apt);
+  if (actualStatus !== 'Scheduled') {
+    return false;
+  }
+  return !hasAppointmentReachedArrived(apt);
+}
+
+export function matchesReportCardFilter(apt: Appointment, cardKey: ReportCardKey): boolean {
+  switch (cardKey) {
+    case 'scheduled':
+      return isStrictScheduledAppointment(apt);
+    case 'arrived':
+      return hasAppointmentReachedArrived(apt);
+    case 'surgery_scheduled':
+      return hasAppointmentReachedStage(apt, 'Surgery Scheduled');
+    case 'surgery_completed':
+      return hasAppointmentReachedStage(apt, 'Surgery Completed');
+    case 'surgery_recommended':
+      return hasAppointmentReachedStage(apt, 'Surgery Recommended');
+    case 'package_proposal':
+      return hasAppointmentReachedStage(apt, 'Package Proposal');
+    default:
+      return false;
+  }
+}
+
+export function getCompletedSurgeryRevenueAmount(apt: Appointment): number | null {
+  if (!apt) return null;
+  const rawNorm = normalizeReportStageLabel(apt.status).toLowerCase();
+  if (
+    rawNorm === 'surgery cancelled' ||
+    rawNorm === 'surgery lost' ||
+    rawNorm === 'not arrived'
+  ) {
+    return null;
+  }
+  if (!hasAppointmentReachedStage(apt, 'Surgery Completed')) {
+    return null;
+  }
+  if (
+    typeof apt.finalSurgeryAmount === 'number' &&
+    Number.isFinite(apt.finalSurgeryAmount) &&
+    apt.finalSurgeryAmount >= 0
+  ) {
+    return apt.finalSurgeryAmount;
+  }
+  return null;
+}
+
+export function computeCompletedSurgeryRevenue(appointments: Appointment[]): {
+  totalRevenue: number;
+  completedRevenueCount: number;
+} {
+  const uniqueAppointments = deduplicateAppointmentsById(appointments);
+  let totalRevenue = 0;
+  let completedRevenueCount = 0;
+
+  for (const apt of uniqueAppointments) {
+    const amount = getCompletedSurgeryRevenueAmount(apt);
+    if (amount !== null) {
+      totalRevenue += amount;
+      completedRevenueCount += 1;
+    }
+  }
+
+  return {
+    totalRevenue: Math.round(totalRevenue * 100) / 100,
+    completedRevenueCount,
+  };
+}
+
+export interface HospitalReportMetrics {
+  counts: Record<ReportCardKey, number>;
+  totalRevenue: number;
+  completedRevenueCount: number;
+}
+
+export function computeHospitalReportMetrics(appointments: Appointment[]): HospitalReportMetrics {
+  const uniqueAppointments = deduplicateAppointmentsById(appointments);
+  const counts: Record<ReportCardKey, number> = {
+    scheduled: 0,
+    arrived: 0,
+    surgery_scheduled: 0,
+    surgery_completed: 0,
+    surgery_recommended: 0,
+    package_proposal: 0,
+  };
+
+  for (const apt of uniqueAppointments) {
+    if (matchesReportCardFilter(apt, 'scheduled')) counts.scheduled += 1;
+    if (matchesReportCardFilter(apt, 'arrived')) counts.arrived += 1;
+    if (matchesReportCardFilter(apt, 'surgery_scheduled')) counts.surgery_scheduled += 1;
+    if (matchesReportCardFilter(apt, 'surgery_completed')) counts.surgery_completed += 1;
+    if (matchesReportCardFilter(apt, 'surgery_recommended')) counts.surgery_recommended += 1;
+    if (matchesReportCardFilter(apt, 'package_proposal')) counts.package_proposal += 1;
+  }
+
+  const { totalRevenue, completedRevenueCount } = computeCompletedSurgeryRevenue(uniqueAppointments);
+  return {
+    counts,
+    totalRevenue,
+    completedRevenueCount,
+  };
+}
+
+export interface ReportPopupFilterOptions {
+  searchTerm?: string;
+  hospitalFilter?: string;
+  sourceFilter?: string;
+  visitTypeFilter?: string;
+  departmentFilter?: string;
+  stageFilter?: string;
+  startDate?: string;
+  endDate?: string;
+  scopedHospitalId?: string;
+  viewerRole?: string;
+  allAppointments?: Appointment[];
+  patients?: Patient[];
+  hospitals?: Hospital[];
+}
+
+export function applyReportPopupFilters(
+  appointments: Appointment[],
+  cardKey: ReportCardKey,
+  options: ReportPopupFilterOptions = {}
+): Appointment[] {
+  const uniqueAppointments = deduplicateAppointmentsById(appointments);
+  const allAptsForContext = options.allAppointments || uniqueAppointments;
+  const patients = options.patients || [];
+  const hospitals = options.hospitals || [];
+  const q = String(options.searchTerm || '').trim().toLowerCase();
+
+  return uniqueAppointments.filter((apt) => {
+    if (options.scopedHospitalId && apt.hospitalId !== options.scopedHospitalId) {
+      return false;
+    }
+
+    // Always enforce the selected report card's default filter (cannot be cleared)
+    if (!matchesReportCardFilter(apt, cardKey)) {
+      return false;
+    }
+
+    if (
+      options.hospitalFilter &&
+      options.hospitalFilter !== 'All' &&
+      apt.hospitalId !== options.hospitalFilter
+    ) {
+      return false;
+    }
+
+    if (
+      options.sourceFilter &&
+      options.sourceFilter !== 'All Sources' &&
+      options.sourceFilter !== 'All' &&
+      apt.bookingSource !== options.sourceFilter
+    ) {
+      return false;
+    }
+
+    if (
+      options.departmentFilter &&
+      options.departmentFilter !== 'All' &&
+      apt.department !== options.departmentFilter
+    ) {
+      return false;
+    }
+
+    if (options.stageFilter && options.stageFilter !== 'All') {
+      const effectiveStage =
+        String(apt.status || '').trim() === 'Not Arrived'
+          ? 'Not Arrived'
+          : getActualAppointmentStatus(apt);
+      if (apt.status !== options.stageFilter && effectiveStage !== options.stageFilter) {
+        return false;
+      }
+    }
+
+    if (options.startDate && apt.appointmentDate < options.startDate) {
+      return false;
+    }
+
+    if (options.endDate && apt.appointmentDate > options.endDate) {
+      return false;
+    }
+
+    const linkedPat = findPatientForAppointment(apt, patients);
+    if (options.visitTypeFilter && options.visitTypeFilter !== 'All') {
+      const visitType = getAppointmentVisitType(apt, allAptsForContext, linkedPat);
+      if (visitType !== options.visitTypeFilter) {
+        return false;
+      }
+    }
+
+    if (q) {
+      const bookedBy = formatBookedByDisplay(
+        apt,
+        allAptsForContext,
+        hospitals,
+        linkedPat,
+        options.viewerRole
+      );
+      const treatment = apt.surgeryName || apt.chiefComplaint || apt.department || '';
+      const haystacks = [
+        apt.patientName,
+        apt.patientMobile,
+        apt.patientId,
+        bookedBy,
+        treatment,
+        apt.bookingSource,
+        apt.doctorName,
+        apt.department,
+      ];
+      if (!haystacks.some((val) => String(val || '').toLowerCase().includes(q))) {
+        return false;
+      }
+    }
+
+    return true;
+  });
+}
+
+export interface SourceReportSummary {
+  offlineSources: { label: string; count: number; appointments: Appointment[] }[];
+  onlineSources: { label: string; count: number; appointments: Appointment[] }[];
+  totalOffline: number;
+  totalOnline: number;
+  totalSources: number;
+  offlineRevenue: number;
+  onlineRevenue: number;
+  totalRevenue: number;
+  completedSurgeriesOffline: Appointment[];
+  completedSurgeriesOnline: Appointment[];
+}
+
+export function classifyAppointmentSource(apt: Appointment): { category: 'offline' | 'online'; label: string } {
+  const rawSource = String(apt.bookingSource || '').trim();
+
+  if (rawSource === 'Friend + Online' || rawSource.toLowerCase().includes('friend')) {
+    return { category: 'online', label: 'Friend + Online' };
+  }
+  if (
+    rawSource === 'Google / YouTube / Website' ||
+    rawSource.toLowerCase().includes('google') ||
+    rawSource.toLowerCase().includes('youtube') ||
+    rawSource.toLowerCase().includes('website')
+  ) {
+    return { category: 'online', label: 'Google / YouTube / Website' };
+  }
+  if (
+    rawSource === 'FB / Insta / WhatsApp' ||
+    rawSource.toLowerCase().includes('facebook') ||
+    rawSource.toLowerCase().includes('insta') ||
+    rawSource.toLowerCase().includes('whatsapp') ||
+    rawSource.toLowerCase().includes('fb')
+  ) {
+    return { category: 'online', label: 'FB / Insta / WhatsApp' };
+  }
+
+  if (rawSource === 'Hospital Billboards' || rawSource.toLowerCase().includes('billboard')) {
+    return { category: 'offline', label: 'Hospital Billboards' };
+  }
+  if (rawSource === 'Doctor Recommended' || rawSource.toLowerCase().includes('doctor')) {
+    return { category: 'offline', label: 'Doctor Recommended' };
+  }
+  if (
+    rawSource === 'Self / Old Patient / Relative' ||
+    rawSource.toLowerCase().includes('self') ||
+    rawSource.toLowerCase().includes('old patient') ||
+    rawSource.toLowerCase().includes('relative') ||
+    rawSource.toLowerCase().includes('phd')
+  ) {
+    return { category: 'offline', label: 'Self / Old Patient / Relative' };
+  }
+
+  return { category: 'offline', label: 'Others' };
+}
+
+export function computeSourceReportSummary(appointments: Appointment[]): SourceReportSummary {
+  const offlineLabels = [
+    'Self / Old Patient / Relative',
+    'Hospital Billboards',
+    'Doctor Recommended',
+    'Others',
+  ];
+  const onlineLabels = [
+    'Friend + Online',
+    'Google / YouTube / Website',
+    'FB / Insta / WhatsApp',
+  ];
+
+  const offlineMap = new Map<string, Appointment[]>();
+  offlineLabels.forEach((l) => offlineMap.set(l, []));
+
+  const onlineMap = new Map<string, Appointment[]>();
+  onlineLabels.forEach((l) => onlineMap.set(l, []));
+
+  let offlineRevenue = 0;
+  let onlineRevenue = 0;
+  const completedSurgeriesOffline: Appointment[] = [];
+  const completedSurgeriesOnline: Appointment[] = [];
+
+  for (const apt of appointments) {
+    const cls = classifyAppointmentSource(apt);
+    if (cls.category === 'online') {
+      const list = onlineMap.get(cls.label) || onlineMap.get('Google / YouTube / Website')!;
+      list.push(apt);
+    } else {
+      const list = offlineMap.get(cls.label) || offlineMap.get('Others')!;
+      list.push(apt);
+    }
+
+    if (apt.status === 'Surgery Completed') {
+      const rev =
+        typeof apt.finalSurgeryAmount === 'number' && !Number.isNaN(apt.finalSurgeryAmount) && apt.finalSurgeryAmount >= 0
+          ? apt.finalSurgeryAmount
+          : 0;
+      if (rev > 0) {
+        if (cls.category === 'online') {
+          onlineRevenue += rev;
+          completedSurgeriesOnline.push(apt);
+        } else {
+          offlineRevenue += rev;
+          completedSurgeriesOffline.push(apt);
+        }
+      }
+    }
+  }
+
+  const offlineSources = offlineLabels.map((label) => ({
+    label,
+    count: (offlineMap.get(label) || []).length,
+    appointments: offlineMap.get(label) || [],
+  }));
+
+  const onlineSources = onlineLabels.map((label) => ({
+    label,
+    count: (onlineMap.get(label) || []).length,
+    appointments: onlineMap.get(label) || [],
+  }));
+
+  const totalOffline = offlineSources.reduce((sum, s) => sum + s.count, 0);
+  const totalOnline = onlineSources.reduce((sum, s) => sum + s.count, 0);
+  const totalSources = totalOffline + totalOnline;
+  const totalRevenue = offlineRevenue + onlineRevenue;
+
+  return {
+    offlineSources,
+    onlineSources,
+    totalOffline,
+    totalOnline,
+    totalSources,
+    offlineRevenue,
+    onlineRevenue,
+    totalRevenue,
+    completedSurgeriesOffline,
+    completedSurgeriesOnline,
+  };
+}
+
+export interface DashboardSummaryCardsData {
+  revenue: {
+    total: number;
+    online: number;
+    offline: number;
+    completedApts: Appointment[];
+    onlineApts: Appointment[];
+    offlineApts: Appointment[];
+  };
+  packageProposals: {
+    totalCount: number;
+    totalAmount: number;
+    onlineCount: number;
+    onlineAmount: number;
+    offlineCount: number;
+    offlineAmount: number;
+    apts: Appointment[];
+    onlineApts: Appointment[];
+    offlineApts: Appointment[];
+  };
+  surgeriesCompleted: {
+    totalCount: number;
+    totalAmount: number;
+    onlineCount: number;
+    onlineAmount: number;
+    offlineCount: number;
+    offlineAmount: number;
+    apts: Appointment[];
+    onlineApts: Appointment[];
+    offlineApts: Appointment[];
+  };
+  surgeriesCancelled: {
+    totalCount: number;
+    totalAmount: number;
+    onlineCount: number;
+    onlineAmount: number;
+    offlineCount: number;
+    offlineAmount: number;
+    apts: Appointment[];
+    onlineApts: Appointment[];
+    offlineApts: Appointment[];
+  };
+}
+
+export function computeDashboardSummaryCards(appointments: Appointment[]): DashboardSummaryCardsData {
+  const completedApts = appointments.filter((a) => a.status === 'Surgery Completed');
+  const packageApts = appointments.filter(
+    (a) => a.status === 'Package Proposal' || (a.packageAmount != null && a.status !== 'Cancelled')
+  );
+  const cancelledApts = appointments.filter(
+    (a) => a.status === 'Surgery Cancelled' || a.status === 'Surgery Lost' || a.status === 'Cancelled'
+  );
+
+  let totalRev = 0;
+  let onlineRev = 0;
+  let offlineRev = 0;
+  const completedOnline: Appointment[] = [];
+  const completedOffline: Appointment[] = [];
+
+  for (const apt of completedApts) {
+    const rev =
+      typeof apt.finalSurgeryAmount === 'number' && !Number.isNaN(apt.finalSurgeryAmount) && apt.finalSurgeryAmount >= 0
+        ? apt.finalSurgeryAmount
+        : 0;
+    const cls = classifyAppointmentSource(apt);
+    totalRev += rev;
+    if (cls.category === 'online') {
+      onlineRev += rev;
+      completedOnline.push(apt);
+    } else {
+      offlineRev += rev;
+      completedOffline.push(apt);
+    }
+  }
+
+  let pkgTotalAmt = 0;
+  let pkgOnlineAmt = 0;
+  let pkgOfflineAmt = 0;
+  const pkgOnline: Appointment[] = [];
+  const pkgOffline: Appointment[] = [];
+  for (const apt of packageApts) {
+    const amt = apt.packageAmount ?? apt.surgeryBudget ?? 0;
+    const cls = classifyAppointmentSource(apt);
+    pkgTotalAmt += amt;
+    if (cls.category === 'online') {
+      pkgOnlineAmt += amt;
+      pkgOnline.push(apt);
+    } else {
+      pkgOfflineAmt += amt;
+      pkgOffline.push(apt);
+    }
+  }
+
+  let cancelledTotalAmt = 0;
+  let cancelledOnlineAmt = 0;
+  let cancelledOfflineAmt = 0;
+  const cancelledOnline: Appointment[] = [];
+  const cancelledOffline: Appointment[] = [];
+  for (const apt of cancelledApts) {
+    const amt = apt.packageAmount ?? apt.surgeryBudget ?? apt.finalSurgeryAmount ?? 0;
+    const cls = classifyAppointmentSource(apt);
+    cancelledTotalAmt += amt;
+    if (cls.category === 'online') {
+      cancelledOnlineAmt += amt;
+      cancelledOnline.push(apt);
+    } else {
+      cancelledOfflineAmt += amt;
+      cancelledOffline.push(apt);
+    }
+  }
+
+  return {
+    revenue: {
+      total: totalRev,
+      online: onlineRev,
+      offline: offlineRev,
+      completedApts,
+      onlineApts: completedOnline,
+      offlineApts: completedOffline,
+    },
+    packageProposals: {
+      totalCount: packageApts.length,
+      totalAmount: pkgTotalAmt,
+      onlineCount: pkgOnline.length,
+      onlineAmount: pkgOnlineAmt,
+      offlineCount: pkgOffline.length,
+      offlineAmount: pkgOfflineAmt,
+      apts: packageApts,
+      onlineApts: pkgOnline,
+      offlineApts: pkgOffline,
+    },
+    surgeriesCompleted: {
+      totalCount: completedApts.length,
+      totalAmount: totalRev,
+      onlineCount: completedOnline.length,
+      onlineAmount: onlineRev,
+      offlineCount: completedOffline.length,
+      offlineAmount: offlineRev,
+      apts: completedApts,
+      onlineApts: completedOnline,
+      offlineApts: completedOffline,
+    },
+    surgeriesCancelled: {
+      totalCount: cancelledApts.length,
+      totalAmount: cancelledTotalAmt,
+      onlineCount: cancelledOnline.length,
+      onlineAmount: cancelledOnlineAmt,
+      offlineCount: cancelledOffline.length,
+      offlineAmount: cancelledOfflineAmt,
+      apts: cancelledApts,
+      onlineApts: cancelledOnline,
+      offlineApts: cancelledOffline,
+    },
+  };
+}
+
+export function resolveRecordSource(
+  apt?: Partial<Appointment> | null,
+  patient?: Partial<Patient> | null,
+  allAppointments: Appointment[] = []
+): string {
+  const aptSource = String(apt?.bookingSource || '').trim();
+  if (aptSource) return aptSource;
+
+  const patSource = String(patient?.howDidYouHearAboutUs || '').trim();
+  if (patSource) return patSource;
+
+  if (apt && (apt.patientId || apt.patientMobile)) {
+    const targetMobile = normalizeMobileKey(apt.patientMobile);
+    const matched = allAppointments.find(
+      (a) =>
+        a.id !== apt.id &&
+        ((apt.patientId && a.patientId === apt.patientId) ||
+          (targetMobile && normalizeMobileKey(a.patientMobile) === targetMobile)) &&
+        String(a.bookingSource || '').trim()
+    );
+    if (matched && String(matched.bookingSource || '').trim()) {
+      return matched.bookingSource.trim();
+    }
+  }
+
+  return '—';
+}
+
+export const PENDING_ARRIVED_STATUS_OPTIONS: ReadonlyArray<{
+  value: string;
+  label: string;
+  requiresPopup: boolean;
+}> = [
+  { value: 'Medication Done', label: 'Medication Done', requiresPopup: false },
+  { value: 'Package Proposal', label: 'Package Proposal', requiresPopup: true },
+  { value: 'Surgery Recommended', label: 'Surgery Recommended', requiresPopup: true },
+  { value: 'Surgery Scheduled', label: 'Surgery Scheduled', requiresPopup: true },
+  { value: 'Follow Up', label: 'Follow-Up', requiresPopup: true },
+  { value: 'Surgery Completed', label: 'Surgery Completed', requiresPopup: true },
+  { value: 'Surgery Cancelled', label: 'Surgery Cancelled', requiresPopup: true },
+  { value: 'Surgery Lost', label: 'Surgery Lost', requiresPopup: false },
+];
+
+export interface PendingTaskItem {
+  id: string;
+  appointment: Appointment;
+  patientId: string;
+  patientName: string;
+  patientMobile: string;
+  hospitalId: string;
+  hospitalName: string;
+  treatment: string;
+  appointmentDate: string;
+  appointmentTime: string;
+  source: string;
+  visitType: 'New' | 'Revisit';
+  bookedBy: string;
+  currentStatus: string;
+}
+
+export function isAppointmentPendingArrivedUpdate(apt: Appointment): boolean {
+  if (!apt) return false;
+  const rawStatus = String(apt.status || '').trim();
+  if (rawStatus !== 'Arrived') return false;
+  return getActualAppointmentStatus(apt) === 'Arrived';
+}
+
+export function filterAppointmentsForPendingTasks(
+  appointments: Appointment[],
+  currentUser:
+    | Pick<UserAccount, 'id' | 'name' | 'email' | 'role' | 'hospitalId'>
+    | null
+    | undefined,
+  scopedHospitalId?: string
+): Appointment[] {
+  if (!currentUser) return [];
+
+  if (currentUser.role === 'admin') {
+    return appointments;
+  }
+
+  if (currentUser.role === 'sales') {
+    return appointments.filter((apt) => isAppointmentOwnedBySalesUser(apt, currentUser));
+  }
+
+  if (currentUser.role === 'front_desk' || currentUser.role === 'hospital_admin') {
+    const hospId = currentUser.hospitalId || scopedHospitalId;
+    if (!hospId) return appointments;
+    return appointments.filter((apt) => apt.hospitalId === hospId);
+  }
+
+  return appointments;
+}
+
+export function computePendingArrivalTasks(
+  appointments: Appointment[],
+  currentUser:
+    | Pick<UserAccount, 'id' | 'name' | 'email' | 'role' | 'hospitalId'>
+    | null
+    | undefined,
+  hospitals: Hospital[] = [],
+  patients: Patient[] = [],
+  _todayDate: string = getLocalIsoDate(),
+  scopedHospitalId?: string
+): PendingTaskItem[] {
+  const uniqueAppointments = deduplicateAppointmentsById(appointments);
+  const scoped = filterAppointmentsForPendingTasks(
+    uniqueAppointments,
+    currentUser,
+    scopedHospitalId
+  );
+
+  const tasks: PendingTaskItem[] = [];
+
+  for (const apt of scoped) {
+    if (!isAppointmentPendingArrivedUpdate(apt)) continue;
+
+    const hospName = resolveHospitalName(apt.hospitalId, hospitals);
+    const linkedPatient =
+      patients.find(
+        (p) =>
+          (apt.patientId && (p.patientId === apt.patientId || p.caseNumber === apt.patientId)) ||
+          (apt.patientMobile &&
+            normalizeMobileKey(p.mobile) === normalizeMobileKey(apt.patientMobile))
+      ) || null;
+
+    const source = resolveRecordSource(apt, linkedPatient, uniqueAppointments);
+    const visitType = getAppointmentVisitType(apt, uniqueAppointments, linkedPatient);
+    const bookedBy = formatBookedByDisplay(
+      apt,
+      uniqueAppointments,
+      hospitals,
+      linkedPatient,
+      currentUser?.role
+    );
+    const treatment =
+      String(apt.chiefComplaint || '').trim() ||
+      String(apt.surgeryName || '').trim() ||
+      String(apt.department || '').trim() ||
+      '—';
+
+    tasks.push({
+      id: apt.id,
+      appointment: apt,
+      patientId: apt.patientId || linkedPatient?.caseNumber || linkedPatient?.patientId || apt.id,
+      patientName: apt.patientName || 'Unnamed Patient',
+      patientMobile: apt.patientMobile || '—',
+      hospitalId: apt.hospitalId,
+      hospitalName: hospName,
+      treatment,
+      appointmentDate: apt.appointmentDate || '—',
+      appointmentTime: apt.appointmentTime || '—',
+      source,
+      visitType,
+      bookedBy,
+      currentStatus: 'Arrived',
+    });
+  }
+
+  tasks.sort((a, b) => {
+    const dateDiff = String(b.appointmentDate || '').localeCompare(String(a.appointmentDate || ''));
+    if (dateDiff !== 0) return dateDiff;
+    const timeA = getAppointmentTimeMinutes(a.appointmentTime);
+    const timeB = getAppointmentTimeMinutes(b.appointmentTime);
+    return timeA - timeB;
+  });
+
+  return tasks;
+}
+
+
+
+
+
 
 
 

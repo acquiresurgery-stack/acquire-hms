@@ -24,6 +24,9 @@ export function normalizeClinicalPatientStatus(status: string): string {
   if (ALLOWED_CLINICAL_STATUSES.has(clean)) {
     return clean;
   }
+  if (clean === 'Follow-Up' || clean.toLowerCase() === 'follow-up') {
+    return 'Follow Up';
+  }
   if (clean === 'Cancelled') {
     return 'Surgery Cancelled';
   }
@@ -35,55 +38,59 @@ const STATUS_STYLE_MAP: Record<
   { classes: string; Icon: React.ComponentType<{ className?: string }> }
 > = {
   Arrived: {
-    classes: 'bg-[#10b981] text-white border-transparent shadow-2xs',
+    classes: 'bg-emerald-50 text-emerald-800 border-emerald-200/90',
     Icon: UserCheck,
   },
   'Medication Done': {
-    classes: 'bg-[#0d9488] text-white border-transparent shadow-2xs',
+    classes: 'bg-teal-50 text-teal-800 border-teal-200/90',
     Icon: Pill,
   },
   'Package Proposal': {
-    classes: 'bg-[#7c3aed] text-white border-transparent shadow-2xs',
+    classes: 'bg-violet-50 text-violet-800 border-violet-200/90',
     Icon: ClipboardList,
   },
+  'Surgery Recommended': {
+    classes: 'bg-indigo-50 text-indigo-800 border-indigo-200/90',
+    Icon: Stethoscope,
+  },
   'Surgery Scheduled': {
-    classes: 'bg-[#4f46e5] text-white border-transparent shadow-2xs',
+    classes: 'bg-blue-50 text-blue-800 border-blue-200/90',
     Icon: CalendarCheck,
   },
   'Follow-Up Surgery': {
-    classes: 'bg-[#d97706] text-white border-transparent shadow-2xs',
+    classes: 'bg-amber-50 text-amber-800 border-amber-200/90',
     Icon: Stethoscope,
   },
   'Surgery Lost': {
-    classes: 'bg-[#e11d48] text-white border-transparent shadow-2xs',
+    classes: 'bg-rose-50 text-rose-800 border-rose-200/90',
     Icon: XCircle,
   },
   'Surgery Cancelled': {
-    classes: 'bg-[#dc2626] text-white border-transparent shadow-2xs',
+    classes: 'bg-rose-50 text-rose-800 border-rose-200/90',
     Icon: XCircle,
   },
   'Surgery Completed': {
-    classes: 'bg-[#16a34a] text-white border-transparent shadow-2xs',
+    classes: 'bg-emerald-50 text-emerald-800 border-emerald-200/90',
     Icon: Scissors,
   },
   Scheduled: {
-    classes: 'bg-[#2f9df4] text-white border-transparent shadow-2xs',
+    classes: 'bg-sky-50 text-sky-800 border-sky-200/90',
     Icon: Clock,
   },
   'Follow Up': {
-    classes: 'bg-[#ea580c] text-white border-transparent shadow-2xs',
+    classes: 'bg-orange-50 text-orange-800 border-orange-200/90',
     Icon: RefreshCw,
   },
   active: {
-    classes: 'bg-[#10b981] text-white border-transparent shadow-2xs',
+    classes: 'bg-emerald-50 text-emerald-800 border-emerald-200/90',
     Icon: CheckCircle2,
   },
   inactive: {
-    classes: 'bg-slate-500 text-white border-transparent shadow-2xs',
+    classes: 'bg-slate-100 text-slate-700 border-slate-200',
     Icon: Clock,
   },
   suspended: {
-    classes: 'bg-[#e11d48] text-white border-transparent shadow-2xs',
+    classes: 'bg-rose-50 text-rose-800 border-rose-200/90',
     Icon: XCircle,
   },
 };
@@ -108,11 +115,10 @@ export const StatusBadge: React.FC<StatusBadgeProps> = ({ status }) => {
 
   return (
     <span
-      className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11.5px] font-bold border whitespace-nowrap ${entry.classes}`}
+      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11.5px] font-semibold border whitespace-nowrap ${entry.classes}`}
     >
       <Icon className="w-3.5 h-3.5 shrink-0" />
       <span>{label}</span>
     </span>
   );
 };
-

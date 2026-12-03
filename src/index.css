@@ -9,7 +9,7 @@
 
   html, body {
     font-family: var(--font-body);
-    background-color: #f8fafc;
+    background-color: #f5f7fb;
     color: #0f172a;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
@@ -28,106 +28,127 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Clean Enterprise Healthcare Data Table (single-elevation, no nested row cards) */
 .hms-table-wrap {
   width: 100%;
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
-  background-color: #e8edf5;
-  padding: 2px 12px 12px 12px;
+  background-color: #ffffff;
 }
 
 .hms-table {
   width: 100%;
-  border-collapse: separate;
-  border-spacing: 0 9px;
+  border-collapse: collapse;
   text-align: left;
   background-color: transparent;
+  min-width: 920px;
 }
 
 .hms-table thead tr {
-  background-color: transparent;
-  border-bottom: none;
+  background-color: #f8fafc;
+  border-top: 1px solid #e2e8f0;
+  border-bottom: 1px solid #e2e8f0;
 }
 
 .hms-table thead th {
   position: sticky;
   top: 0;
   z-index: 10;
-  background-color: #e8edf5;
+  background-color: #f8fafc;
   font-family: var(--font-display);
-  font-size: 0.78rem;
-  font-weight: 700;
-  color: #1e293b;
-  letter-spacing: 0.01em;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: #475569;
+  letter-spacing: 0.015em;
   vertical-align: middle;
   white-space: nowrap;
-  padding-top: 10px;
-  padding-bottom: 4px;
-  border: none;
+  padding: 12px 16px;
+}
+
+.hms-table thead th:first-child {
+  padding-left: 20px;
+}
+
+.hms-table thead th:last-child {
+  padding-right: 20px;
 }
 
 .hms-table tbody tr {
-  background-color: #ffffff;
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
-  transition: transform 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
+  border-bottom: 1px solid #f1f5f9;
+  transition: background-color 140ms ease;
+}
+
+.hms-table tbody tr:last-child {
+  border-bottom: none;
 }
 
 .hms-table tbody tr td {
   vertical-align: middle;
-  background-color: #ffffff;
-  border-top: 1px solid rgba(226, 232, 240, 0.9);
-  border-bottom: 1px solid rgba(226, 232, 240, 0.9);
-  transition: background-color 140ms ease, border-color 140ms ease;
+  background-color: transparent;
+  padding: 12px 16px;
 }
 
 .hms-table tbody tr td:first-child {
-  border-left: 1px solid rgba(226, 232, 240, 0.9);
-  border-top-left-radius: 14px;
-  border-bottom-left-radius: 14px;
+  padding-left: 20px;
 }
 
 .hms-table tbody tr td:last-child {
-  border-right: 1px solid rgba(226, 232, 240, 0.9);
-  border-top-right-radius: 14px;
-  border-bottom-right-radius: 14px;
+  padding-right: 20px;
 }
 
-.hms-table tbody tr:hover td {
-  background-color: #f8fbff;
-  border-color: #cbd5e1;
+.hms-table tbody tr:hover {
+  background-color: rgba(239, 246, 255, 0.55);
 }
 
 .hms-table tfoot tr td {
-  background-color: #ffffff;
-  border-top: 1px solid #cbd5e1;
-  border-bottom: 1px solid #cbd5e1;
+  background-color: #f8fafc;
+  border-top: 1px solid #e2e8f0;
+  padding: 12px 16px;
 }
 
 .hms-table tfoot tr td:first-child {
-  border-left: 1px solid #cbd5e1;
-  border-top-left-radius: 12px;
-  border-bottom-left-radius: 12px;
+  padding-left: 20px;
 }
 
 .hms-table tfoot tr td:last-child {
-  border-right: 1px solid #cbd5e1;
-  border-top-right-radius: 12px;
-  border-bottom-right-radius: 12px;
+  padding-right: 20px;
 }
 
-@keyframes hmsFollowupPulse {
-  0%, 100% {
-    background-color: rgba(255, 247, 237, 0.85);
-    box-shadow: inset 0 0 0 1px rgba(251, 146, 60, 0.35), 0 0 0 0 rgba(244, 63, 94, 0.18);
-  }
-  50% {
-    background-color: rgba(254, 242, 242, 0.95);
-    box-shadow: inset 0 0 0 1px rgba(244, 63, 94, 0.45), 0 0 0 3px rgba(249, 115, 22, 0.12);
-  }
-}
-
+/* Calm subtle attention tint for actionable Follow-Up navigation item */
 .hms-followup-pulse {
-  animation: hmsFollowupPulse 2.1s ease-in-out infinite;
+  background-color: #fff7ed;
+  border: 1px solid #fed7aa;
+}
+
+.hms-followup-pulse:hover {
+  background-color: #ffedd5;
+}
+
+/* Subtle custom scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.45);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.65);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
 
 @media print {
@@ -135,4 +156,3 @@
     display: none !important;
   }
 }
-
