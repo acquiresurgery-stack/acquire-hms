@@ -6,7 +6,7 @@ function getSupabaseBrowserConfig(): { url: string; key: string } {
   const url = (
     import.meta.env.VITE_SUPABASE_URL ||
     import.meta.env.NEXT_PUBLIC_SUPABASE_URL ||
-    ''
+    'https://ukkyoxsogixnjmijmgtt.supabase.co'
   ).trim();
 
   const key = (
