@@ -6,6 +6,7 @@ import fs from 'fs';
 import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import {
+  createStatelessSupabaseAuthClient,
   createSupabaseUserScopedClient,
   getSupabaseAdminClient,
   getSupabasePublicServerClient,
@@ -18,6 +19,50 @@ const USER_ROLES: UserRole[] = ['admin', 'sales', 'front_desk', 'hospital_admin'
 
 function isValidUserRole(value: unknown): value is UserRole {
   return typeof value === 'string' && (USER_ROLES as readonly string[]).includes(value);
+}
+
+function normalizeUserRole(value: unknown): UserRole | null {
+  const normalized = String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
+  if (
+    normalized === 'admin' ||
+    normalized === 'master_admin' ||
+    normalized === 'super_admin' ||
+    normalized === 'superadmin'
+  ) {
+    return 'admin';
+  }
+  if (
+    normalized === 'sales' ||
+    normalized === 'sales_executive' ||
+    normalized === 'sales_team'
+  ) {
+    return 'sales';
+  }
+  if (
+    normalized === 'front_desk' ||
+    normalized === 'frontdesk' ||
+    normalized === 'front_office'
+  ) {
+    return 'front_desk';
+  }
+  if (normalized === 'hospital_admin' || normalized === 'hospitaladmin') {
+    return 'hospital_admin';
+  }
+  return null;
+}
+
+function isProfileInactive(status: unknown): boolean {
+  const normalized = String(status ?? 'active').trim().toLowerCase();
+  if (!normalized) return false;
+  return (
+    normalized === 'inactive' ||
+    normalized === 'disabled' ||
+    normalized === 'suspended' ||
+    normalized === 'blocked'
+  );
 }
 
 function getBookedByRoleLabelForUserRole(role: UserRole): string {
@@ -445,7 +490,8 @@ const SESSION_COOKIE_NAME = 'hms_session';
 const SESSION_TTL_MS = 1000 * 60 * 60 * 12;
 const ENV_ADMIN_PASSCODE = (process.env.ADMIN_PASSCODE || '').trim();
 const ENV_ADMIN_PHONE = normalizePhoneNumber(process.env.ADMIN_PHONE || '', '+91');
-const ENV_ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'masteradmin@acquirehms.com').trim().toLowerCase();
+const ENV_ADMIN_EMAIL =
+  (process.env.ADMIN_EMAIL || '').trim().toLowerCase() || 'masteradmin@acquirehms.com';
 
 function resolveSessionSecret(): string {
   const explicit = (process.env.SESSION_SECRET || '').trim();
@@ -548,7 +594,11 @@ if (fs.existsSync(DATA_FILE)) {
     console.error('Error reading data file, using default seed:', e);
   }
 } else {
-  fs.writeFileSync(DATA_FILE, JSON.stringify(initialData, null, 2));
+  try {
+    fs.writeFileSync(DATA_FILE, JSON.stringify(initialData, null, 2));
+  } catch (e) {
+    console.error('Unable to initialize local data file (continuing in-memory):', e);
+  }
 }
 
 if (!Array.isArray((db as any).users)) {
@@ -556,7 +606,11 @@ if (!Array.isArray((db as any).users)) {
 }
 
 function saveDb() {
-  fs.writeFileSync(DATA_FILE, JSON.stringify(db, null, 2));
+  try {
+    fs.writeFileSync(DATA_FILE, JSON.stringify(db, null, 2));
+  } catch (e) {
+    console.error('Unable to persist local data file (continuing in-memory):', e);
+  }
 }
 
 const ALLOWED_CLINICAL_STATUSES = new Set([
@@ -784,6 +838,36 @@ function verifyConstantString(a: string, b: string): boolean {
   const da = crypto.createHash('sha256').update(a).digest();
   const dbHash = crypto.createHash('sha256').update(b).digest();
   return crypto.timingSafeEqual(da, dbHash);
+}
+
+function encodeScryptPassword(password: string): string {
+  const { hash, salt } = hashPassword(password);
+  return `scrypt$${salt}$${hash}`;
+}
+
+function verifyStoredProfilePassword(plainPassword: string, profile: any): boolean {
+  if (!plainPassword || !profile) return false;
+  if (profile.password_hash && profile.password_salt) {
+    return verifyPassword(
+      plainPassword,
+      String(profile.password_hash),
+      String(profile.password_salt)
+    );
+  }
+  const storedRaw = profile.password;
+  if (typeof storedRaw !== 'string' && typeof storedRaw !== 'number') {
+    return false;
+  }
+  const stored = String(storedRaw);
+  if (!stored) return false;
+  if (stored.startsWith('scrypt$')) {
+    const parts = stored.split('$');
+    if (parts.length === 3 && parts[1] && parts[2]) {
+      return verifyPassword(plainPassword, parts[2], parts[1]);
+    }
+    return false;
+  }
+  return verifyConstantString(plainPassword, stored);
 }
 
 function sanitizeUser(user: StoredUser) {
@@ -1106,6 +1190,77 @@ async function resolveSupabaseHospital(
   return { hospital: localHosp };
 }
 
+async function findSupabaseUserProfile(params: {
+  mode: 'email' | 'phone';
+  email?: string;
+  phone?: string;
+}): Promise<{ found: boolean; profile: any | null }> {
+  const client = supabaseAdmin || supabasePublic;
+  if (!client) return { found: false, profile: null };
+
+  try {
+    if (params.mode === 'email' && params.email) {
+      const targetEmail = params.email.trim().toLowerCase();
+      const { data, error } = await client
+        .from('hms_user_profiles')
+        .select('*')
+        .ilike('email', targetEmail)
+        .limit(10);
+      if (!error && Array.isArray(data)) {
+        const match = data.find(
+          (r) => String(r?.email || '').trim().toLowerCase() === targetEmail
+        );
+        if (match) {
+          return { found: true, profile: match };
+        }
+      }
+      return { found: false, profile: null };
+    }
+
+    if (params.mode === 'phone' && params.phone) {
+      const targetPhone = params.phone;
+      const byNorm = await client
+        .from('hms_user_profiles')
+        .select('*')
+        .eq('phone_normalized', targetPhone)
+        .limit(5);
+      if (!byNorm.error && Array.isArray(byNorm.data) && byNorm.data.length > 0) {
+        return { found: true, profile: byNorm.data[0] };
+      }
+
+      const byRaw = await client
+        .from('hms_user_profiles')
+        .select('*')
+        .eq('phone', targetPhone)
+        .limit(5);
+      if (!byRaw.error && Array.isArray(byRaw.data) && byRaw.data.length > 0) {
+        return { found: true, profile: byRaw.data[0] };
+      }
+
+      const scan = await client.from('hms_user_profiles').select('*').limit(500);
+      if (!scan.error && Array.isArray(scan.data)) {
+        const match = scan.data.find(
+          (r) => normalizePhoneNumber(String(r?.phone || ''), '+91') === targetPhone
+        );
+        if (match) {
+          return { found: true, profile: match };
+        }
+      }
+    }
+  } catch {
+    // ignore transient lookup error
+  }
+
+  return { found: false, profile: null };
+}
+
+function hasStoredProfilePassword(profile: any): boolean {
+  if (!profile) return false;
+  if (profile.password_hash && profile.password_salt) return true;
+  if (profile.password === undefined || profile.password === null) return false;
+  return String(profile.password).length > 0;
+}
+
 async function authenticateWithSupabase(params: {
   mode: 'email' | 'phone';
   email?: string;
@@ -1116,7 +1271,96 @@ async function authenticateWithSupabase(params: {
   | { handled: true; ok: false; status: number; error: string }
   | { handled: true; ok: true; user: StoredUser; hospital: any | null }
 > {
-  const authClient = supabasePublic || supabaseAdmin;
+  const tableClient = supabaseAdmin || supabasePublic;
+
+  // 1. Primary authentication directly against Supabase hms_user_profiles (email, role, password)
+  if (tableClient) {
+    const { found, profile } = await findSupabaseUserProfile({
+      mode: params.mode,
+      email: params.email,
+      phone: params.phone,
+    });
+
+    if (found && profile && hasStoredProfilePassword(profile)) {
+      const normalizedRole = normalizeUserRole(profile.role);
+      if (!normalizedRole) {
+        return {
+          handled: true,
+          ok: false,
+          status: 403,
+          error: 'No authorized HMS role is assigned to this account. Contact your administrator.',
+        };
+      }
+
+      if (isProfileInactive(profile.status)) {
+        return {
+          handled: true,
+          ok: false,
+          status: 403,
+          error: 'Your user account is inactive. Contact your administrator.',
+        };
+      }
+
+      if (!verifyStoredProfilePassword(params.password, profile)) {
+        return {
+          handled: true,
+          ok: false,
+          status: 401,
+          error:
+            params.mode === 'email'
+              ? 'Invalid email address or password.'
+              : 'Invalid phone number or password.',
+        };
+      }
+
+      let hospital: any | null = null;
+      if (isHospitalScopedRole(normalizedRole)) {
+        const resolvedHosp = await resolveSupabaseHospital(
+          tableClient,
+          profile.hospital_id ?? null
+        );
+        if (resolvedHosp.error) {
+          return {
+            handled: true,
+            ok: false,
+            status: resolvedHosp.status || 403,
+            error: resolvedHosp.error,
+          };
+        }
+        hospital = resolvedHosp.hospital;
+      }
+
+      const resolvedEmail = String(profile.email || params.email || '')
+        .trim()
+        .toLowerCase();
+      const resolvedUser: StoredUser = {
+        id: String(profile.id || `usr-supa-${resolvedEmail || params.phone || Date.now()}`),
+        authUserId: profile.auth_user_id || null,
+        name:
+          String(profile.name || '').trim() ||
+          (resolvedEmail ? resolvedEmail.split('@')[0] : 'HMS User'),
+        phone: String(profile.phone_normalized || profile.phone || params.phone || '').trim(),
+        email: resolvedEmail,
+        role: normalizedRole,
+        hospitalId: profile.hospital_id ?? null,
+        status: 'active',
+        passwordHash: '',
+        passwordSalt: '',
+        createdAt: profile.created_at || new Date().toISOString(),
+        updatedAt: profile.updated_at || new Date().toISOString(),
+      };
+
+      return {
+        handled: true,
+        ok: true,
+        user: resolvedUser,
+        hospital,
+      };
+    }
+  }
+
+  // 2. Fallback: Supabase Auth password verification + hms_user_profiles role lookup
+  const authClient = createStatelessSupabaseAuthClient(false);
   if (!authClient) {
     return { handled: false };
   }
@@ -1130,74 +1374,47 @@ async function authenticateWithSupabase(params: {
 
   if (
     authError &&
-    authClient === supabasePublic &&
     supabaseAdmin &&
     /api key|apikey|invalid key|fetch failed/i.test(String(authError.message || ''))
   ) {
-    const adminAttempt = await supabaseAdmin.auth.signInWithPassword(credentials);
-    authData = adminAttempt.data;
-    authError = adminAttempt.error;
+    const fallbackClient = createStatelessSupabaseAuthClient(true);
+    if (fallbackClient) {
+      const adminAttempt = await fallbackClient.auth.signInWithPassword(credentials);
+      authData = adminAttempt.data;
+      authError = adminAttempt.error;
+    }
   }
 
-  if ((authError || !authData?.user) && params.mode === 'phone' && params.phone && supabaseAdmin) {
-    try {
-      const { data: phoneProfile } = await supabaseAdmin
-        .from('hms_user_profiles')
-        .select('id, auth_user_id, email')
-        .eq('phone_normalized', params.phone)
-        .maybeSingle();
-
-      if (phoneProfile?.email) {
-        const emailAttempt = await authClient.auth.signInWithPassword({
-          email: String(phoneProfile.email).trim().toLowerCase(),
-          password: params.password,
-        });
-        authData = emailAttempt.data;
-        authError = emailAttempt.error;
-      }
-    } catch {
-      // ignore lookup error and handle failure below
+  if ((authError || !authData?.user) && params.mode === 'phone' && params.phone && tableClient) {
+    const phoneLookup = await findSupabaseUserProfile({ mode: 'phone', phone: params.phone });
+    if (phoneLookup.profile?.email) {
+      const emailAuthClient = createStatelessSupabaseAuthClient(false) || authClient;
+      const emailAttempt = await emailAuthClient.auth.signInWithPassword({
+        email: String(phoneLookup.profile.email).trim().toLowerCase(),
+        password: params.password,
+      });
+      authData = emailAttempt.data;
+      authError = emailAttempt.error;
     }
   }
 
   if (authError || !authData?.user) {
-    if (authError && /email not confirmed/i.test(String(authError.message || ''))) {
-      return {
-        handled: true,
-        ok: false,
-        status: 403,
-        error:
-          'Your email is not confirmed in Supabase Auth. Confirm the user in Supabase Dashboard → Authentication → Users.',
-      };
-    }
-
-    // Check if an account already exists in hms_user_profiles with auth_user_id so we don't fall back to stale local credentials
-    if (supabaseAdmin) {
-      try {
-        let profileQuery = supabaseAdmin
-          .from('hms_user_profiles')
-          .select('id, auth_user_id')
-          .not('auth_user_id', 'is', null)
-          .limit(1);
-        if (params.mode === 'email' && params.email) {
-          profileQuery = profileQuery.ilike('email', params.email);
-        } else if (params.mode === 'phone' && params.phone) {
-          profileQuery = profileQuery.eq('phone_normalized', params.phone);
-        }
-        const { data: existingSupa } = await profileQuery;
-        if (Array.isArray(existingSupa) && existingSupa.length > 0) {
-          return {
-            handled: true,
-            ok: false,
-            status: 401,
-            error:
-              params.mode === 'email'
-                ? 'Invalid email address or password.'
-                : 'Invalid phone number or password.',
-          };
-        }
-      } catch {
-        // ignore lookup error
+    if (tableClient) {
+      const existing = await findSupabaseUserProfile({
+        mode: params.mode,
+        email: params.email,
+        phone: params.phone,
+      });
+      if (existing.found) {
+        return {
+          handled: true,
+          ok: false,
+          status: 401,
+          error:
+            params.mode === 'email'
+              ? 'Invalid email address or password.'
+              : 'Invalid phone number or password.',
+        };
       }
     }
     return { handled: false };
@@ -1205,7 +1422,9 @@ async function authenticateWithSupabase(params: {
 
   const profileClient =
     supabaseAdmin ||
-    (authData.session?.access_token ? createSupabaseUserScopedClient(authData.session.access_token) : null);
+    (authData.session?.access_token
+      ? createSupabaseUserScopedClient(authData.session.access_token)
+      : supabasePublic);
 
   if (!profileClient) {
     return {
@@ -1217,111 +1436,26 @@ async function authenticateWithSupabase(params: {
   }
 
   let profile: any = null;
-  let profileQueryErrored = false;
-  const { data: byAuth, error: byAuthErr } = await profileClient
+  const { data: byAuth } = await profileClient
     .from('hms_user_profiles')
-    .select('id, auth_user_id, name, phone, phone_normalized, email, role, hospital_id, status, created_at, updated_at')
+    .select('*')
     .eq('auth_user_id', authData.user.id)
     .maybeSingle();
-  if (byAuthErr) {
-    profileQueryErrored = true;
-  } else {
-    profile = byAuth;
-  }
+  profile = byAuth || null;
 
   const verifiedEmail = String(params.email || authData.user.email || '').trim().toLowerCase();
 
-  if (!profile && supabaseAdmin) {
-    if (verifiedEmail) {
-      const { data: byEmail, error: byEmailErr } = await supabaseAdmin
-        .from('hms_user_profiles')
-        .select('id, auth_user_id, name, phone, phone_normalized, email, role, hospital_id, status, created_at, updated_at')
-        .ilike('email', verifiedEmail)
-        .maybeSingle();
-      if (byEmailErr) {
-        profileQueryErrored = true;
-      } else {
-        profile = byEmail;
-      }
-    }
-    if (!profile && params.mode === 'phone' && params.phone) {
-      const { data: byPhone, error: byPhoneErr } = await supabaseAdmin
-        .from('hms_user_profiles')
-        .select('id, auth_user_id, name, phone, phone_normalized, email, role, hospital_id, status, created_at, updated_at')
-        .eq('phone_normalized', params.phone)
-        .maybeSingle();
-      if (byPhoneErr) {
-        profileQueryErrored = true;
-      } else {
-        profile = byPhone;
-      }
-    }
-
-    if (profile && !profile.auth_user_id) {
-      await supabaseAdmin
-        .from('hms_user_profiles')
-        .update({ auth_user_id: authData.user.id, updated_at: new Date().toISOString() })
-        .eq('id', profile.id);
-    }
-  }
-
-  // Auto-provision or authorize verified Master Admin when app_metadata.role === 'admin'
-  // or when the verified account matches ENV_ADMIN_EMAIL and no active admin profile exists yet
   if (!profile) {
-    const appMetaRole = (authData.user.app_metadata as Record<string, unknown> | undefined)?.role;
-    const isVerifiedEnvAdminEmail = Boolean(ENV_ADMIN_EMAIL && verifiedEmail === ENV_ADMIN_EMAIL);
-    let canProvisionInitialAdmin = isValidUserRole(appMetaRole) && appMetaRole === 'admin';
-
-    if (!canProvisionInitialAdmin && isVerifiedEnvAdminEmail) {
-      if (supabaseAdmin && !profileQueryErrored) {
-        const { data: existingAdmins, error: adminCheckErr } = await supabaseAdmin
-          .from('hms_user_profiles')
-          .select('id')
-          .eq('role', 'admin')
-          .eq('status', 'active')
-          .limit(1);
-        if (!adminCheckErr && (!existingAdmins || existingAdmins.length === 0)) {
-          canProvisionInitialAdmin = true;
-        }
-      } else {
-        canProvisionInitialAdmin = true;
-      }
-    }
-
-    if (canProvisionInitialAdmin) {
-      const now = new Date().toISOString();
-      const autoProfile = {
-        id: `usr-admin-${authData.user.id.slice(0, 12)}`,
-        auth_user_id: authData.user.id,
-        name:
-          String((authData.user.user_metadata as Record<string, unknown> | undefined)?.name || '').trim() ||
-          'Master Admin',
-        phone: String(authData.user.phone || ENV_ADMIN_PHONE || '').trim(),
-        phone_normalized: normalizePhoneNumber(
-          String(authData.user.phone || ENV_ADMIN_PHONE || ''),
-          '+91'
-        ),
-        email: verifiedEmail,
-        role: 'admin' as UserRole,
-        hospital_id: null,
-        status: 'active' as UserStatus,
-        created_at: now,
-        updated_at: now,
-      };
-      if (supabaseAdmin && !profileQueryErrored) {
-        try {
-          await supabaseAdmin
-            .from('hms_user_profiles')
-            .upsert(autoProfile, { onConflict: 'id' });
-        } catch {
-          // non-fatal if table or row upsert fails
-        }
-      }
-      profile = autoProfile;
-    }
+    const byIdentity = await findSupabaseUserProfile({
+      mode: verifiedEmail ? 'email' : params.mode,
+      email: verifiedEmail || undefined,
+      phone: params.phone,
+    });
+    profile = byIdentity.profile;
   }
 
-  if (!profile || !isValidUserRole(profile.role)) {
+  const normalizedRole = normalizeUserRole(profile?.role);
+  if (!profile || !normalizedRole) {
     return {
       handled: true,
       ok: false,
@@ -1330,7 +1464,7 @@ async function authenticateWithSupabase(params: {
     };
   }
 
-  if (profile.status !== 'active') {
+  if (isProfileInactive(profile.status)) {
     return {
       handled: true,
       ok: false,
@@ -1340,8 +1474,8 @@ async function authenticateWithSupabase(params: {
   }
 
   let hospital: any | null = null;
-  if (isHospitalScopedRole(profile.role)) {
-    const resolvedHosp = await resolveSupabaseHospital(profileClient, profile.hospital_id);
+  if (isHospitalScopedRole(normalizedRole)) {
+    const resolvedHosp = await resolveSupabaseHospital(profileClient, profile.hospital_id ?? null);
     if (resolvedHosp.error) {
       return {
         handled: true,
@@ -1354,13 +1488,17 @@ async function authenticateWithSupabase(params: {
   }
 
   const resolvedUser: StoredUser = {
-    id: profile.id,
-    name: profile.name || authData.user.user_metadata?.name || 'HMS User',
-    phone: profile.phone || authData.user.phone || '',
-    email: profile.email || authData.user.email || '',
-    role: profile.role,
+    id: String(profile.id || `usr-supa-${verifiedEmail}`),
+    authUserId: profile.auth_user_id || authData.user.id,
+    name:
+      String(profile.name || '').trim() ||
+      authData.user.user_metadata?.name ||
+      (verifiedEmail ? verifiedEmail.split('@')[0] : 'HMS User'),
+    phone: String(profile.phone || authData.user.phone || '').trim(),
+    email: String(profile.email || authData.user.email || '').trim().toLowerCase(),
+    role: normalizedRole,
     hospitalId: profile.hospital_id ?? null,
-    status: profile.status,
+    status: 'active',
     passwordHash: '',
     passwordSalt: '',
     createdAt: profile.created_at || new Date().toISOString(),
@@ -1384,24 +1522,47 @@ async function requireAuth(req: AuthenticatedRequest, res: express.Response, nex
     return res.status(403).json({ error: 'Cross-site mutation rejected.' });
   }
 
-  // Re-verify active status in Supabase if authenticated via Supabase
+  // Re-verify active status in Supabase hms_user_profiles if authenticated via Supabase
   const authHeader = String(req.headers.authorization || '');
   const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
   const cookies = parseCookies(req.headers.cookie);
   const token = bearerToken || cookies[SESSION_COOKIE_NAME] || '';
   const payload = verifySessionToken(token);
-  if (payload?.authSource === 'supabase' && supabaseAdmin) {
+  const liveClient = supabaseAdmin || supabasePublic;
+  if (payload?.authSource === 'supabase' && liveClient) {
     try {
-      const { data: liveProfile, error: liveErr } = await supabaseAdmin
-        .from('hms_user_profiles')
-        .select('status, role, hospital_id')
-        .eq('id', payload.uid)
-        .maybeSingle();
+      let liveProfile: any = null;
+      let liveErr: any = null;
+      if (payload.uid && !String(payload.uid).startsWith('usr-supa-')) {
+        const resById = await liveClient
+          .from('hms_user_profiles')
+          .select('*')
+          .eq('id', payload.uid)
+          .maybeSingle();
+        liveProfile = resById.data;
+        liveErr = resById.error;
+      }
+      if (!liveProfile && payload.email) {
+        const resByEmail = await liveClient
+          .from('hms_user_profiles')
+          .select('*')
+          .ilike('email', payload.email)
+          .limit(5);
+        if (!resByEmail.error && Array.isArray(resByEmail.data) && resByEmail.data.length > 0) {
+          const emailTarget = String(payload.email).trim().toLowerCase();
+          liveProfile =
+            resByEmail.data.find(
+              (r) => String(r?.email || '').trim().toLowerCase() === emailTarget
+            ) || resByEmail.data[0];
+          liveErr = null;
+        }
+      }
       if (!liveErr && liveProfile) {
-        if (liveProfile.status !== 'active' || !isValidUserRole(liveProfile.role)) {
+        const liveRole = normalizeUserRole(liveProfile.role);
+        if (isProfileInactive(liveProfile.status) || !liveRole) {
           return res.status(401).json({ error: 'Account is inactive or no longer authorized.' });
         }
-        resolved.user.role = liveProfile.role;
+        resolved.user.role = liveRole;
         resolved.user.hospitalId = liveProfile.hospital_id ?? null;
       }
     } catch {
@@ -1512,12 +1673,39 @@ function canUserEditPatientRecord(user: StoredUser, pat: any, linkedApts: any[] 
 
 // API Routes
 
+async function hasAnyActiveAdminAccount(): Promise<boolean> {
+  if (ENV_ADMIN_PASSCODE) return true;
+  const users = (db.users || []) as StoredUser[];
+  if (users.some((u) => u.role === 'admin' && u.status === 'active')) {
+    return true;
+  }
+  const client = supabaseAdmin || supabasePublic;
+  if (client) {
+    try {
+      const { data } = await client
+        .from('hms_user_profiles')
+        .select('*')
+        .limit(100);
+      if (
+        Array.isArray(data) &&
+        data.some((r) => normalizeUserRole(r?.role) === 'admin' && !isProfileInactive(r?.status))
+      ) {
+        return true;
+      }
+    } catch {
+      // ignore transient Supabase check
+    }
+  }
+  return false;
+}
+
 // Authentication & Session Endpoints
-app.get('/api/auth/status', (req, res) => {
+app.get('/api/auth/status', async (req, res) => {
   const resolved = resolveAuthSession(req);
+  const hasConfiguredAdmin = resolved.user ? true : await hasAnyActiveAdminAccount();
   if (resolved.user) {
     return res.json({
-      hasEnvAdminPasscode: Boolean(ENV_ADMIN_PASSCODE && (ENV_ADMIN_PHONE || ENV_ADMIN_EMAIL)),
+      hasConfiguredAdmin,
       supabaseAuthEnabled: Boolean(supabasePublic || supabaseAdmin),
       authenticated: true,
       user: sanitizeUser(resolved.user),
@@ -1525,7 +1713,7 @@ app.get('/api/auth/status', (req, res) => {
     });
   }
   return res.json({
-    hasEnvAdminPasscode: Boolean(ENV_ADMIN_PASSCODE && (ENV_ADMIN_PHONE || ENV_ADMIN_EMAIL)),
+    hasConfiguredAdmin,
     supabaseAuthEnabled: Boolean(supabasePublic || supabaseAdmin),
     authenticated: false,
     user: null,
@@ -1554,7 +1742,26 @@ app.post('/api/auth/login', async (req, res) => {
       return res.status(400).json({ error: 'Please enter a valid email address.' });
     }
 
-    // 1. Authoritative environment passcode login for Master Admin by email
+    // 1. Verify via Supabase hms_user_profiles (email, role, password)
+    const supaResult = await authenticateWithSupabase({
+      mode: 'email',
+      email: cleanEmail,
+      password,
+    });
+    if (supaResult.handled) {
+      if (!supaResult.ok) {
+        return res.status(supaResult.status).json({ error: supaResult.error });
+      }
+      const token = signSessionToken(supaResult.user, 'supabase');
+      setSessionCookie(req, res, token);
+      return res.json({
+        token,
+        user: sanitizeUser(supaResult.user),
+        hospital: supaResult.hospital,
+      });
+    }
+
+    // 2. Fallback: optional environment admin credentials if configured
     if (
       ENV_ADMIN_PASSCODE &&
       ENV_ADMIN_EMAIL &&
@@ -1578,7 +1785,7 @@ app.post('/api/auth/login', async (req, res) => {
           passwordHash: hash,
           passwordSalt: salt,
           createdAt: now,
-          createdBy: 'Environment Passcode',
+          createdBy: 'Environment Admin',
           updatedAt: now,
         };
         users.push(adminUser);
@@ -1593,53 +1800,11 @@ app.post('/api/auth/login', async (req, res) => {
       return res.json({ token, user: sanitizeUser(adminUser), hospital: null });
     }
 
-    // 2. Verify via Supabase Auth + hms_user_profiles
-    const supaResult = await authenticateWithSupabase({
-      mode: 'email',
-      email: cleanEmail,
-      password,
-    });
-    if (supaResult.handled) {
-      if (!supaResult.ok) {
-        return res.status(supaResult.status).json({ error: supaResult.error });
-      }
-      const token = signSessionToken(supaResult.user, 'supabase');
-      setSessionCookie(req, res, token);
-      return res.json({
-        token,
-        user: sanitizeUser(supaResult.user),
-        hospital: supaResult.hospital,
-      });
-    }
-
     // 3. Fallback: local registered users
     const emailUser = users.find(
       (u) => String(u.email || '').trim().toLowerCase() === cleanEmail
     );
     if (!emailUser || !verifyPassword(password, emailUser.passwordHash, emailUser.passwordSalt)) {
-      if (!ENV_ADMIN_PASSCODE) {
-        const hasLocalAdmin = users.some((u) => u.role === 'admin' && u.status === 'active');
-        let hasRemoteAdmin = false;
-        if (!hasLocalAdmin && supabaseAdmin) {
-          try {
-            const { data: remoteAdmins } = await supabaseAdmin
-              .from('hms_user_profiles')
-              .select('id')
-              .eq('role', 'admin')
-              .eq('status', 'active')
-              .limit(1);
-            hasRemoteAdmin = Array.isArray(remoteAdmins) && remoteAdmins.length > 0;
-          } catch {
-            hasRemoteAdmin = false;
-          }
-        }
-        if (!hasLocalAdmin && !hasRemoteAdmin) {
-          return res.status(401).json({
-            error:
-              'No Master Admin account is configured on this deployment yet. Set ADMIN_PASSCODE (and ADMIN_EMAIL) in Settings → Secrets, or create an active admin user in Supabase Auth & hms_user_profiles.',
-          });
-        }
-      }
       return res.status(401).json({ error: 'Invalid email address or password.' });
     }
     if (emailUser.status !== 'active') {
@@ -1672,7 +1837,26 @@ app.post('/api/auth/login', async (req, res) => {
 
   const cleanPhone = normalizePhoneNumber(rawIdentifier, countryCode);
 
-  // 1. Authoritative environment passcode login for Master Admin by phone
+  // 1. Verify via Supabase hms_user_profiles
+  const supaPhoneResult = await authenticateWithSupabase({
+    mode: 'phone',
+    phone: cleanPhone,
+    password,
+  });
+  if (supaPhoneResult.handled) {
+    if (!supaPhoneResult.ok) {
+      return res.status(supaPhoneResult.status).json({ error: supaPhoneResult.error });
+    }
+    const token = signSessionToken(supaPhoneResult.user, 'supabase');
+    setSessionCookie(req, res, token);
+    return res.json({
+      token,
+      user: sanitizeUser(supaPhoneResult.user),
+      hospital: supaPhoneResult.hospital,
+    });
+  }
+
+  // 2. Fallback: optional environment admin credentials if configured
   if (
     ENV_ADMIN_PASSCODE &&
     ENV_ADMIN_PHONE &&
@@ -1696,7 +1880,7 @@ app.post('/api/auth/login', async (req, res) => {
         passwordHash: hash,
         passwordSalt: salt,
         createdAt: now,
-        createdBy: 'Environment Passcode',
+        createdBy: 'Environment Admin',
         updatedAt: now,
       };
       users.push(adminUser);
@@ -1709,25 +1893,6 @@ app.post('/api/auth/login', async (req, res) => {
     const token = signSessionToken(adminUser, 'env_admin');
     setSessionCookie(req, res, token);
     return res.json({ token, user: sanitizeUser(adminUser), hospital: null });
-  }
-
-  // 2. Verify via Supabase Auth + hms_user_profiles
-  const supaPhoneResult = await authenticateWithSupabase({
-    mode: 'phone',
-    phone: cleanPhone,
-    password,
-  });
-  if (supaPhoneResult.handled) {
-    if (!supaPhoneResult.ok) {
-      return res.status(supaPhoneResult.status).json({ error: supaPhoneResult.error });
-    }
-    const token = signSessionToken(supaPhoneResult.user, 'supabase');
-    setSessionCookie(req, res, token);
-    return res.json({
-      token,
-      user: sanitizeUser(supaPhoneResult.user),
-      hospital: supaPhoneResult.hospital,
-    });
   }
 
   // 3. Fallback: local registered users
@@ -1863,39 +2028,75 @@ async function syncHospitalToSupabase(hospital: any): Promise<void> {
   }
 }
 
+async function upsertSupabaseUserProfileRow(
+  client: NonNullable<ReturnType<typeof getSupabaseAdminClient>>,
+  rowPayload: Record<string, unknown>
+): Promise<{ error: any | null }> {
+  const payload = { ...rowPayload };
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const res = await client
+      .from('hms_user_profiles')
+      .upsert(payload, { onConflict: 'id' });
+    if (!res.error) return { error: null };
+
+    const msg = String(res.error.message || '');
+    const missingColMatch =
+      msg.match(/Could not find the ['"]([^'"]+)['"] column/i) ||
+      msg.match(/column ['"]([^'"]+)['"] of relation/i) ||
+      msg.match(/column (?:[a-z0-9_]+\.)?([a-z0-9_]+) does not exist/i);
+
+    if (missingColMatch && missingColMatch[1] && missingColMatch[1] in payload) {
+      delete payload[missingColMatch[1]];
+      continue;
+    }
+
+    // Fallback when table lacks unique index on id or uses email as conflict target
+    if (/no unique or exclusion constraint matching/i.test(msg)) {
+      const insertRes = await client.from('hms_user_profiles').insert(payload);
+      return { error: insertRes.error || null };
+    }
+
+    return { error: res.error };
+  }
+  return { error: { message: 'Unable to match Supabase user profile schema.' } };
+}
+
 async function loadMergedUsers(): Promise<StoredUser[]> {
   const localUsers = ((db.users || []) as StoredUser[]).map((u) => ({ ...u }));
-  if (!supabaseAdmin) return localUsers;
+  const client = supabaseAdmin || supabasePublic;
+  if (!client) return localUsers;
 
   try {
-    const { data, error } = await supabaseAdmin
+    const { data, error } = await client
       .from('hms_user_profiles')
-      .select('id, auth_user_id, name, phone, phone_normalized, email, role, hospital_id, status, created_at, updated_at')
-      .order('created_at', { ascending: false });
+      .select('*');
 
     if (error || !Array.isArray(data)) return localUsers;
 
     const merged = [...localUsers];
     for (const row of data) {
-      if (!row?.id || !isValidUserRole(row.role)) continue;
+      const normalizedRole = normalizeUserRole(row?.role);
+      if (!normalizedRole) continue;
       const rowEmail = String(row.email || '').trim().toLowerCase();
+      const rowId = String(row.id || (rowEmail ? `usr-supa-${rowEmail}` : ''));
+      if (!rowId) continue;
       const rowPhone = String(row.phone_normalized || row.phone || '').trim();
       const existingIdx = merged.findIndex(
         (u) =>
-          u.id === row.id ||
+          u.id === rowId ||
           (rowEmail && (u.email || '').trim().toLowerCase() === rowEmail) ||
           (rowPhone && normalizePhoneNumber(u.phone || '', '+91') === normalizePhoneNumber(rowPhone, '+91'))
       );
 
       const supaUser: StoredUser = {
-        id: String(row.id),
+        id: rowId,
         authUserId: row.auth_user_id || null,
         name: String(row.name || rowEmail || rowPhone || 'Staff Member'),
         phone: rowPhone,
         email: rowEmail,
-        role: row.role,
+        role: normalizedRole,
         hospitalId: row.hospital_id ?? null,
-        status: row.status === 'inactive' ? 'inactive' : 'active',
+        status: isProfileInactive(row.status) ? 'inactive' : 'active',
         passwordHash: existingIdx >= 0 ? merged[existingIdx].passwordHash : '',
         passwordSalt: existingIdx >= 0 ? merged[existingIdx].passwordSalt : '',
         createdAt: row.created_at || (existingIdx >= 0 ? merged[existingIdx].createdAt : new Date().toISOString()),
@@ -1909,7 +2110,7 @@ async function loadMergedUsers(): Promise<StoredUser[]> {
         merged.push(supaUser);
       }
     }
-    return merged;
+    return merged.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
   } catch {
     return localUsers;
   }
@@ -1927,21 +2128,23 @@ async function findExistingFrontDeskForHospital(
     return { id: localMatch.id, name: localMatch.name, status: localMatch.status };
   }
 
-  if (supabaseAdmin) {
+  const client = supabaseAdmin || supabasePublic;
+  if (client) {
     try {
-      const { data } = await supabaseAdmin
+      const { data } = await client
         .from('hms_user_profiles')
-        .select('id, name, status')
-        .eq('role', 'front_desk')
+        .select('*')
         .eq('hospital_id', hospitalId);
 
       if (Array.isArray(data)) {
-        const remoteMatch = data.find((r) => r.id !== excludeUserId);
+        const remoteMatch = data.find(
+          (r) => normalizeUserRole(r?.role) === 'front_desk' && String(r?.id || '') !== excludeUserId
+        );
         if (remoteMatch) {
           return {
             id: String(remoteMatch.id),
-            name: String(remoteMatch.name || 'Front Desk'),
-            status: remoteMatch.status === 'inactive' ? 'inactive' : 'active',
+            name: String(remoteMatch.name || remoteMatch.email || 'Front Desk'),
+            status: isProfileInactive(remoteMatch.status) ? 'inactive' : 'active',
           };
         }
       }
@@ -1975,21 +2178,22 @@ async function findDuplicateUserIdentity(
     return 'A user with this email address already exists.';
   }
 
-  if (supabaseAdmin) {
+  const client = supabaseAdmin || supabasePublic;
+  if (client) {
     try {
       if (cleanPhone) {
-        const { data: phoneRows } = await supabaseAdmin
+        const { data: phoneRows } = await client
           .from('hms_user_profiles')
-          .select('id')
+          .select('*')
           .eq('phone_normalized', cleanPhone);
         if (Array.isArray(phoneRows) && phoneRows.some((r) => r.id !== excludeUserId)) {
           return 'A user with this phone number already exists.';
         }
       }
       if (email) {
-        const { data: emailRows } = await supabaseAdmin
+        const { data: emailRows } = await client
           .from('hms_user_profiles')
-          .select('id')
+          .select('*')
           .ilike('email', email);
         if (Array.isArray(emailRows) && emailRows.some((r) => r.id !== excludeUserId)) {
           return 'A user with this email address already exists.';
@@ -2013,68 +2217,52 @@ async function provisionSupabaseUserAccount(params: {
   status: UserStatus;
   now: string;
 }): Promise<{ ok: true; authUserId: string | null } | { ok: false; status: number; error: string }> {
-  if (!supabaseAdmin) {
+  const client = supabaseAdmin || supabasePublic;
+  if (!client) {
     return { ok: true, authUserId: null };
   }
 
   let authUserId: string | null = null;
   try {
-    const createPayload: Record<string, unknown> = {
-      password: params.password,
-      user_metadata: {
-        name: params.name,
-        role: params.role,
-        hospital_id: params.hospitalId,
-        phone: params.cleanPhone,
-      },
-    };
-    if (params.email) {
-      createPayload.email = params.email;
-      createPayload.email_confirm = true;
-    } else if (params.cleanPhone) {
-      createPayload.phone = params.cleanPhone;
-      createPayload.phone_confirm = true;
-    }
-
-    const { data: authData, error: authErr } = await supabaseAdmin.auth.admin.createUser(createPayload as any);
-    if (authErr) {
-      const msg = String(authErr.message || '');
-      if (/already|registered|exists|duplicate/i.test(msg)) {
-        return {
-          ok: false,
-          status: 409,
-          error: 'An authentication account with this email or phone already exists.',
-        };
-      }
-      return {
-        ok: false,
-        status: 500,
-        error: `Could not create Supabase Auth account: ${msg || 'Unknown error'}`,
+    if (supabaseAdmin) {
+      const createPayload: Record<string, unknown> = {
+        password: params.password,
+        user_metadata: {
+          name: params.name,
+          role: params.role,
+          hospital_id: params.hospitalId,
+          phone: params.cleanPhone,
+        },
       };
+      if (params.email) {
+        createPayload.email = params.email;
+        createPayload.email_confirm = true;
+      } else if (params.cleanPhone) {
+        createPayload.phone = params.cleanPhone;
+        createPayload.phone_confirm = true;
+      }
+
+      const { data: authData } = await supabaseAdmin.auth.admin.createUser(createPayload as any);
+      authUserId = authData?.user?.id || null;
     }
 
-    authUserId = authData?.user?.id || null;
-
-    const { error: profileErr } = await supabaseAdmin.from('hms_user_profiles').upsert(
-      {
-        id: params.id,
-        auth_user_id: authUserId,
-        name: params.name,
-        phone: params.cleanPhone,
-        phone_normalized: params.cleanPhone,
-        email: params.email || '',
-        role: params.role,
-        hospital_id: params.hospitalId,
-        status: params.status,
-        created_at: params.now,
-        updated_at: params.now,
-      },
-      { onConflict: 'id' }
-    );
+    const { error: profileErr } = await upsertSupabaseUserProfileRow(client, {
+      id: params.id,
+      auth_user_id: authUserId,
+      name: params.name,
+      phone: params.cleanPhone,
+      phone_normalized: params.cleanPhone,
+      email: params.email || '',
+      role: params.role,
+      password: encodeScryptPassword(params.password),
+      hospital_id: params.hospitalId,
+      status: params.status,
+      created_at: params.now,
+      updated_at: params.now,
+    });
 
     if (profileErr) {
-      // Roll back created auth user if profile insert fails due to constraint (e.g. unique front desk)
-      if (authUserId) {
+      if (authUserId && supabaseAdmin) {
         await supabaseAdmin.auth.admin.deleteUser(authUserId).catch(() => {});
       }
       const errMsg = String(profileErr.message || '');
@@ -2097,7 +2285,7 @@ async function provisionSupabaseUserAccount(params: {
     return {
       ok: false,
       status: 500,
-      error: err?.message || 'Failed to provision Supabase Auth account.',
+      error: err?.message || 'Failed to provision user profile.',
     };
   }
 }
@@ -2115,22 +2303,23 @@ async function updateSupabaseUserAccount(
   },
   newPassword?: string
 ): Promise<{ ok: true; authUserId: string | null } | { ok: false; status: number; error: string }> {
-  if (!supabaseAdmin) {
+  const client = supabaseAdmin || supabasePublic;
+  if (!client) {
     return { ok: true, authUserId: target.authUserId ?? null };
   }
 
   try {
     let authUserId = target.authUserId || null;
-    if (!authUserId) {
+    if (supabaseAdmin && !authUserId) {
       const { data: existingProfile } = await supabaseAdmin
         .from('hms_user_profiles')
-        .select('auth_user_id')
+        .select('*')
         .eq('id', target.id)
         .maybeSingle();
       authUserId = existingProfile?.auth_user_id || null;
     }
 
-    if (authUserId) {
+    if (supabaseAdmin && authUserId) {
       const updatePayload: Record<string, unknown> = {
         user_metadata: {
           name: next.name,
@@ -2146,56 +2335,29 @@ async function updateSupabaseUserAccount(
         updatePayload.email = next.email;
         updatePayload.email_confirm = true;
       }
-      const { error: authUpdateErr } = await supabaseAdmin.auth.admin.updateUserById(
-        authUserId,
-        updatePayload as any
-      );
-      if (authUpdateErr) {
-        const msg = String(authUpdateErr.message || '');
-        if (/already|registered|exists|duplicate/i.test(msg)) {
-          return { ok: false, status: 409, error: 'Another auth account already uses this email address.' };
-        }
-        return { ok: false, status: 500, error: `Could not update Supabase Auth user: ${msg}` };
-      }
-    } else if (newPassword && (next.email || next.phone)) {
-      const createPayload: Record<string, unknown> = {
-        password: newPassword,
-        user_metadata: {
-          name: next.name,
-          role: next.role,
-          hospital_id: next.hospitalId,
-          phone: next.phone,
-        },
-      };
-      if (next.email) {
-        createPayload.email = next.email;
-        createPayload.email_confirm = true;
-      } else {
-        createPayload.phone = next.phone;
-        createPayload.phone_confirm = true;
-      }
-      const { data: createdAuth } = await supabaseAdmin.auth.admin.createUser(createPayload as any);
-      if (createdAuth?.user?.id) {
-        authUserId = createdAuth.user.id;
-      }
+      await supabaseAdmin.auth.admin
+        .updateUserById(authUserId, updatePayload as any)
+        .catch(() => {});
     }
 
-    const { error: profileErr } = await supabaseAdmin.from('hms_user_profiles').upsert(
-      {
-        id: target.id,
-        auth_user_id: authUserId,
-        name: next.name,
-        phone: next.phone,
-        phone_normalized: next.phone,
-        email: next.email || '',
-        role: next.role,
-        hospital_id: next.hospitalId,
-        status: next.status,
-        created_at: target.createdAt || next.updatedAt,
-        updated_at: next.updatedAt,
-      },
-      { onConflict: 'id' }
-    );
+    const rowData: Record<string, unknown> = {
+      id: target.id,
+      auth_user_id: authUserId,
+      name: next.name,
+      phone: next.phone,
+      phone_normalized: next.phone,
+      email: next.email || '',
+      role: next.role,
+      hospital_id: next.hospitalId,
+      status: next.status,
+      created_at: target.createdAt || next.updatedAt,
+      updated_at: next.updatedAt,
+    };
+    if (newPassword) {
+      rowData.password = encodeScryptPassword(newPassword);
+    }
+
+    const { error: profileErr } = await upsertSupabaseUserProfileRow(client, rowData);
     if (profileErr) {
       const errMsg = String(profileErr.message || '');
       if (/unique|duplicate/i.test(errMsg)) {
@@ -2322,7 +2484,7 @@ app.put('/api/users/:id', requireAuth, requireRoles(['admin']), async (req: Auth
   let idx = users.findIndex((u) => u.id === id);
   let target: StoredUser | undefined = idx >= 0 ? users[idx] : undefined;
 
-  if (!target && supabaseAdmin) {
+  if (!target && (supabaseAdmin || supabasePublic)) {
     const merged = await loadMergedUsers();
     target = merged.find((u) => u.id === id);
   }
@@ -2363,8 +2525,9 @@ app.put('/api/users/:id', requireAuth, requireRoles(['admin']), async (req: Auth
   }
 
   if (target.role === 'admin' && (nextRole !== 'admin' || nextStatus !== 'active')) {
-    const otherActiveAdmins = users.filter(
-      (u) => u.id !== target.id && u.role === 'admin' && u.status === 'active'
+    const mergedUsers = await loadMergedUsers();
+    const otherActiveAdmins = mergedUsers.filter(
+      (u) => u.id !== target!.id && u.role === 'admin' && u.status === 'active'
     );
     if (otherActiveAdmins.length === 0) {
       return res.status(400).json({ error: 'At least one active Admin user must remain in the system.' });
@@ -2450,7 +2613,7 @@ app.delete('/api/users/:id', requireAuth, requireRoles(['admin']), async (req: A
   const { id } = req.params;
   const users = (db.users || []) as StoredUser[];
   let target = users.find((u) => u.id === id);
-  if (!target && supabaseAdmin) {
+  if (!target && (supabaseAdmin || supabasePublic)) {
     const merged = await loadMergedUsers();
     target = merged.find((u) => u.id === id);
   }
@@ -2460,24 +2623,26 @@ app.delete('/api/users/:id', requireAuth, requireRoles(['admin']), async (req: A
     return res.status(400).json({ error: 'You cannot delete your own active account.' });
   }
   if (target.role === 'admin' && target.status === 'active') {
-    const otherActiveAdmins = users.filter(
-      (u) => u.id !== target.id && u.role === 'admin' && u.status === 'active'
+    const mergedUsers = await loadMergedUsers();
+    const otherActiveAdmins = mergedUsers.filter(
+      (u) => u.id !== target!.id && u.role === 'admin' && u.status === 'active'
     );
     if (otherActiveAdmins.length === 0) {
       return res.status(400).json({ error: 'Cannot delete the last active Admin account.' });
     }
   }
 
-  if (supabaseAdmin) {
+  const profileClient = supabaseAdmin || supabasePublic;
+  if (profileClient) {
     try {
-      const { data: profileRow } = await supabaseAdmin
+      const { data: profileRow } = await profileClient
         .from('hms_user_profiles')
-        .select('auth_user_id')
+        .select('*')
         .eq('id', id)
         .maybeSingle();
       const authUid = target.authUserId || profileRow?.auth_user_id || null;
-      await supabaseAdmin.from('hms_user_profiles').delete().eq('id', id);
-      if (authUid) {
+      await profileClient.from('hms_user_profiles').delete().eq('id', id);
+      if (authUid && supabaseAdmin) {
         await supabaseAdmin.auth.admin.deleteUser(authUid).catch(() => {});
       }
     } catch {

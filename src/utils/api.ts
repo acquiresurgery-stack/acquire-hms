@@ -1,32 +1,8 @@
-const TOKEN_STORAGE_KEY = 'acquire_hms_session_token';
-
-function readStoredToken(): string | null {
-  try {
-    return typeof window !== 'undefined' ? window.sessionStorage.getItem(TOKEN_STORAGE_KEY) : null;
-  } catch {
-    return null;
-  }
-}
-
-function writeStoredToken(token: string | null) {
-  try {
-    if (typeof window === 'undefined') return;
-    if (token) {
-      window.sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
-    } else {
-      window.sessionStorage.removeItem(TOKEN_STORAGE_KEY);
-    }
-  } catch {
-    // ignore storage restriction
-  }
-}
-
-let inMemoryAuthToken: string | null = readStoredToken();
+let inMemoryAuthToken: string | null = null;
 let onUnauthorizedHandler: (() => void) | null = null;
 
 export function setAuthToken(token: string | null) {
   inMemoryAuthToken = token;
-  writeStoredToken(token);
 }
 
 export function getAuthToken(): string | null {
@@ -42,9 +18,8 @@ export async function apiFetch(input: RequestInfo | URL, init: RequestInit = {})
   if (!headers.has('X-Requested-With')) {
     headers.set('X-Requested-With', 'MedFlowHMS');
   }
-  const activeToken = inMemoryAuthToken || readStoredToken();
-  if (activeToken && !headers.has('Authorization')) {
-    headers.set('Authorization', `Bearer ${activeToken}`);
+  if (inMemoryAuthToken && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${inMemoryAuthToken}`);
   }
 
   const response = await fetch(input, {
@@ -68,4 +43,3 @@ export async function apiFetch(input: RequestInfo | URL, init: RequestInit = {})
 
   return response;
 }
-
