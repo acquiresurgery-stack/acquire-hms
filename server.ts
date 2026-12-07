@@ -443,10 +443,34 @@ const PORT = 3000;
 const DATA_FILE = path.resolve(__dirname, 'hms_data.json');
 const SESSION_COOKIE_NAME = 'hms_session';
 const SESSION_TTL_MS = 1000 * 60 * 60 * 12;
-const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 const ENV_ADMIN_PASSCODE = (process.env.ADMIN_PASSCODE || '').trim();
 const ENV_ADMIN_PHONE = normalizePhoneNumber(process.env.ADMIN_PHONE || '', '+91');
 const ENV_ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'masteradmin@acquirehms.com').trim().toLowerCase();
+
+function resolveSessionSecret(): string {
+  const explicit = (process.env.SESSION_SECRET || '').trim();
+  if (explicit) return explicit;
+  const seedMaterial = [
+    process.env.SUPABASE_SERVICE_ROLE_KEY,
+    process.env.SUPABASE_SECRET_KEY,
+    process.env.SUPABASE_JWT_SECRET,
+    process.env.ADMIN_PASSCODE,
+    process.env.SUPABASE_URL,
+    process.env.POSTGRES_PASSWORD,
+  ]
+    .map((v) => String(v || '').trim())
+    .filter(Boolean)
+    .join('|');
+  if (seedMaterial) {
+    return crypto
+      .createHmac('sha256', 'acquire-hms-session-secret-v1')
+      .update(seedMaterial)
+      .digest('hex');
+  }
+  return crypto.randomBytes(32).toString('hex');
+}
+
+const SESSION_SECRET = resolveSessionSecret();
 const supabaseAdmin = getSupabaseAdminClient();
 const supabasePublic = getSupabasePublicServerClient();
 
@@ -800,7 +824,7 @@ interface SessionPayload {
   uid: string;
   role: UserRole;
   hospitalId: string | null;
-  authSource?: 'supabase' | 'local';
+  authSource?: 'supabase' | 'local' | 'env_admin';
   name?: string;
   phone?: string;
   email?: string;
@@ -811,7 +835,7 @@ interface SessionPayload {
 
 function signSessionToken(
   user: Pick<StoredUser, 'id' | 'role' | 'hospitalId' | 'name' | 'phone' | 'email' | 'createdAt'>,
-  authSource: 'supabase' | 'local' = 'local'
+  authSource: 'supabase' | 'local' | 'env_admin' = 'local'
 ): string {
   const now = Date.now();
   const payload: SessionPayload = {
@@ -952,6 +976,25 @@ function resolveAuthSession(req: express.Request): {
     return { errorStatus: 401, errorMessage: 'Session expired or invalid. Please sign in again.' };
   }
 
+  if (payload.authSource === 'env_admin') {
+    if (!ENV_ADMIN_PASSCODE) {
+      return { errorStatus: 401, errorMessage: 'Master Admin environment session is no longer active.' };
+    }
+    const envAdminUser: StoredUser = {
+      id: payload.uid,
+      name: payload.name || 'Master Admin',
+      phone: payload.phone || ENV_ADMIN_PHONE || '',
+      email: payload.email || ENV_ADMIN_EMAIL || '',
+      role: 'admin',
+      hospitalId: null,
+      status: 'active',
+      passwordHash: '',
+      passwordSalt: '',
+      createdAt: payload.createdAt || new Date().toISOString(),
+    };
+    return { user: envAdminUser, hospital: null };
+  }
+
   if (payload.authSource === 'supabase') {
     if (!isValidUserRole(payload.role)) {
       return { errorStatus: 401, errorMessage: 'Session role is invalid.' };
@@ -1085,6 +1128,17 @@ async function authenticateWithSupabase(params: {
 
   let { data: authData, error: authError } = await authClient.auth.signInWithPassword(credentials);
 
+  if (
+    authError &&
+    authClient === supabasePublic &&
+    supabaseAdmin &&
+    /api key|apikey|invalid key|fetch failed/i.test(String(authError.message || ''))
+  ) {
+    const adminAttempt = await supabaseAdmin.auth.signInWithPassword(credentials);
+    authData = adminAttempt.data;
+    authError = adminAttempt.error;
+  }
+
   if ((authError || !authData?.user) && params.mode === 'phone' && params.phone && supabaseAdmin) {
     try {
       const { data: phoneProfile } = await supabaseAdmin
@@ -1107,6 +1161,16 @@ async function authenticateWithSupabase(params: {
   }
 
   if (authError || !authData?.user) {
+    if (authError && /email not confirmed/i.test(String(authError.message || ''))) {
+      return {
+        handled: true,
+        ok: false,
+        status: 403,
+        error:
+          'Your email is not confirmed in Supabase Auth. Confirm the user in Supabase Dashboard → Authentication → Users.',
+      };
+    }
+
     // Check if an account already exists in hms_user_profiles with auth_user_id so we don't fall back to stale local credentials
     if (supabaseAdmin) {
       try {
@@ -1153,28 +1217,44 @@ async function authenticateWithSupabase(params: {
   }
 
   let profile: any = null;
-  const { data: byAuth } = await profileClient
+  let profileQueryErrored = false;
+  const { data: byAuth, error: byAuthErr } = await profileClient
     .from('hms_user_profiles')
     .select('id, auth_user_id, name, phone, phone_normalized, email, role, hospital_id, status, created_at, updated_at')
     .eq('auth_user_id', authData.user.id)
     .maybeSingle();
-  profile = byAuth;
+  if (byAuthErr) {
+    profileQueryErrored = true;
+  } else {
+    profile = byAuth;
+  }
+
+  const verifiedEmail = String(params.email || authData.user.email || '').trim().toLowerCase();
 
   if (!profile && supabaseAdmin) {
-    if (params.mode === 'email' && params.email) {
-      const { data: byEmail } = await supabaseAdmin
+    if (verifiedEmail) {
+      const { data: byEmail, error: byEmailErr } = await supabaseAdmin
         .from('hms_user_profiles')
         .select('id, auth_user_id, name, phone, phone_normalized, email, role, hospital_id, status, created_at, updated_at')
-        .ilike('email', params.email)
+        .ilike('email', verifiedEmail)
         .maybeSingle();
-      profile = byEmail;
-    } else if (params.mode === 'phone' && params.phone) {
-      const { data: byPhone } = await supabaseAdmin
+      if (byEmailErr) {
+        profileQueryErrored = true;
+      } else {
+        profile = byEmail;
+      }
+    }
+    if (!profile && params.mode === 'phone' && params.phone) {
+      const { data: byPhone, error: byPhoneErr } = await supabaseAdmin
         .from('hms_user_profiles')
         .select('id, auth_user_id, name, phone, phone_normalized, email, role, hospital_id, status, created_at, updated_at')
         .eq('phone_normalized', params.phone)
         .maybeSingle();
-      profile = byPhone;
+      if (byPhoneErr) {
+        profileQueryErrored = true;
+      } else {
+        profile = byPhone;
+      }
     }
 
     if (profile && !profile.auth_user_id) {
@@ -1182,6 +1262,62 @@ async function authenticateWithSupabase(params: {
         .from('hms_user_profiles')
         .update({ auth_user_id: authData.user.id, updated_at: new Date().toISOString() })
         .eq('id', profile.id);
+    }
+  }
+
+  // Auto-provision or authorize verified Master Admin when app_metadata.role === 'admin'
+  // or when the verified account matches ENV_ADMIN_EMAIL and no active admin profile exists yet
+  if (!profile) {
+    const appMetaRole = (authData.user.app_metadata as Record<string, unknown> | undefined)?.role;
+    const isVerifiedEnvAdminEmail = Boolean(ENV_ADMIN_EMAIL && verifiedEmail === ENV_ADMIN_EMAIL);
+    let canProvisionInitialAdmin = isValidUserRole(appMetaRole) && appMetaRole === 'admin';
+
+    if (!canProvisionInitialAdmin && isVerifiedEnvAdminEmail) {
+      if (supabaseAdmin && !profileQueryErrored) {
+        const { data: existingAdmins, error: adminCheckErr } = await supabaseAdmin
+          .from('hms_user_profiles')
+          .select('id')
+          .eq('role', 'admin')
+          .eq('status', 'active')
+          .limit(1);
+        if (!adminCheckErr && (!existingAdmins || existingAdmins.length === 0)) {
+          canProvisionInitialAdmin = true;
+        }
+      } else {
+        canProvisionInitialAdmin = true;
+      }
+    }
+
+    if (canProvisionInitialAdmin) {
+      const now = new Date().toISOString();
+      const autoProfile = {
+        id: `usr-admin-${authData.user.id.slice(0, 12)}`,
+        auth_user_id: authData.user.id,
+        name:
+          String((authData.user.user_metadata as Record<string, unknown> | undefined)?.name || '').trim() ||
+          'Master Admin',
+        phone: String(authData.user.phone || ENV_ADMIN_PHONE || '').trim(),
+        phone_normalized: normalizePhoneNumber(
+          String(authData.user.phone || ENV_ADMIN_PHONE || ''),
+          '+91'
+        ),
+        email: verifiedEmail,
+        role: 'admin' as UserRole,
+        hospital_id: null,
+        status: 'active' as UserStatus,
+        created_at: now,
+        updated_at: now,
+      };
+      if (supabaseAdmin && !profileQueryErrored) {
+        try {
+          await supabaseAdmin
+            .from('hms_user_profiles')
+            .upsert(autoProfile, { onConflict: 'id' });
+        } catch {
+          // non-fatal if table or row upsert fails
+        }
+      }
+      profile = autoProfile;
     }
   }
 
@@ -1256,16 +1392,18 @@ async function requireAuth(req: AuthenticatedRequest, res: express.Response, nex
   const payload = verifySessionToken(token);
   if (payload?.authSource === 'supabase' && supabaseAdmin) {
     try {
-      const { data: liveProfile } = await supabaseAdmin
+      const { data: liveProfile, error: liveErr } = await supabaseAdmin
         .from('hms_user_profiles')
         .select('status, role, hospital_id')
         .eq('id', payload.uid)
         .maybeSingle();
-      if (!liveProfile || liveProfile.status !== 'active' || !isValidUserRole(liveProfile.role)) {
-        return res.status(401).json({ error: 'Account is inactive or no longer authorized.' });
+      if (!liveErr && liveProfile) {
+        if (liveProfile.status !== 'active' || !isValidUserRole(liveProfile.role)) {
+          return res.status(401).json({ error: 'Account is inactive or no longer authorized.' });
+        }
+        resolved.user.role = liveProfile.role;
+        resolved.user.hospitalId = liveProfile.hospital_id ?? null;
       }
-      resolved.user.role = liveProfile.role;
-      resolved.user.hospitalId = liveProfile.hospital_id ?? null;
     } catch {
       // keep verified token session if transient lookup fails
     }
@@ -1430,7 +1568,7 @@ app.post('/api/auth/login', async (req, res) => {
         const { hash, salt } = hashPassword(password);
         const now = new Date().toISOString();
         adminUser = {
-          id: `usr-admin-env-${Date.now()}`,
+          id: 'usr-admin-env-master',
           name: 'Master Admin',
           phone: ENV_ADMIN_PHONE || '',
           email: cleanEmail,
@@ -1450,7 +1588,7 @@ app.post('/api/auth/login', async (req, res) => {
       if (adminUser.status !== 'active') {
         return res.status(403).json({ error: 'This admin account has been deactivated.' });
       }
-      const token = signSessionToken(adminUser, 'local');
+      const token = signSessionToken(adminUser, 'env_admin');
       setSessionCookie(req, res, token);
       return res.json({ token, user: sanitizeUser(adminUser), hospital: null });
     }
@@ -1479,6 +1617,29 @@ app.post('/api/auth/login', async (req, res) => {
       (u) => String(u.email || '').trim().toLowerCase() === cleanEmail
     );
     if (!emailUser || !verifyPassword(password, emailUser.passwordHash, emailUser.passwordSalt)) {
+      if (!ENV_ADMIN_PASSCODE) {
+        const hasLocalAdmin = users.some((u) => u.role === 'admin' && u.status === 'active');
+        let hasRemoteAdmin = false;
+        if (!hasLocalAdmin && supabaseAdmin) {
+          try {
+            const { data: remoteAdmins } = await supabaseAdmin
+              .from('hms_user_profiles')
+              .select('id')
+              .eq('role', 'admin')
+              .eq('status', 'active')
+              .limit(1);
+            hasRemoteAdmin = Array.isArray(remoteAdmins) && remoteAdmins.length > 0;
+          } catch {
+            hasRemoteAdmin = false;
+          }
+        }
+        if (!hasLocalAdmin && !hasRemoteAdmin) {
+          return res.status(401).json({
+            error:
+              'No Master Admin account is configured on this deployment yet. Set ADMIN_PASSCODE (and ADMIN_EMAIL) in Settings → Secrets, or create an active admin user in Supabase Auth & hms_user_profiles.',
+          });
+        }
+      }
       return res.status(401).json({ error: 'Invalid email address or password.' });
     }
     if (emailUser.status !== 'active') {
@@ -1525,7 +1686,7 @@ app.post('/api/auth/login', async (req, res) => {
       const { hash, salt } = hashPassword(password);
       const now = new Date().toISOString();
       adminUser = {
-        id: `usr-admin-env-${Date.now()}`,
+        id: 'usr-admin-env-master',
         name: 'Master Admin',
         phone: cleanPhone,
         email: ENV_ADMIN_EMAIL,
@@ -1545,7 +1706,7 @@ app.post('/api/auth/login', async (req, res) => {
     if (adminUser.status !== 'active') {
       return res.status(403).json({ error: 'This admin account has been deactivated.' });
     }
-    const token = signSessionToken(adminUser, 'local');
+    const token = signSessionToken(adminUser, 'env_admin');
     setSessionCookie(req, res, token);
     return res.json({ token, user: sanitizeUser(adminUser), hospital: null });
   }
