@@ -9,7 +9,6 @@ import {
   Lock,
   Mail,
   Phone,
-  ShieldCheck,
 } from 'lucide-react';
 import { type Hospital, type UserAccount } from '../types/hms';
 import { isValidPhoneNumber, normalizePhoneNumber } from '../utils/rbac';
@@ -220,37 +219,6 @@ export const LoginPortal: React.FC<LoginPortalProps> = ({
       });
     } catch {
       setError('Unable to reach the authentication server. Please try again.');
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleDemoLogin = async (role: string) => {
-    if (submitting) return;
-    setError('');
-    setSubmitting(true);
-    try {
-      const res = await apiFetch('/api/auth/demo-login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ role }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setError(data?.error || 'Could not sign in with demo role.');
-        return;
-      }
-      if (data?.token) {
-        setAuthToken(data.token);
-      }
-      clearTransientPasswords();
-      onAuthenticated({
-        user: data.user,
-        hospital: data.hospital ?? null,
-        token: data.token ?? null,
-      });
-    } catch {
-      setError('Unable to reach authentication server for demo login.');
     } finally {
       setSubmitting(false);
     }
@@ -659,46 +627,6 @@ export const LoginPortal: React.FC<LoginPortalProps> = ({
                         {submitting ? 'Signing In...' : 'Sign In'}
                       </button>
                     </form>
-
-                    <div className="pt-4 border-t border-slate-200/80 space-y-2.5">
-                      <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-400 text-center">
-                        Quick Demo Logins (4 Roles)
-                      </span>
-                      <div className="grid grid-cols-2 gap-2">
-                        <button
-                          type="button"
-                          disabled={submitting}
-                          onClick={() => handleDemoLogin('admin')}
-                          className="h-10 px-3 text-xs font-semibold text-blue-900 bg-blue-50/80 border border-blue-200 hover:bg-blue-100 rounded-lg transition-colors cursor-pointer disabled:opacity-60"
-                        >
-                          Master Admin
-                        </button>
-                        <button
-                          type="button"
-                          disabled={submitting}
-                          onClick={() => handleDemoLogin('sales')}
-                          className="h-10 px-3 text-xs font-semibold text-indigo-900 bg-indigo-50/80 border border-indigo-200 hover:bg-indigo-100 rounded-lg transition-colors cursor-pointer disabled:opacity-60"
-                        >
-                          Sales Executive
-                        </button>
-                        <button
-                          type="button"
-                          disabled={submitting}
-                          onClick={() => handleDemoLogin('front_desk')}
-                          className="h-10 px-3 text-xs font-semibold text-teal-900 bg-teal-50/80 border border-teal-200 hover:bg-teal-100 rounded-lg transition-colors cursor-pointer disabled:opacity-60"
-                        >
-                          Front Desk
-                        </button>
-                        <button
-                          type="button"
-                          disabled={submitting}
-                          onClick={() => handleDemoLogin('hospital_admin')}
-                          className="h-10 px-3 text-xs font-semibold text-purple-900 bg-purple-50/80 border border-purple-200 hover:bg-purple-100 rounded-lg transition-colors cursor-pointer disabled:opacity-60"
-                        >
-                          Hospital Admin
-                        </button>
-                      </div>
-                    </div>
                   </div>
                 )}
               </div>

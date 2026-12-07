@@ -76,7 +76,7 @@ export function getActualAppointmentStatus(apt: Appointment): string {
   if (rawStatus === 'Follow-Up' || rawStatus.toLowerCase() === 'follow-up') {
     return 'Follow Up';
   }
-  if (rawStatus === 'Cancelled') {
+  if (rawStatus === 'Cancelled' || rawStatus === 'Surgery Lost') {
     return 'Surgery Cancelled';
   }
   if (apt.registrationCompleted) {
@@ -1604,7 +1604,6 @@ export const FRONT_DESK_STAGE_STATUS_OPTIONS = [
   'Follow Up',
   'Follow-Up Surgery',
   'Surgery Completed',
-  'Surgery Lost',
   'Surgery Cancelled',
   'Not Arrived',
 ] as const;
@@ -4433,7 +4432,6 @@ export const PENDING_ARRIVED_STATUS_OPTIONS: ReadonlyArray<{
   { value: 'Follow Up', label: 'Follow-Up', requiresPopup: true },
   { value: 'Surgery Completed', label: 'Surgery Completed', requiresPopup: true },
   { value: 'Surgery Cancelled', label: 'Surgery Cancelled', requiresPopup: true },
-  { value: 'Surgery Lost', label: 'Surgery Lost', requiresPopup: false },
 ];
 
 export interface PendingTaskItem {

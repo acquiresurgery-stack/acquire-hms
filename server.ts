@@ -450,63 +450,29 @@ const ENV_ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'masteradmin@acquirehms.com'
 const supabaseAdmin = getSupabaseAdminClient();
 const supabasePublic = getSupabasePublicServerClient();
 
-// Initial seed data
+// Initial clean production schema (no pre-seeded demo hospitals, doctors, patients, appointments, or users)
 const initialData = {
-  hospitals: [
-    {
-      id: 'hosp-1',
-      name: 'City General Hospital',
-      code: 'CGH',
-      address: '123 Healthcare Ave, Downtown',
-      phone: '+1 (555) 019-2834',
-      email: 'admin@citygeneral.hms',
-      contactPerson: 'Dr. Robert Chen',
-      status: 'active',
-      treatments: [
-        { id: 'trt-1', hospitalId: 'hosp-1', name: 'Coronary Angioplasty', department: 'Cardiology', description: 'Minimally invasive treatment for blocked heart arteries.', price: 2500 },
-        { id: 'trt-2', hospitalId: 'hosp-1', name: 'Total Knee Replacement', department: 'Orthopedics', description: 'Surgical replacement of knee joint surfaces.', price: 4200 },
-        { id: 'trt-3', hospitalId: 'hosp-1', name: 'Stroke Rehabilitation', department: 'Neurology', description: 'Comprehensive neural recovery and physical therapy.', price: 1500 }
-      ],
-      createdAt: new Date().toISOString()
-    },
-    {
-      id: 'hosp-2',
-      name: 'St. Jude Medical Center',
-      code: 'SJM',
-      address: '456 Wellness Blvd, Northside',
-      phone: '+1 (555) 048-9123',
-      email: 'contact@stjude.hms',
-      contactPerson: 'Sarah Jenkins',
-      status: 'active',
-      treatments: [
-        { id: 'trt-4', hospitalId: 'hosp-2', name: 'Laparoscopic Appendectomy', department: 'General Surgery', description: 'Minimally invasive appendix removal.', price: 3100 },
-        { id: 'trt-5', hospitalId: 'hosp-2', name: 'Neonatal Intensive Care', department: 'Pediatrics', description: 'Specialized newborn care unit support.', price: 1800 }
-      ],
-      createdAt: new Date().toISOString()
-    },
-    {
-      id: 'hosp-3',
-      name: 'Metro Care & Surgery Hub',
-      code: 'MCS',
-      address: '789 Recovery Road, West End',
-      phone: '+1 (555) 092-3411',
-      email: 'info@metrocare.hms',
-      contactPerson: 'Mark Vance',
-      status: 'active',
-      treatments: [
-        { id: 'trt-6', hospitalId: 'hosp-3', name: 'Laser Cataract Surgery', department: 'Ophthalmology', description: 'Advanced precision lens replacement.', price: 1950 }
-      ],
-      createdAt: new Date().toISOString()
-    }
-  ],
-  doctors: [
-    { id: 'doc-1', hospitalId: 'hosp-1', name: 'Dr. Elizabeth Warren', department: 'Cardiology', specialization: 'Interventional Cardiology', phone: '+1 555-1111' },
-    { id: 'doc-2', hospitalId: 'hosp-1', name: 'Dr. Marcus Vance', department: 'Orthopedics', specialization: 'Joint Replacement', phone: '+1 555-2222' },
-    { id: 'doc-3', hospitalId: 'hosp-1', name: 'Dr. Sophia Martinez', department: 'Neurology', specialization: 'Stroke Specialist', phone: '+1 555-3333' },
-    { id: 'doc-4', hospitalId: 'hosp-2', name: 'Dr. James Wilson', department: 'General Surgery', specialization: 'Laparoscopic Surgery', phone: '+1 555-4444' },
-    { id: 'doc-5', hospitalId: 'hosp-2', name: 'Dr. Emily Blunt', department: 'Pediatrics', specialization: 'Neonatology', phone: '+1 555-5555' },
-    { id: 'doc-6', hospitalId: 'hosp-3', name: 'Dr. David Kim', department: 'Ophthalmology', specialization: 'Retina Specialist', phone: '+1 555-6666' }
-  ] as Array<{
+  hospitals: [] as Array<{
+    id: string;
+    name: string;
+    code: string;
+    address: string;
+    phone: string;
+    email: string;
+    contactPerson: string;
+    status: string;
+    treatments?: Array<{
+      id: string;
+      hospitalId: string;
+      name: string;
+      department: string;
+      description: string;
+      price: number;
+    }>;
+    createdAt: string;
+    [key: string]: any;
+  }>,
+  doctors: [] as Array<{
     id: string;
     hospitalId: string;
     name: string;
@@ -529,175 +495,8 @@ const initialData = {
     { id: 'dept-7', name: 'Dermatology' },
     { id: 'dept-8', name: 'Oncology' }
   ],
-  patients: [
-    {
-      id: 'pat-1',
-      patientId: 'PID-1001',
-      name: 'Alice Johnson',
-      mobile: '+1 555-9011',
-      age: 45,
-      gender: 'Female',
-      address: '742 Evergreen Terrace',
-      email: 'alice.j@example.com',
-      bloodGroup: 'A+',
-      medicalHistory: 'Mild hypertension, allergic to penicillin.',
-      createdAt: new Date().toISOString()
-    },
-    {
-      id: 'pat-2',
-      patientId: 'PID-1002',
-      name: 'Michael Smith',
-      mobile: '+1 555-9022',
-      age: 58,
-      gender: 'Male',
-      address: '1042 Maple Street',
-      email: 'msmith@example.com',
-      bloodGroup: 'O+',
-      medicalHistory: 'Type 2 Diabetes, previous knee surgery.',
-      createdAt: new Date().toISOString()
-    },
-    {
-      id: 'pat-3',
-      patientId: 'PID-1003',
-      name: 'Emily Davis',
-      mobile: '+1 555-9033',
-      age: 32,
-      gender: 'Female',
-      address: '331 Oak Lane',
-      email: 'emily.d@example.com',
-      bloodGroup: 'B-',
-      medicalHistory: 'None reported.',
-      createdAt: new Date().toISOString()
-    }
-  ],
-  appointments: [
-    {
-      id: 'apt-1',
-      hospitalId: 'hosp-1',
-      patientId: 'PID-1001',
-      patientName: 'Alice Johnson',
-      patientMobile: '+1 555-9011',
-      age: 45,
-      gender: 'Female',
-      department: 'Cardiology',
-      doctorName: 'Dr. Elizabeth Warren',
-      appointmentDate: new Date().toISOString().split('T')[0],
-      appointmentTime: '09:30 AM',
-      bookingSource: 'Google / YouTube / Website',
-      status: 'Scheduled',
-      confirmationStatus: 'Pending Confirmation' as string,
-      confirmationTimestamp: '',
-      confirmedBy: '',
-      confirmationNotes: '',
-      notArrivedReason: '',
-      notArrivedUpdatedBy: '',
-      notArrivedAt: '',
-      rescheduledFrom: null as {
-        date: string;
-        time: string;
-        rescheduledAt: string;
-        rescheduledBy: string;
-        reason?: string;
-      } | null,
-      chiefComplaint: 'Chest discomfort and shortness of breath upon exertion.',
-      remarks: 'Initial evaluation required ECG and lipid profile.',
-      followUpDate: '',
-      surgeryDate: '',
-      surgeryName: '',
-      surgeonName: '',
-      surgeryBudget: null as number | null,
-      finalSurgeryAmount: null as number | null,
-      statusHistory: [
-        { status: 'Scheduled', timestamp: new Date().toISOString(), updatedBy: 'Front Desk Staff', remarks: 'Booked via Google / YouTube / Website inquiry.' }
-      ] as Array<{ status: string; timestamp: string; updatedBy: string; remarks: string; confirmationStatus?: string; actionType?: string }>,
-      createdAt: new Date().toISOString()
-    },
-    {
-      id: 'apt-2',
-      hospitalId: 'hosp-1',
-      patientId: 'PID-1002',
-      patientName: 'Michael Smith',
-      patientMobile: '+1 555-9022',
-      age: 58,
-      gender: 'Male',
-      department: 'Orthopedics',
-      doctorName: 'Dr. Marcus Vance',
-      appointmentDate: new Date().toISOString().split('T')[0],
-      appointmentTime: '10:45 AM',
-      bookingSource: 'FB / Insta / WhatsApp',
-      status: 'Arrived',
-      confirmationStatus: 'Confirmed' as string,
-      confirmationTimestamp: new Date(Date.now() - 1800000).toISOString(),
-      confirmedBy: 'Front Desk Reception',
-      confirmationNotes: 'Confirmed via phone call.',
-      notArrivedReason: '',
-      notArrivedUpdatedBy: '',
-      notArrivedAt: '',
-      rescheduledFrom: null as {
-        date: string;
-        time: string;
-        rescheduledAt: string;
-        rescheduledBy: string;
-        reason?: string;
-      } | null,
-      chiefComplaint: 'Severe right knee pain after fall.',
-      remarks: 'Patient checked in at reception.',
-      followUpDate: '',
-      surgeryDate: '',
-      surgeryName: '',
-      surgeonName: '',
-      surgeryBudget: null as number | null,
-      finalSurgeryAmount: null as number | null,
-      statusHistory: [
-        { status: 'Scheduled', timestamp: new Date(Date.now() - 3600000).toISOString(), updatedBy: 'Hospital Frontdesk', remarks: 'Booked via social campaign.' },
-        { status: 'Arrived', timestamp: new Date().toISOString(), updatedBy: 'Front Desk Reception', remarks: 'Patient arrived and verified.' }
-      ] as Array<{ status: string; timestamp: string; updatedBy: string; remarks: string; confirmationStatus?: string; actionType?: string }>,
-      createdAt: new Date().toISOString()
-    },
-    {
-      id: 'apt-3',
-      hospitalId: 'hosp-2',
-      patientId: 'PID-1003',
-      patientName: 'Emily Davis',
-      patientMobile: '+1 555-9033',
-      age: 32,
-      gender: 'Female',
-      department: 'General Surgery',
-      doctorName: 'Dr. James Wilson',
-      appointmentDate: new Date().toISOString().split('T')[0],
-      appointmentTime: '02:15 PM',
-      bookingSource: 'Doctor Recommended',
-      status: 'Package Proposal',
-      confirmationStatus: 'Confirmed' as string,
-      confirmationTimestamp: new Date(Date.now() - 3600000).toISOString(),
-      confirmedBy: 'Front Desk',
-      confirmationNotes: 'Confirmed attendance.',
-      notArrivedReason: '',
-      notArrivedUpdatedBy: '',
-      notArrivedAt: '',
-      rescheduledFrom: null as {
-        date: string;
-        time: string;
-        rescheduledAt: string;
-        rescheduledBy: string;
-        reason?: string;
-      } | null,
-      chiefComplaint: 'Lower right abdominal pain.',
-      remarks: 'Surgery package estimate shared after evaluation.',
-      followUpDate: '',
-      surgeryDate: '',
-      surgeryName: '',
-      surgeonName: '',
-      surgeryBudget: null as number | null,
-      finalSurgeryAmount: null as number | null,
-      statusHistory: [
-        { status: 'Scheduled', timestamp: new Date(Date.now() - 7200000).toISOString(), updatedBy: 'Front Desk', remarks: 'Referral consultation booked.' },
-        { status: 'Arrived', timestamp: new Date(Date.now() - 3600000).toISOString(), updatedBy: 'Staff', remarks: 'Arrived on time.' },
-        { status: 'Package Proposal', timestamp: new Date().toISOString(), updatedBy: 'Dr. James Wilson', remarks: 'Recommended laparoscopic package proposal.' }
-      ] as Array<{ status: string; timestamp: string; updatedBy: string; remarks: string; confirmationStatus?: string; actionType?: string }>,
-      createdAt: new Date().toISOString()
-    }
-  ],
+  patients: [] as Array<Record<string, any>>,
+  appointments: [] as Array<Record<string, any>>,
   users: [] as StoredUser[],
 };
 
@@ -744,7 +543,6 @@ const ALLOWED_CLINICAL_STATUSES = new Set([
   'Surgery Recommended',
   'Surgery Scheduled',
   'Follow-Up Surgery',
-  'Surgery Lost',
   'Surgery Cancelled',
   'Surgery Completed',
   'Scheduled',
@@ -759,7 +557,7 @@ function normalizeDbClinicalStatuses() {
         apt.isRevisit = true;
         apt.status = apt.registrationCompleted ? 'Arrived' : 'Scheduled';
         changed = true;
-      } else if (apt.status === 'Cancelled') {
+      } else if (apt.status === 'Cancelled' || apt.status === 'Surgery Lost') {
         apt.status = 'Surgery Cancelled';
         changed = true;
       } else if (!ALLOWED_CLINICAL_STATUSES.has(apt.status)) {
@@ -1111,13 +909,6 @@ function clearSessionCookie(req: express.Request, res: express.Response) {
   res.setHeader('Set-Cookie', parts.join('; '));
 }
 
-function needsAdminBootstrap(): boolean {
-  if (supabasePublic || supabaseAdmin) return false;
-  if (ENV_ADMIN_PASSCODE) return false;
-  const users = (db.users || []) as StoredUser[];
-  return !users.some((u) => u.role === 'admin' && u.status === 'active');
-}
-
 function isCsrfValidForCookieMutation(req: express.Request): boolean {
   const method = req.method.toUpperCase();
   if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return true;
@@ -1220,22 +1011,6 @@ function resolveAuthSession(req: express.Request): {
   }
 
   return { user, hospital };
-}
-
-async function hasSupabaseAdminAccount(): Promise<boolean> {
-  if (!supabaseAdmin) return false;
-  try {
-    const { data, error } = await supabaseAdmin
-      .from('hms_user_profiles')
-      .select('id')
-      .eq('role', 'admin')
-      .eq('status', 'active')
-      .limit(1);
-    if (error) return false;
-    return Array.isArray(data) && data.length > 0;
-  } catch {
-    return false;
-  }
 }
 
 async function resolveSupabaseHospital(
@@ -1600,15 +1375,10 @@ function canUserEditPatientRecord(user: StoredUser, pat: any, linkedApts: any[] 
 // API Routes
 
 // Authentication & Session Endpoints
-app.get('/api/auth/status', async (req, res) => {
-  let needsBootstrap = needsAdminBootstrap();
-  if (needsBootstrap && (await hasSupabaseAdminAccount())) {
-    needsBootstrap = false;
-  }
+app.get('/api/auth/status', (req, res) => {
   const resolved = resolveAuthSession(req);
   if (resolved.user) {
     return res.json({
-      needsBootstrap,
       hasEnvAdminPasscode: Boolean(ENV_ADMIN_PASSCODE && (ENV_ADMIN_PHONE || ENV_ADMIN_EMAIL)),
       supabaseAuthEnabled: Boolean(supabasePublic || supabaseAdmin),
       authenticated: true,
@@ -1617,125 +1387,11 @@ app.get('/api/auth/status', async (req, res) => {
     });
   }
   return res.json({
-    needsBootstrap,
     hasEnvAdminPasscode: Boolean(ENV_ADMIN_PASSCODE && (ENV_ADMIN_PHONE || ENV_ADMIN_EMAIL)),
     supabaseAuthEnabled: Boolean(supabasePublic || supabaseAdmin),
     authenticated: false,
     user: null,
     hospital: null,
-  });
-});
-
-app.post('/api/auth/bootstrap', async (req, res) => {
-  if (!needsAdminBootstrap() || (await hasSupabaseAdminAccount())) {
-    return res.status(409).json({ error: 'System Admin account is already configured.' });
-  }
-  const name = String(req.body?.name || '').trim();
-  const countryCode = String(req.body?.countryCode || '+91').trim() || '+91';
-  const rawPhone = String(req.body?.phone || '').trim();
-  const cleanPhone = normalizePhoneNumber(rawPhone, countryCode);
-  const email = String(req.body?.email || '').trim().toLowerCase();
-  const password = String(req.body?.password || '');
-
-  if (!name) {
-    return res.status(400).json({ error: 'Full name is required.' });
-  }
-  if (!rawPhone || !isValidPhoneNumber(rawPhone, countryCode)) {
-    return res.status(400).json({ error: 'Please enter a valid phone number.' });
-  }
-  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    return res.status(400).json({ error: 'Please enter a valid email address.' });
-  }
-  if (password.length < 6) {
-    return res.status(400).json({ error: 'Password must be at least 6 characters.' });
-  }
-
-  const users = (db.users || []) as StoredUser[];
-  if (findUserByNormalizedPhone(users, cleanPhone)) {
-    return res.status(409).json({ error: 'An account with this phone number already exists.' });
-  }
-
-  const { hash, salt } = hashPassword(password);
-  const now = new Date().toISOString();
-  const adminUser: StoredUser = {
-    id: `usr-${Date.now()}`,
-    name,
-    phone: cleanPhone,
-    email: email || ENV_ADMIN_EMAIL,
-    role: 'admin',
-    hospitalId: null,
-    status: 'active',
-    passwordHash: hash,
-    passwordSalt: salt,
-    createdAt: now,
-    createdBy: 'First-Run Setup',
-    updatedAt: now,
-  };
-
-  users.push(adminUser);
-  db.users = users as any;
-  saveDb();
-
-  const token = signSessionToken(adminUser, 'local');
-  setSessionCookie(req, res, token);
-  return res.json({
-    token,
-    user: sanitizeUser(adminUser),
-    hospital: null,
-  });
-});
-
-app.post('/api/auth/demo-login', async (req, res) => {
-  const role = String(req.body?.role || '').trim() as UserRole;
-  if (!['admin', 'sales', 'front_desk', 'hospital_admin'].includes(role)) {
-    return res.status(400).json({ error: 'Invalid demo role selected.' });
-  }
-
-  const users = (db.users || []) as StoredUser[];
-  let demoUser = users.find((u) => u.role === role && u.status === 'active');
-
-  const now = new Date().toISOString();
-  if (!demoUser) {
-    const defaultHospitalId = db.hospitals[0]?.id || 'hosp-1';
-    const profiles: Record<UserRole, { name: string; email: string; phone: string; hospitalId: string | null }> = {
-      admin: { name: 'Master Admin Demo', email: 'admin@acquirehms.com', phone: '+919999999999', hospitalId: null },
-      sales: { name: 'Rahul Verma (Sales)', email: 'sales@acquirehms.com', phone: '+919888888888', hospitalId: null },
-      front_desk: { name: 'Priya Nair (Front Desk)', email: 'frontdesk@acquirehms.com', phone: '+919777777777', hospitalId: defaultHospitalId },
-      hospital_admin: { name: 'Dr. Rao (Hospital Admin)', email: 'hospadmin@acquirehms.com', phone: '+919666666666', hospitalId: defaultHospitalId },
-    };
-
-    const p = profiles[role];
-    const { hash, salt } = hashPassword('demopass123');
-    demoUser = {
-      id: `usr-demo-${role}-${Date.now()}`,
-      name: p.name,
-      phone: p.phone,
-      email: p.email,
-      role,
-      hospitalId: p.hospitalId,
-      status: 'active',
-      passwordHash: hash,
-      passwordSalt: salt,
-      createdAt: now,
-      createdBy: 'Demo Quick Login',
-      updatedAt: now,
-    };
-    users.push(demoUser);
-    db.users = users as any;
-    saveDb();
-  }
-
-  let hospital: any | null = null;
-  if (isHospitalScopedRole(demoUser.role)) {
-    hospital = (db.hospitals as any[]).find((h) => h.id === demoUser.hospitalId) || db.hospitals[0] || null;
-  }
-
-  const token = signSessionToken(demoUser, 'local');
-  setSessionCookie(req, res, token);
-  return res.json({
-    token,
-    user: sanitizeUser(demoUser),
-    hospital,
   });
 });
 
@@ -1760,26 +1416,7 @@ app.post('/api/auth/login', async (req, res) => {
       return res.status(400).json({ error: 'Please enter a valid email address.' });
     }
 
-    // 1. Verify via Supabase Auth + hms_user_profiles
-    const supaResult = await authenticateWithSupabase({
-      mode: 'email',
-      email: cleanEmail,
-      password,
-    });
-    if (supaResult.handled) {
-      if (!supaResult.ok) {
-        return res.status(supaResult.status).json({ error: supaResult.error });
-      }
-      const token = signSessionToken(supaResult.user, 'supabase');
-      setSessionCookie(req, res, token);
-      return res.json({
-        token,
-        user: sanitizeUser(supaResult.user),
-        hospital: supaResult.hospital,
-      });
-    }
-
-    // 2. Fallback: environment passcode login for Master Admin by email
+    // 1. Authoritative environment passcode login for Master Admin by email
     if (
       ENV_ADMIN_PASSCODE &&
       ENV_ADMIN_EMAIL &&
@@ -1818,7 +1455,26 @@ app.post('/api/auth/login', async (req, res) => {
       return res.json({ token, user: sanitizeUser(adminUser), hospital: null });
     }
 
-    // 3. Fallback: existing local registered users
+    // 2. Verify via Supabase Auth + hms_user_profiles
+    const supaResult = await authenticateWithSupabase({
+      mode: 'email',
+      email: cleanEmail,
+      password,
+    });
+    if (supaResult.handled) {
+      if (!supaResult.ok) {
+        return res.status(supaResult.status).json({ error: supaResult.error });
+      }
+      const token = signSessionToken(supaResult.user, 'supabase');
+      setSessionCookie(req, res, token);
+      return res.json({
+        token,
+        user: sanitizeUser(supaResult.user),
+        hospital: supaResult.hospital,
+      });
+    }
+
+    // 3. Fallback: local registered users
     const emailUser = users.find(
       (u) => String(u.email || '').trim().toLowerCase() === cleanEmail
     );
@@ -1855,26 +1511,7 @@ app.post('/api/auth/login', async (req, res) => {
 
   const cleanPhone = normalizePhoneNumber(rawIdentifier, countryCode);
 
-  // 1. Verify via Supabase Auth + hms_user_profiles
-  const supaPhoneResult = await authenticateWithSupabase({
-    mode: 'phone',
-    phone: cleanPhone,
-    password,
-  });
-  if (supaPhoneResult.handled) {
-    if (!supaPhoneResult.ok) {
-      return res.status(supaPhoneResult.status).json({ error: supaPhoneResult.error });
-    }
-    const token = signSessionToken(supaPhoneResult.user, 'supabase');
-    setSessionCookie(req, res, token);
-    return res.json({
-      token,
-      user: sanitizeUser(supaPhoneResult.user),
-      hospital: supaPhoneResult.hospital,
-    });
-  }
-
-  // 2. Fallback: environment passcode login for Master Admin by phone
+  // 1. Authoritative environment passcode login for Master Admin by phone
   if (
     ENV_ADMIN_PASSCODE &&
     ENV_ADMIN_PHONE &&
@@ -1913,7 +1550,26 @@ app.post('/api/auth/login', async (req, res) => {
     return res.json({ token, user: sanitizeUser(adminUser), hospital: null });
   }
 
-  // 3. Fallback: existing local registered users
+  // 2. Verify via Supabase Auth + hms_user_profiles
+  const supaPhoneResult = await authenticateWithSupabase({
+    mode: 'phone',
+    phone: cleanPhone,
+    password,
+  });
+  if (supaPhoneResult.handled) {
+    if (!supaPhoneResult.ok) {
+      return res.status(supaPhoneResult.status).json({ error: supaPhoneResult.error });
+    }
+    const token = signSessionToken(supaPhoneResult.user, 'supabase');
+    setSessionCookie(req, res, token);
+    return res.json({
+      token,
+      user: sanitizeUser(supaPhoneResult.user),
+      hospital: supaPhoneResult.hospital,
+    });
+  }
+
+  // 3. Fallback: local registered users
   const user = findUserByNormalizedPhone(users, cleanPhone, countryCode);
   if (!user || !verifyPassword(password, user.passwordHash, user.passwordSalt)) {
     return res.status(401).json({ error: 'Invalid phone number or password.' });
@@ -6779,7 +6435,6 @@ app.get('/api/stats', requireAuth, (req: AuthenticatedRequest, res) => {
     followUp: apts.filter(a => a.status === 'Follow Up').length,
     surgeryScheduled: apts.filter(a => a.status === 'Surgery Scheduled').length,
     followUpSurgery: apts.filter(a => a.status === 'Follow-Up Surgery').length,
-    surgeryLost: apts.filter(a => a.status === 'Surgery Lost').length,
     surgeryCancelled: apts.filter(a => a.status === 'Surgery Cancelled').length,
     surgeryCompleted: apts.filter(a => a.status === 'Surgery Completed').length,
     revisit: apts.filter(a => a.status === 'Revisit').length,

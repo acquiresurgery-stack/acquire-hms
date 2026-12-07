@@ -198,7 +198,6 @@ test('SOURCE_LIST and STATUS_LIST match exact requested dropdown options without
     'Surgery Recommended',
     'Surgery Scheduled',
     'Follow-Up Surgery',
-    'Surgery Lost',
     'Surgery Cancelled',
     'Surgery Completed',
     'Scheduled',
@@ -607,9 +606,9 @@ test('Hospital Reports compute Clinical Workflow Breakdown with revenue, Departm
     makeReportApt('1', 'Scheduled', 'Cardiology', 'Dr. Elizabeth Warren'), // $0
     makeReportApt('2', 'Arrived', 'Cardiology', 'Dr. Elizabeth Warren'), // $50
     makeReportApt('3', 'Medication Done', 'Orthopedics', 'Dr. Marcus Vance'), // $220
-    makeReportApt('4', 'Surgery Completed', 'Orthopedics', 'Dr. Marcus Vance', 4000), // custom $4000
-    makeReportApt('5', 'Surgery Lost', 'Cardiology', 'Dr. Elizabeth Warren', 999), // Surgery Lost always $0
-    makeReportApt('6', 'Package Proposal', 'Cardiology', 'Dr. Elizabeth Warren'), // $350
+    makeReportApt('4', 'Surgery Completed', 'Orthopedics', 'Dr. Marcus Vance', 4000), // custom ₹4,000
+    makeReportApt('5', 'Surgery Cancelled', 'Cardiology', 'Dr. Elizabeth Warren', 999), // Surgery Cancelled always ₹0
+    makeReportApt('6', 'Package Proposal', 'Cardiology', 'Dr. Elizabeth Warren'), // ₹350
     makeReportApt('7', 'Follow Up', 'Orthopedics', 'Dr. Marcus Vance'), // $100
   ];
 
@@ -637,10 +636,10 @@ test('Hospital Reports compute Clinical Workflow Breakdown with revenue, Departm
   assert.equal(surgCompletedStage?.count, 1);
   assert.equal(surgCompletedStage?.revenue, 4000);
 
-  const surgLostStage = workflow.stages.find((s) => s.status === 'Surgery Lost');
-  assert.equal(surgLostStage?.count, 1);
-  assert.equal(surgLostStage?.isRevenueStage, false);
-  assert.equal(surgLostStage?.revenue, 0);
+  const surgCancelledStage = workflow.stages.find((s) => s.status === 'Surgery Cancelled');
+  assert.equal(surgCancelledStage?.count, 1);
+  assert.equal(surgCancelledStage?.isRevenueStage, false);
+  assert.equal(surgCancelledStage?.revenue, 0);
 
   assert.equal(formatCurrency(workflow.totalRevenue), '₹4,720');
 
@@ -3577,7 +3576,7 @@ test('computePendingArrivalTasks includes ONLY Arrived appointments with role sc
     false
   );
 
-  // 5. Verify all 8 workflow status options in dropdown config
+  // 5. Verify all 7 workflow status options in dropdown config (without Surgery Lost)
   assert.deepEqual(
     PENDING_ARRIVED_STATUS_OPTIONS.map((o) => o.label),
     [
@@ -3588,7 +3587,6 @@ test('computePendingArrivalTasks includes ONLY Arrived appointments with role sc
       'Follow-Up',
       'Surgery Completed',
       'Surgery Cancelled',
-      'Surgery Lost',
     ]
   );
 });

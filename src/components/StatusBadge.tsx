@@ -27,7 +27,7 @@ export function normalizeClinicalPatientStatus(status: string): string {
   if (clean === 'Follow-Up' || clean.toLowerCase() === 'follow-up') {
     return 'Follow Up';
   }
-  if (clean === 'Cancelled') {
+  if (clean === 'Cancelled' || clean === 'Surgery Lost') {
     return 'Surgery Cancelled';
   }
   return 'Scheduled';
@@ -60,10 +60,6 @@ const STATUS_STYLE_MAP: Record<
   'Follow-Up Surgery': {
     classes: 'bg-amber-50 text-amber-800 border-amber-200/90',
     Icon: Stethoscope,
-  },
-  'Surgery Lost': {
-    classes: 'bg-rose-50 text-rose-800 border-rose-200/90',
-    Icon: XCircle,
   },
   'Surgery Cancelled': {
     classes: 'bg-rose-50 text-rose-800 border-rose-200/90',

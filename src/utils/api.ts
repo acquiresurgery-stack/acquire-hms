@@ -32,7 +32,6 @@ export async function apiFetch(input: RequestInfo | URL, init: RequestInit = {})
     response.status === 401 &&
     typeof input === 'string' &&
     !input.startsWith('/api/auth/login') &&
-    !input.startsWith('/api/auth/bootstrap') &&
     !input.startsWith('/api/auth/status') &&
     !input.startsWith('/api/auth/me')
   ) {

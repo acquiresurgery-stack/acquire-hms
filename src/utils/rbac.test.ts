@@ -431,6 +431,3 @@ test('allows Master Admin access to pending-followups and Front Desk / Hospital 
   assert.equal(haGlobalSearch.denied, true);
   assert.equal(haGlobalSearch.path, '/hospital/overview');
 });
-
-
-

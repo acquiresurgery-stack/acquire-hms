@@ -105,7 +105,6 @@ const PROGRESS_BAR_COLOR: Record<string, string> = {
   'Package Proposal': 'bg-violet-600',
   'Surgery Scheduled': 'bg-indigo-600',
   'Follow-Up Surgery': 'bg-amber-600',
-  'Surgery Lost': 'bg-rose-600',
   'Surgery Cancelled': 'bg-rose-600',
   'Surgery Completed': 'bg-green-600',
   Scheduled: 'bg-sky-600',

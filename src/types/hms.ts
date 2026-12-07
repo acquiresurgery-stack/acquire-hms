@@ -377,7 +377,6 @@ export const STATUS_LIST = [
   'Surgery Recommended',
   'Surgery Scheduled',
   'Follow-Up Surgery',
-  'Surgery Lost',
   'Surgery Cancelled',
   'Surgery Completed',
   'Scheduled',

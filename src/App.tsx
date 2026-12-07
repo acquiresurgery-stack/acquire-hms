@@ -317,7 +317,7 @@ export default function App() {
     return () => setUnauthorizedHandler(null);
   }, [clearSessionState]);
 
-  // Check active session / bootstrap state on initial load
+  // Check active session on initial load
   useEffect(() => {
     let active = true;
     const restoreSession = async () => {
@@ -809,7 +809,7 @@ export default function App() {
     const revisitId = `REV-${Math.floor(1000 + Math.random() * 9000)}`;
     const revisitApt: Appointment = {
       id: 'apt-rev-' + Date.now(),
-      hospitalId: row.hospitalId || selectedHospital?.id || hospitals[0]?.id || 'hosp-1',
+      hospitalId: row.hospitalId || selectedHospital?.id || hospitals[0]?.id || '',
       patientId: row.patientId,
       patientName: row.patientName,
       patientMobile: row.patientMobile,
