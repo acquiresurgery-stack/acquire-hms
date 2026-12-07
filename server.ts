@@ -29,6 +29,7 @@ function normalizeUserRole(value: unknown): UserRole | null {
   if (
     normalized === 'admin' ||
     normalized === 'master_admin' ||
+    normalized === 'masteradmin' ||
     normalized === 'super_admin' ||
     normalized === 'superadmin'
   ) {
@@ -484,7 +485,7 @@ const app = express();
 app.set('trust proxy', 1);
 app.use(express.json());
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 const DATA_FILE = path.resolve(__dirname, 'hms_data.json');
 const SESSION_COOKIE_NAME = 'hms_session';
 const SESSION_TTL_MS = 1000 * 60 * 60 * 12;
@@ -1214,6 +1215,15 @@ async function findSupabaseUserProfile(params: {
           return { found: true, profile: match };
         }
       }
+      const scan = await client.from('hms_user_profiles').select('*').limit(200);
+      if (!scan.error && Array.isArray(scan.data)) {
+        const match = scan.data.find(
+          (r) => String(r?.email || '').trim().toLowerCase() === targetEmail
+        );
+        if (match) {
+          return { found: true, profile: match };
+        }
+      }
       return { found: false, profile: null };
     }
 
@@ -1727,42 +1737,58 @@ app.get('/api/auth/supabase-status', async (_req, res) => {
     return res.json({
       connected: false,
       profilesReady: false,
-      message: 'Supabase is not connected.',
+      message: 'Supabase is not connected (missing URL or API key in Secrets).',
     });
   }
 
   try {
-    const { error } = await client
+    let connected = false;
+    let profilesReady = false;
+    let detailMsg = 'Supabase is connected.';
+
+    const { count: profileCount, error: profileErr } = await client
       .from('hms_user_profiles')
       .select('*', { count: 'exact', head: true });
 
-    if (!error) {
-      return res.json({
-        connected: true,
-        profilesReady: true,
-        message: 'Supabase is connected.',
-      });
-    }
-
-    const msg = String(error.message || '');
-    if (/fetch failed|enotfound|econnrefused|network|timeout/i.test(msg)) {
-      return res.json({
-        connected: false,
-        profilesReady: false,
-        message: 'Supabase is not connected.',
-      });
+    if (!profileErr) {
+      connected = true;
+      if ((profileCount ?? 0) > 0) {
+        profilesReady = true;
+      } else {
+        detailMsg = 'Supabase is connected, but hms_user_profiles table has 0 rows.';
+      }
+    } else {
+      // Try hms_hospitals as fallback check
+      const { error: hospErr } = await client
+        .from('hms_hospitals')
+        .select('*', { count: 'exact', head: true });
+      if (!hospErr) {
+        connected = true;
+        detailMsg = 'Supabase is connected (hms_hospitals reachable, but check hms_user_profiles table).';
+      } else {
+        const msg = String(profileErr.message || hospErr.message || '');
+        if (/fetch failed|enotfound|econnrefused|network|timeout|invalid url/i.test(msg)) {
+          return res.json({
+            connected: false,
+            profilesReady: false,
+            message: `Supabase is not connected: ${msg}`,
+          });
+        }
+        connected = true;
+        detailMsg = `Supabase connected, but table query returned: ${msg}`;
+      }
     }
 
     return res.json({
-      connected: true,
-      profilesReady: false,
-      message: 'Supabase connected, but hms_user_profiles could not be queried.',
+      connected,
+      profilesReady,
+      message: detailMsg,
     });
-  } catch {
+  } catch (err: any) {
     return res.json({
       connected: false,
       profilesReady: false,
-      message: 'Supabase is not connected.',
+      message: `Supabase connection error: ${err?.message || 'unknown'}`,
     });
   }
 });
@@ -1851,6 +1877,21 @@ app.post('/api/auth/login', async (req, res) => {
       (u) => String(u.email || '').trim().toLowerCase() === cleanEmail
     );
     if (!emailUser || !verifyPassword(password, emailUser.passwordHash, emailUser.passwordSalt)) {
+      if (!supabaseAdmin && supabasePublic) {
+        try {
+          const { count, error: countErr } = await supabasePublic
+            .from('hms_user_profiles')
+            .select('*', { count: 'exact', head: true });
+          if (!countErr && (count ?? 0) === 0) {
+            return res.status(401).json({
+              error:
+                'Unable to read hms_user_profiles from Supabase. Set SUPABASE_SERVICE_ROLE_KEY in Settings → Secrets or add a user profile row.',
+            });
+          }
+        } catch {
+          // ignore
+        }
+      }
       return res.status(401).json({ error: 'Invalid email address or password.' });
     }
     if (emailUser.status !== 'active') {
