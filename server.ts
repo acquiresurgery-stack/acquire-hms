@@ -1796,16 +1796,18 @@ app.post('/api/auth/login', async (req, res) => {
   }
 
   const users = (db.users || []) as StoredUser[];
-  const isEmailLogin = modeParam === 'email' || (modeParam === null && rawIdentifier.includes('@'));
-  const cleanEmail = isEmailLogin ? rawIdentifier.toLowerCase() : '';
+  const cleanRawIdentifier = String(rawIdentifier || '').trim().toLowerCase();
+  const cleanPassword = String(password || '').trim();
+  const isEmailLogin = modeParam === 'email' || (modeParam === null && cleanRawIdentifier.includes('@'));
+  const cleanEmail = isEmailLogin ? cleanRawIdentifier : '';
 
-  // Built-in default Master Admin override
+  // Built-in default Master Admin override (with robust trimming)
   if (
-    (cleanEmail === 'masteradmin@acquirehms.com' || rawIdentifier.toLowerCase() === 'master admin') &&
-    (password === 'Admin@2026' || password === 'admin123' || password === (ENV_ADMIN_PASSCODE || 'Admin@2026'))
+    (cleanEmail === 'masteradmin@acquirehms.com' || cleanRawIdentifier === 'master admin' || cleanRawIdentifier === 'masteradmin') &&
+    (cleanPassword === 'Admin@2026' || cleanPassword === 'admin123' || cleanPassword === String(ENV_ADMIN_PASSCODE || '').trim())
   ) {
     let adminUser = users.find(
-      (u) => (u.email === 'masteradmin@acquirehms.com' || u.role === 'admin')
+      (u) => String(u.email || '').trim().toLowerCase() === 'masteradmin@acquirehms.com' || u.role === 'admin'
     );
     if (!adminUser) {
       const { hash, salt } = hashPassword('Admin@2026');
