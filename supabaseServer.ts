@@ -74,6 +74,34 @@ export function getSupabasePublicServerClient(): SupabaseClient | null {
   return cachedPublicServerClient;
 }
 
+export function resolveSupabaseClientFromHeaders(reqHeaders?: any): SupabaseClient | null {
+  const urlHeader = reqHeaders?.['x-supabase-url'] || reqHeaders?.['X-Supabase-Url'];
+  const keyHeader = reqHeaders?.['x-supabase-anon-key'] || reqHeaders?.['X-Supabase-Anon-Key'];
+
+  const url = (
+    (Array.isArray(urlHeader) ? urlHeader[0] : urlHeader) ||
+    resolveSupabaseUrl()
+  ).trim();
+
+  const key = (
+    (Array.isArray(keyHeader) ? keyHeader[0] : keyHeader) ||
+    resolveSupabaseServiceKey() ||
+    resolveSupabaseAnonKey() ||
+    ''
+  ).trim();
+
+  if (!url || !key) {
+    return getSupabaseAdminClient() || getSupabasePublicServerClient();
+  }
+
+  return createClient(url, key, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+    },
+  });
+}
+
 export function createStatelessSupabaseAuthClient(preferServiceKey = false): SupabaseClient | null {
   const url = resolveSupabaseUrl();
   const key = preferServiceKey

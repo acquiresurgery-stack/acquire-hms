@@ -10,6 +10,7 @@ import {
   createSupabaseUserScopedClient,
   getSupabaseAdminClient,
   getSupabasePublicServerClient,
+  resolveSupabaseClientFromHeaders,
 } from './supabaseServer.ts';
 
 type UserRole = 'admin' | 'sales' | 'front_desk' | 'hospital_admin';
@@ -1731,13 +1732,13 @@ app.get('/api/auth/status', async (req, res) => {
   });
 });
 
-app.get('/api/auth/supabase-status', async (_req, res) => {
-  const client = supabaseAdmin || supabasePublic;
+app.get('/api/auth/supabase-status', async (req, res) => {
+  const client = resolveSupabaseClientFromHeaders(req.headers);
   if (!client) {
     return res.json({
       connected: false,
       profilesReady: false,
-      message: 'Supabase is not connected (missing URL or API key in Secrets).',
+      message: 'Supabase is not connected (missing URL or API key).',
     });
   }
 
