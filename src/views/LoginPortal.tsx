@@ -1,11 +1,14 @@
 import React, { useRef, useState } from 'react';
 import {
   AlertCircle,
+  CheckCircle2,
+  Database,
   Eye,
   EyeOff,
   Lock,
   Mail,
   Phone,
+  XCircle,
 } from 'lucide-react';
 import { type Hospital, type UserAccount } from '../types/hms';
 import { isValidPhoneNumber, normalizePhoneNumber } from '../utils/rbac';
@@ -41,8 +44,46 @@ export const LoginPortal: React.FC<LoginPortalProps> = ({
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [checkingSupabase, setCheckingSupabase] = useState(false);
+  const [supabaseStatus, setSupabaseStatus] = useState<{
+    connected: boolean;
+    profilesReady: boolean;
+    message: string;
+  } | null>(null);
 
   const passwordInputRef = useRef<HTMLInputElement>(null);
+
+  const handleCheckSupabase = async () => {
+    if (checkingSupabase) return;
+    setCheckingSupabase(true);
+    try {
+      const res = await apiFetch('/api/auth/supabase-status', { cache: 'no-store' });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data) {
+        setSupabaseStatus({
+          connected: false,
+          profilesReady: false,
+          message: 'Supabase is not connected.',
+        });
+        return;
+      }
+      setSupabaseStatus({
+        connected: Boolean(data.connected),
+        profilesReady: Boolean(data.profilesReady),
+        message:
+          String(data.message || '').trim() ||
+          (data.connected ? 'Supabase is connected.' : 'Supabase is not connected.'),
+      });
+    } catch {
+      setSupabaseStatus({
+        connected: false,
+        profilesReady: false,
+        message: 'Supabase is not connected.',
+      });
+    } finally {
+      setCheckingSupabase(false);
+    }
+  };
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -275,6 +316,42 @@ export const LoginPortal: React.FC<LoginPortalProps> = ({
                       {submitting ? 'Signing In...' : 'Sign In'}
                     </button>
                   </form>
+
+                  <div className="pt-2 border-t border-slate-100 space-y-2.5">
+                    <button
+                      type="button"
+                      onClick={handleCheckSupabase}
+                      disabled={checkingSupabase}
+                      className="w-full h-10 px-3.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-60 cursor-pointer"
+                    >
+                      <Database className="w-4 h-4 text-slate-500" />
+                      <span>
+                        {checkingSupabase ? 'Checking Supabase...' : 'Check Supabase Connection'}
+                      </span>
+                    </button>
+
+                    {supabaseStatus && (
+                      <div
+                        role="status"
+                        className={`p-3 rounded-lg border text-xs font-medium flex items-center gap-2 ${
+                          supabaseStatus.connected && supabaseStatus.profilesReady
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                            : supabaseStatus.connected
+                              ? 'bg-amber-50 border-amber-200 text-amber-900'
+                              : 'bg-rose-50 border-rose-200 text-rose-800'
+                        }`}
+                      >
+                        {supabaseStatus.connected && supabaseStatus.profilesReady ? (
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                        ) : supabaseStatus.connected ? (
+                          <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                        ) : (
+                          <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                        )}
+                        <span>{supabaseStatus.message}</span>
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
             </div>

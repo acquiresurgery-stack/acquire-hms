@@ -1721,6 +1721,52 @@ app.get('/api/auth/status', async (req, res) => {
   });
 });
 
+app.get('/api/auth/supabase-status', async (_req, res) => {
+  const client = supabaseAdmin || supabasePublic;
+  if (!client) {
+    return res.json({
+      connected: false,
+      profilesReady: false,
+      message: 'Supabase is not connected.',
+    });
+  }
+
+  try {
+    const { error } = await client
+      .from('hms_user_profiles')
+      .select('*', { count: 'exact', head: true });
+
+    if (!error) {
+      return res.json({
+        connected: true,
+        profilesReady: true,
+        message: 'Supabase is connected.',
+      });
+    }
+
+    const msg = String(error.message || '');
+    if (/fetch failed|enotfound|econnrefused|network|timeout/i.test(msg)) {
+      return res.json({
+        connected: false,
+        profilesReady: false,
+        message: 'Supabase is not connected.',
+      });
+    }
+
+    return res.json({
+      connected: true,
+      profilesReady: false,
+      message: 'Supabase connected, but hms_user_profiles could not be queried.',
+    });
+  } catch {
+    return res.json({
+      connected: false,
+      profilesReady: false,
+      message: 'Supabase is not connected.',
+    });
+  }
+});
+
 app.post('/api/auth/login', async (req, res) => {
   const modeParam = req.body?.mode === 'email' || req.body?.mode === 'phone' ? req.body.mode : null;
   const countryCode = String(req.body?.countryCode || '+91').trim() || '+91';
