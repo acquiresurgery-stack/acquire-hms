@@ -92,6 +92,11 @@ import {
   isAppointmentPendingArrivedUpdate,
   PENDING_ARRIVED_STATUS_OPTIONS,
   resolveRecordSource,
+  computeDashboardSummaryCards,
+  computeSourceReportSummary,
+  resolveAppointmentTreatmentName,
+  computeTreatmentReportSummary,
+  applyTreatmentReportPopupFilters,
 } from './hmsLogic';
 import {
   DEMO_PRIMARY_COMPLAINTS,
@@ -3626,3 +3631,301 @@ test('resolveRecordSource preserves original source across revisits and falls ba
   // Returns em-dash when genuinely unavailable
   assert.equal(resolveRecordSource(revisitAptNoSource, null, [revisitAptNoSource]), '—');
 });
+
+test('Master Admin hospital-wise reports strictly isolate counts, revenue, sources, and popups by hospitalId', () => {
+  const today = '2026-12-03';
+  const hospAApt1: Appointment = {
+    ...sampleAppointments[0],
+    id: 'ha-1',
+    hospitalId: 'hosp-alpha',
+    patientId: 'PID-A1',
+    patientName: 'Alpha Patient One',
+    patientMobile: '+91 9111111111',
+    appointmentDate: today,
+    bookingSource: 'Google / YouTube / Website',
+    status: 'Surgery Completed',
+    finalSurgeryAmount: 85000,
+    packageAmount: 80000,
+  };
+  const hospAApt2: Appointment = {
+    ...sampleAppointments[0],
+    id: 'ha-2',
+    hospitalId: 'hosp-alpha',
+    patientId: 'PID-A2',
+    patientName: 'Alpha Patient Two',
+    patientMobile: '+91 9222222222',
+    appointmentDate: today,
+    bookingSource: 'Hospital Billboards',
+    status: 'Package Proposal',
+    packageAmount: 45000,
+  };
+  const hospBApt1: Appointment = {
+    ...sampleAppointments[0],
+    id: 'hb-1',
+    hospitalId: 'hosp-beta',
+    patientId: 'PID-B1',
+    patientName: 'Beta Patient One',
+    patientMobile: '+91 9333333333',
+    appointmentDate: today,
+    bookingSource: 'FB / Insta / WhatsApp',
+    status: 'Surgery Completed',
+    finalSurgeryAmount: 120000,
+  };
+
+  const allApts = [hospAApt1, hospAApt2, hospBApt1];
+  const alphaOnly = allApts.filter((a) => a.hospitalId === 'hosp-alpha');
+  const betaOnly = allApts.filter((a) => a.hospitalId === 'hosp-beta');
+
+  // Alpha counts & revenue exclude Beta completely
+  const alphaCounts = getHospitalCardCounts(alphaOnly, today);
+  assert.equal(alphaCounts.today, 2);
+  assert.equal(alphaCounts['Surgery Completed'], 1);
+
+  const alphaSummary = computeDashboardSummaryCards(alphaOnly);
+  assert.equal(alphaSummary.surgeriesCompleted.totalAmount, 85000);
+  assert.equal(alphaSummary.surgeriesCompleted.onlineAmount, 85000);
+  assert.equal(alphaSummary.surgeriesCompleted.offlineAmount, 0);
+  assert.equal(alphaSummary.packageProposals.totalAmount, 125000);
+
+  const alphaSources = computeSourceReportSummary(alphaOnly);
+  assert.equal(alphaSources.totalOnline, 1);
+  assert.equal(alphaSources.totalOffline, 1);
+
+  const alphaMetrics = computeHospitalReportMetrics(alphaOnly);
+  assert.equal(alphaMetrics.totalRevenue, 85000);
+  assert.equal(alphaMetrics.completedRevenueCount, 1);
+
+  // Popup filter with scopedHospitalId prevents Beta records from appearing even if allApts is passed
+  const alphaPopup = applyReportPopupFilters(allApts, 'surgery_completed', {
+    scopedHospitalId: 'hosp-alpha',
+    allAppointments: allApts,
+    patients: [],
+    hospitals: sampleHospitals,
+  });
+  assert.deepEqual(
+    alphaPopup.map((a) => a.id),
+    ['ha-1']
+  );
+
+  // Beta report metrics are strictly Beta only
+  const betaMetrics = computeHospitalReportMetrics(betaOnly);
+  assert.equal(betaMetrics.totalRevenue, 120000);
+  assert.equal(betaMetrics.completedRevenueCount, 1);
+});
+
+test('Treatment-Wise Report groups by hospital treatments & primary complaint, enforces stage history and completed-only revenue, and matches popup records 1:1', () => {
+  const configuredTreatments = [
+    { id: 'trt-1', hospitalId: 'hosp-1', name: 'Laser Piles', department: 'Proctology' },
+    { id: 'trt-2', hospitalId: 'hosp-1', name: 'Laparoscopic Hernia', department: 'General Surgery' },
+    { id: 'trt-3', hospitalId: 'hosp-1', name: 'Gallbladder Stone', department: 'General Surgery' }, // newly added 0-count treatment
+    { id: 'trt-dup', hospitalId: 'hosp-1', name: 'Laser Piles', department: 'Proctology' }, // duplicate configured name should not duplicate card
+    { id: 'trt-other-hosp', hospitalId: 'hosp-2', name: 'Orthopedic Replacement', department: 'Orthopedics' }, // other hospital excluded
+  ];
+
+  // Apt 1: Strictly Scheduled (never arrived)
+  const aptScheduled: Appointment = {
+    ...sampleAppointments[0],
+    id: 'trt-apt-1',
+    hospitalId: 'hosp-1',
+    patientId: 'PID-T1',
+    patientName: 'Suresh Nair',
+    patientMobile: '+91 9000100001',
+    appointmentDate: '2026-12-01',
+    chiefComplaint: 'Laser Piles',
+    status: 'Scheduled',
+    confirmationStatus: 'Confirmed',
+    statusHistory: [{ status: 'Scheduled', timestamp: '2026-12-01T09:00:00Z', updatedBy: 'Sales', remarks: '' }],
+  };
+
+  // Apt 2: Progressed through full pipeline to Surgery Completed (must count in Arrived, Rec, Pkg, SurgSched, SurgComp, NOT Scheduled)
+  const aptCompleted: Appointment = {
+    ...sampleAppointments[0],
+    id: 'trt-apt-2',
+    hospitalId: 'hosp-1',
+    patientId: 'PID-T2',
+    patientName: 'Meera Iyer',
+    patientMobile: '+91 9000100002',
+    appointmentDate: '2026-12-02',
+    chiefComplaint: 'Laser Piles',
+    status: 'Surgery Completed',
+    packageAmount: 55000,
+    finalSurgeryAmount: 62000,
+    statusHistory: [
+      { status: 'Scheduled', timestamp: '2026-12-02T08:00:00Z', updatedBy: 'Sales', remarks: '' },
+      { status: 'Arrived', timestamp: '2026-12-02T09:30:00Z', updatedBy: 'Front Desk', remarks: '' },
+      { status: 'Surgery Recommended', timestamp: '2026-12-02T10:15:00Z', updatedBy: 'Doctor', remarks: '' },
+      { status: 'Package Proposal', packageAmount: 55000, timestamp: '2026-12-02T10:45:00Z', updatedBy: 'Hospital Admin', remarks: '' },
+      { status: 'Surgery Scheduled', timestamp: '2026-12-02T11:00:00Z', updatedBy: 'Hospital Admin', remarks: '' },
+      { status: 'Surgery Completed', timestamp: '2026-12-02T15:00:00Z', updatedBy: 'Hospital Admin', remarks: '' },
+    ],
+  };
+
+  // Apt 3: Revisit for same patient (PID-T2) at Package Proposal — revisit counts as separate visit; packageAmount excluded from Total Revenue
+  const aptRevisitPackage: Appointment = {
+    ...sampleAppointments[0],
+    id: 'trt-apt-3',
+    hospitalId: 'hosp-1',
+    patientId: 'PID-T2',
+    patientName: 'Meera Iyer',
+    patientMobile: '+91 9000100002',
+    appointmentDate: '2026-12-03',
+    chiefComplaint: 'Laser Piles',
+    visitType: 'Revisit',
+    status: 'Package Proposal',
+    packageAmount: 48000,
+    finalSurgeryAmount: 48000, // Even if finalSurgeryAmount was prefilled, Package Proposal status must NOT add to completed revenue
+    statusHistory: [
+      { status: 'Arrived', timestamp: '2026-12-03T09:00:00Z', updatedBy: 'Front Desk', remarks: '' },
+      { status: 'Surgery Recommended', timestamp: '2026-12-03T09:30:00Z', updatedBy: 'Doctor', remarks: '' },
+      { status: 'Package Proposal', timestamp: '2026-12-03T10:00:00Z', updatedBy: 'Hospital Admin', remarks: '' },
+    ],
+  };
+
+  // Apt 4: Surgery Cancelled after Surgery Scheduled — must NOT count in completed revenue, retains Arrived/Rec/Sched history
+  const aptCancelled: Appointment = {
+    ...sampleAppointments[0],
+    id: 'trt-apt-4',
+    hospitalId: 'hosp-1',
+    patientId: 'PID-T3',
+    patientName: 'Ramesh Rao',
+    patientMobile: '+91 9000100003',
+    appointmentDate: '2026-12-03',
+    chiefComplaint: 'Laparoscopic Hernia',
+    status: 'Surgery Cancelled',
+    packageAmount: 75000,
+    finalSurgeryAmount: 75000,
+    statusHistory: [
+      { status: 'Arrived', timestamp: '2026-12-03T08:30:00Z', updatedBy: 'Front Desk', remarks: '' },
+      { status: 'Surgery Recommended', timestamp: '2026-12-03T09:00:00Z', updatedBy: 'Doctor', remarks: '' },
+      { status: 'Surgery Scheduled', timestamp: '2026-12-03T09:30:00Z', updatedBy: 'Hospital Admin', remarks: '' },
+      { status: 'Surgery Cancelled', timestamp: '2026-12-03T11:00:00Z', updatedBy: 'Hospital Admin', remarks: '' },
+    ],
+  };
+
+  // Apt 5: Unconfigured treatment fallback via chiefComplaint -> extra bucket
+  const aptUnconfigured: Appointment = {
+    ...sampleAppointments[0],
+    id: 'trt-apt-5',
+    hospitalId: 'hosp-1',
+    patientId: 'PID-T4',
+    patientName: 'Ananya Verma',
+    patientMobile: '+91 9000100004',
+    appointmentDate: '2026-12-03',
+    chiefComplaint: 'Other',
+    surgeryName: 'Varicose Veins Laser',
+    status: 'Surgery Completed',
+    finalSurgeryAmount: 38000,
+    statusHistory: [
+      { status: 'Arrived', timestamp: '2026-12-03T09:00:00Z', updatedBy: 'Front Desk', remarks: '' },
+      { status: 'Surgery Completed', timestamp: '2026-12-03T14:00:00Z', updatedBy: 'Hospital Admin', remarks: '' },
+    ],
+  };
+
+  // Apt 6: Belongs to another hospital -> completely excluded
+  const aptOtherHospital: Appointment = {
+    ...sampleAppointments[0],
+    id: 'trt-apt-6',
+    hospitalId: 'hosp-2',
+    patientId: 'PID-T5',
+    patientName: 'Other Hospital Patient',
+    patientMobile: '+91 9000100005',
+    appointmentDate: '2026-12-03',
+    chiefComplaint: 'Laser Piles',
+    status: 'Surgery Completed',
+    finalSurgeryAmount: 99000,
+  };
+
+  const linkedPatients: Patient[] = [
+    {
+      id: 'pat-t4',
+      patientId: 'PID-T4',
+      name: 'Ananya Verma',
+      mobile: '+91 9000100004',
+      age: 42,
+      gender: 'Female',
+      address: '',
+      email: '',
+      bloodGroup: 'A+',
+      medicalHistory: '',
+      condition: '',
+    },
+  ];
+
+  // Fallback resolution check
+  assert.equal(resolveAppointmentTreatmentName(aptUnconfigured, linkedPatients[0]), 'Varicose Veins Laser');
+
+  const allDataset = [
+    aptScheduled,
+    aptCompleted,
+    aptRevisitPackage,
+    aptCancelled,
+    aptUnconfigured,
+    aptOtherHospital,
+  ];
+
+  const summary = computeTreatmentReportSummary(allDataset, configuredTreatments, 'hosp-1', linkedPatients);
+
+  // Should contain 3 unique configured treatments + 1 unconfigured recorded treatment = 4 (no duplicate Laser Piles, no hosp-2 treatment)
+  assert.equal(summary.treatments.length, 4);
+  assert.equal(summary.totalAppointments, 5);
+  assert.equal(summary.totalRevenue, 100000); // 62000 + 38000 (excludes 48000 pkg, 75000 cancelled, 99000 hosp-2)
+
+  const pilesCard = summary.treatments.find((t) => t.treatmentName === 'Laser Piles');
+  assert.ok(pilesCard);
+  assert.equal(pilesCard.totalVisits, 3); // Scheduled + Completed + Revisit
+  assert.equal(pilesCard.scheduledCount, 1);
+  assert.equal(pilesCard.arrivedCount, 2); // Completed + Revisit
+  assert.equal(pilesCard.surgeryRecommendedCount, 2);
+  assert.equal(pilesCard.packageProposalCount, 2);
+  assert.equal(pilesCard.surgeryScheduledCount, 1);
+  assert.equal(pilesCard.surgeryCompletedCount, 1);
+  assert.equal(pilesCard.totalRevenue, 62000);
+
+  const herniaCard = summary.treatments.find((t) => t.treatmentName === 'Laparoscopic Hernia');
+  assert.ok(herniaCard);
+  assert.equal(herniaCard.arrivedCount, 1);
+  assert.equal(herniaCard.surgeryScheduledCount, 1);
+  assert.equal(herniaCard.surgeryCompletedCount, 0);
+  assert.equal(herniaCard.totalRevenue, 0);
+
+  const zeroCard = summary.treatments.find((t) => t.treatmentName === 'Gallbladder Stone');
+  assert.ok(zeroCard);
+  assert.equal(zeroCard.totalVisits, 0);
+  assert.equal(zeroCard.totalRevenue, 0);
+
+  // Date range integration updates counts and revenue
+  const rangedApts = filterAppointmentsByDateRange(allDataset, '2026-12-03', '2026-12-03');
+  const rangedSummary = computeTreatmentReportSummary(rangedApts, configuredTreatments, 'hosp-1', linkedPatients);
+  const rangedPiles = rangedSummary.treatments.find((t) => t.treatmentName === 'Laser Piles');
+  assert.ok(rangedPiles);
+  assert.equal(rangedPiles.totalVisits, 1); // Only aptRevisitPackage on Dec 3
+  assert.equal(rangedPiles.totalRevenue, 0);
+
+  // Popup filter parity check: card stage count matches popup records 1:1
+  const popupArrivedPiles = applyTreatmentReportPopupFilters(pilesCard.appointments, {
+    metricFilter: 'arrived',
+    scopedHospitalId: 'hosp-1',
+    allAppointments: allDataset,
+    patients: linkedPatients,
+    hospitals: sampleHospitals,
+  });
+  assert.equal(popupArrivedPiles.length, pilesCard.arrivedCount);
+  assert.deepEqual(
+    popupArrivedPiles.map((a) => a.id),
+    ['trt-apt-2', 'trt-apt-3']
+  );
+
+  // Popup additional date filter + clearing additional filter still preserves treatment scope (only Laser Piles records)
+  const popupDateFiltered = applyTreatmentReportPopupFilters(pilesCard.appointments, {
+    metricFilter: 'all',
+    startDate: '2026-12-02',
+    endDate: '2026-12-02',
+    scopedHospitalId: 'hosp-1',
+  });
+  assert.deepEqual(
+    popupDateFiltered.map((a) => a.id),
+    ['trt-apt-2']
+  );
+});
+
+

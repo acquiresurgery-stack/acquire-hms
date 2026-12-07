@@ -212,6 +212,7 @@ export default function App() {
   const [editTargetAppointment, setEditTargetAppointment] = useState<Appointment | null>(null);
   const [editTargetPatient, setEditTargetPatient] = useState<Patient | null>(null);
   const [registryRefreshKey, setRegistryRefreshKey] = useState(0);
+  const [reportsTriggerKey, setReportsTriggerKey] = useState(0);
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
   const [selectedPatientHistory, setSelectedPatientHistory] = useState<Patient | null>(null);
   const [historyOverrideAppointments, setHistoryOverrideAppointments] = useState<
@@ -543,6 +544,9 @@ export default function App() {
         return;
       }
       setAdminTab(tab);
+      if (tab === 'reports') {
+        setReportsTriggerKey((k) => k + 1);
+      }
       const nextPath = `/admin/${tab}`;
       if (window.location.pathname !== nextPath) {
         window.history.pushState(null, '', nextPath);
@@ -1385,6 +1389,7 @@ export default function App() {
               onRefreshData={() => fetchAllData(false)}
               onNotify={notify}
               onRevisitArrived={openRevisitArrivedForPatient}
+              reportsTriggerKey={reportsTriggerKey}
             />
           ) : (
             selectedHospital && (

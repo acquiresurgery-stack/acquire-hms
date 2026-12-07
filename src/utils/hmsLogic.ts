@@ -4563,6 +4563,312 @@ export function computePendingArrivalTasks(
   return tasks;
 }
 
+export type TreatmentMetricFilter =
+  | 'all'
+  | 'scheduled'
+  | 'arrived'
+  | 'surgery_recommended'
+  | 'package_proposal'
+  | 'surgery_scheduled'
+  | 'surgery_completed';
+
+export interface TreatmentReportItem {
+  key: string;
+  treatmentName: string;
+  department?: string;
+  isConfigured: boolean;
+  totalVisits: number;
+  scheduledCount: number;
+  arrivedCount: number;
+  surgeryRecommendedCount: number;
+  packageProposalCount: number;
+  surgeryScheduledCount: number;
+  surgeryCompletedCount: number;
+  totalRevenue: number;
+  appointments: Appointment[];
+}
+
+export interface TreatmentReportSummary {
+  treatments: TreatmentReportItem[];
+  totalRevenue: number;
+  totalAppointments: number;
+}
+
+export function resolveAppointmentTreatmentName(
+  apt: Appointment,
+  patient?: Patient | null
+): string {
+  const chief = String(apt.chiefComplaint || '').trim();
+  if (chief && chief.toLowerCase() !== 'other') {
+    return chief;
+  }
+  const patCond = String(patient?.condition || '').trim();
+  if (patCond && patCond.toLowerCase() !== 'other') {
+    return patCond;
+  }
+  const surg = String(apt.surgeryName || '').trim();
+  if (surg && surg.toLowerCase() !== 'other') {
+    return surg;
+  }
+  if (chief) {
+    return chief;
+  }
+  return 'Unspecified';
+}
+
+export function matchesTreatmentMetricFilter(
+  apt: Appointment,
+  metricFilter: TreatmentMetricFilter
+): boolean {
+  switch (metricFilter) {
+    case 'all':
+      return true;
+    case 'scheduled':
+      return isStrictScheduledAppointment(apt);
+    case 'arrived':
+      return hasAppointmentReachedArrived(apt);
+    case 'surgery_recommended':
+      return hasAppointmentReachedStage(apt, 'Surgery Recommended');
+    case 'package_proposal':
+      return hasAppointmentReachedStage(apt, 'Package Proposal');
+    case 'surgery_scheduled':
+      return hasAppointmentReachedStage(apt, 'Surgery Scheduled');
+    case 'surgery_completed':
+      return hasAppointmentReachedStage(apt, 'Surgery Completed');
+    default:
+      return true;
+  }
+}
+
+export function computeTreatmentReportSummary(
+  appointments: Appointment[],
+  configuredTreatments: HospitalTreatment[] = [],
+  hospitalId = '',
+  patients: Patient[] = []
+): TreatmentReportSummary {
+  const uniqueAppointments = deduplicateAppointmentsById(appointments).filter((apt) =>
+    hospitalId ? apt.hospitalId === hospitalId : true
+  );
+
+  const rawConfigured = configuredTreatments.filter(
+    (t) =>
+      Boolean(t && String(t.name || '').trim()) &&
+      (!hospitalId || !t.hospitalId || t.hospitalId === hospitalId)
+  );
+
+  // Deduplicate exact (name, department) entries first so identical entries don't trigger department suffixing
+  const seenConfiguredPairs = new Set<string>();
+  const scopedConfigured: HospitalTreatment[] = [];
+  for (const t of rawConfigured) {
+    const cleanName = t.name.trim().toLowerCase();
+    const cleanDept = String(t.department || '').trim().toLowerCase();
+    const pairKey = `${cleanName}::${cleanDept}`;
+    if (seenConfiguredPairs.has(pairKey)) continue;
+    seenConfiguredPairs.add(pairKey);
+    scopedConfigured.push(t);
+  }
+
+  const nameCounts = new Map<string, number>();
+  for (const t of scopedConfigured) {
+    const k = t.name.trim().toLowerCase();
+    nameCounts.set(k, (nameCounts.get(k) || 0) + 1);
+  }
+
+  interface Bucket {
+    key: string;
+    treatmentName: string;
+    baseNameLower: string;
+    department?: string;
+    isConfigured: boolean;
+    appointments: Appointment[];
+  }
+
+  const buckets: Bucket[] = [];
+  const bucketByKey = new Map<string, Bucket>();
+  const bucketsByBaseName = new Map<string, Bucket[]>();
+
+  for (const t of scopedConfigured) {
+    const cleanName = t.name.trim();
+    const cleanDept = String(t.department || '').trim();
+    const isDuplicateName = (nameCounts.get(cleanName.toLowerCase()) || 0) > 1;
+    const displayName = isDuplicateName && cleanDept ? `${cleanName} (${cleanDept})` : cleanName;
+    const key = displayName.toLowerCase();
+    if (bucketByKey.has(key)) continue;
+
+    const bucket: Bucket = {
+      key,
+      treatmentName: displayName,
+      baseNameLower: cleanName.toLowerCase(),
+      department: cleanDept || undefined,
+      isConfigured: true,
+      appointments: [],
+    };
+    buckets.push(bucket);
+    bucketByKey.set(key, bucket);
+    const list = bucketsByBaseName.get(bucket.baseNameLower) || [];
+    list.push(bucket);
+    bucketsByBaseName.set(bucket.baseNameLower, list);
+  }
+
+  for (const apt of uniqueAppointments) {
+    const linkedPat = findPatientForAppointment(apt, patients);
+    const resolvedName = resolveAppointmentTreatmentName(apt, linkedPat);
+    const resolvedLower = resolvedName.toLowerCase();
+
+    let targetBucket = bucketByKey.get(resolvedLower);
+    if (!targetBucket) {
+      const baseCandidates = bucketsByBaseName.get(resolvedLower);
+      if (baseCandidates && baseCandidates.length === 1) {
+        targetBucket = baseCandidates[0];
+      } else if (baseCandidates && baseCandidates.length > 1) {
+        const aptDept = String(apt.department || '').trim().toLowerCase();
+        targetBucket =
+          baseCandidates.find(
+            (b) => b.department && b.department.toLowerCase() === aptDept
+          ) || baseCandidates[0];
+      }
+    }
+
+    if (!targetBucket) {
+      targetBucket = {
+        key: resolvedLower,
+        treatmentName: resolvedName,
+        baseNameLower: resolvedLower,
+        isConfigured: false,
+        appointments: [],
+      };
+      buckets.push(targetBucket);
+      bucketByKey.set(resolvedLower, targetBucket);
+      const list = bucketsByBaseName.get(resolvedLower) || [];
+      list.push(targetBucket);
+      bucketsByBaseName.set(resolvedLower, list);
+    }
+
+    targetBucket.appointments.push(apt);
+  }
+
+  const items: TreatmentReportItem[] = buckets.map((bucket) => {
+    const groupApts = deduplicateAppointmentsById(bucket.appointments);
+    let scheduledCount = 0;
+    let arrivedCount = 0;
+    let surgeryRecommendedCount = 0;
+    let packageProposalCount = 0;
+    let surgeryScheduledCount = 0;
+    let surgeryCompletedCount = 0;
+
+    for (const apt of groupApts) {
+      if (matchesTreatmentMetricFilter(apt, 'scheduled')) scheduledCount += 1;
+      if (matchesTreatmentMetricFilter(apt, 'arrived')) arrivedCount += 1;
+      if (matchesTreatmentMetricFilter(apt, 'surgery_recommended')) surgeryRecommendedCount += 1;
+      if (matchesTreatmentMetricFilter(apt, 'package_proposal')) packageProposalCount += 1;
+      if (matchesTreatmentMetricFilter(apt, 'surgery_scheduled')) surgeryScheduledCount += 1;
+      if (matchesTreatmentMetricFilter(apt, 'surgery_completed')) surgeryCompletedCount += 1;
+    }
+
+    const { totalRevenue } = computeCompletedSurgeryRevenue(groupApts);
+
+    return {
+      key: bucket.key,
+      treatmentName: bucket.treatmentName,
+      department: bucket.department,
+      isConfigured: bucket.isConfigured,
+      totalVisits: groupApts.length,
+      scheduledCount,
+      arrivedCount,
+      surgeryRecommendedCount,
+      packageProposalCount,
+      surgeryScheduledCount,
+      surgeryCompletedCount,
+      totalRevenue,
+      appointments: groupApts,
+    };
+  });
+
+  items.sort((a, b) => {
+    if (a.isConfigured !== b.isConfigured) return a.isConfigured ? -1 : 1;
+    if (b.totalVisits !== a.totalVisits) return b.totalVisits - a.totalVisits;
+    return a.treatmentName.localeCompare(b.treatmentName);
+  });
+
+  const { totalRevenue } = computeCompletedSurgeryRevenue(uniqueAppointments);
+  return {
+    treatments: items,
+    totalRevenue,
+    totalAppointments: uniqueAppointments.length,
+  };
+}
+
+export interface TreatmentReportPopupFilterOptions {
+  metricFilter?: TreatmentMetricFilter;
+  searchTerm?: string;
+  startDate?: string;
+  endDate?: string;
+  scopedHospitalId?: string;
+  viewerRole?: string;
+  allAppointments?: Appointment[];
+  patients?: Patient[];
+  hospitals?: Hospital[];
+}
+
+export function applyTreatmentReportPopupFilters(
+  treatmentAppointments: Appointment[],
+  options: TreatmentReportPopupFilterOptions = {}
+): Appointment[] {
+  const uniqueAppointments = deduplicateAppointmentsById(treatmentAppointments);
+  const allAptsForContext = options.allAppointments || uniqueAppointments;
+  const patients = options.patients || [];
+  const hospitals = options.hospitals || [];
+  const metricFilter = options.metricFilter || 'all';
+  const q = String(options.searchTerm || '').trim().toLowerCase();
+
+  return uniqueAppointments.filter((apt) => {
+    if (options.scopedHospitalId && apt.hospitalId !== options.scopedHospitalId) {
+      return false;
+    }
+
+    if (!matchesTreatmentMetricFilter(apt, metricFilter)) {
+      return false;
+    }
+
+    if (options.startDate && apt.appointmentDate < options.startDate) {
+      return false;
+    }
+
+    if (options.endDate && apt.appointmentDate > options.endDate) {
+      return false;
+    }
+
+    if (q) {
+      const linkedPat = findPatientForAppointment(apt, patients);
+      const bookedBy = formatBookedByDisplay(
+        apt,
+        allAptsForContext,
+        hospitals,
+        linkedPat,
+        options.viewerRole
+      );
+      const resolvedTreatment = resolveAppointmentTreatmentName(apt, linkedPat);
+      const haystacks = [
+        apt.patientName,
+        apt.patientMobile,
+        bookedBy,
+        resolvedTreatment,
+        apt.chiefComplaint,
+        apt.surgeryName,
+        apt.bookingSource,
+        apt.status,
+        apt.doctorName,
+      ];
+      if (!haystacks.some((val) => String(val || '').toLowerCase().includes(q))) {
+        return false;
+      }
+    }
+
+    return true;
+  });
+}
+
+
 
 
 

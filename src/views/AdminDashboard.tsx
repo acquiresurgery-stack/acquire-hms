@@ -59,7 +59,7 @@ import { OverviewCardModal } from '../components/modals/OverviewCardModal';
 import { AppointmentTable } from '../components/AppointmentTable';
 import { PatientsDirectoryView } from './PatientsDirectoryView';
 import { DoctorsDirectoryView } from './DoctorsDirectoryView';
-import { ReportsView } from './ReportsView';
+import { MasterAdminReportsView } from './MasterAdminReportsView';
 import { AdminArrivedPatientsView } from './AdminArrivedPatientsView';
 import { AdminGlobalPatientRegistryView } from './AdminGlobalPatientRegistryView';
 import { HospitalStaffManagementView } from './HospitalStaffManagementView';
@@ -108,6 +108,7 @@ interface AdminDashboardProps {
   onEditFollowUp?: (apt: Appointment) => void;
   onCompleteFollowUp?: (apt: Appointment) => void;
   onRevisitArrived?: (row: MasterAdminPatientRow) => void;
+  reportsTriggerKey?: number;
 }
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
@@ -148,6 +149,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onEditFollowUp,
   onCompleteFollowUp,
   onRevisitArrived,
+  reportsTriggerKey = 0,
 }) => {
   const [hospSearch, setHospSearch] = useState('');
   const [hospStatusFilter, setHospStatusFilter] = useState('All');
@@ -700,7 +702,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           patients={patients}
           loading={loading}
           onBookAppointment={() => onOpenBooking()}
-          onOpenRevisitSearch={() => onOpenRevisitSearch?.()}
           onViewDetails={onViewAppointmentDetails}
           onEditAppointment={onEditAppointment}
           onViewPatientHistory={(pat) => onViewPatientHistory(pat)}
@@ -708,7 +709,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           onRescheduleAppointment={onRescheduleAppointment}
           onUpdateStatus={onOpenStatusModal}
           onCancelAppointment={onCancelAppointment}
-          onOpenPendingFollowUps={() => onChangeTab('pending-followups')}
           onAddFollowUp={onAddFollowUp}
         />
       );
@@ -849,16 +849,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   }
 
   return (
-    <ReportsView
-      appointments={appointments}
+    <MasterAdminReportsView
+      currentUser={currentUser}
       hospitals={hospitals}
       doctors={doctors}
       patients={patients}
-      isAdmin={true}
-      currentUserRole={currentUser.role}
+      appointments={appointments}
+      loading={loading}
+      selectorTriggerKey={reportsTriggerKey}
       onExportCSV={onExportCSV}
       onRefreshData={onRefreshData}
-      onViewDetails={onViewAppointmentDetails}
+      onViewAppointmentDetails={onViewAppointmentDetails}
     />
   );
 };

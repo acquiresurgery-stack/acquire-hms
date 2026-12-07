@@ -1,7 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
   Search,
-  Plus,
   RotateCcw,
   Eye,
   Pencil,
@@ -13,23 +12,18 @@ import {
   Calendar,
   Building2,
   Check,
-  AlertTriangle,
-  Clock,
   PlusCircle,
-  ArrowRight,
 } from 'lucide-react';
 import type {
   Appointment,
   DateRangePreset,
   Hospital,
   Patient,
-  SalesFollowUpCategory,
   UserAccount,
   VisitType,
 } from '../types/hms';
 import {
   FRONT_DESK_STAGE_STATUS_OPTIONS,
-  computeSalesFollowUpSummary,
   filterAppointments,
   getActualAppointmentStatus,
   getAppointmentVisitType,
@@ -72,7 +66,6 @@ interface SalesAppointmentsViewProps {
   patients: Patient[];
   loading: boolean;
   onBookAppointment: () => void;
-  onOpenRevisitSearch: () => void;
   onViewDetails: (apt: Appointment) => void;
   onEditAppointment?: (apt: Appointment) => void;
   onViewPatientHistory: (patient: Patient | null) => void;
@@ -80,7 +73,6 @@ interface SalesAppointmentsViewProps {
   onRescheduleAppointment?: (apt: Appointment) => void;
   onUpdateStatus: (apt: Appointment) => void;
   onCancelAppointment: (apt: Appointment) => void;
-  onOpenPendingFollowUps?: (category?: SalesFollowUpCategory | 'all') => void;
   onAddFollowUp?: (apt: Appointment) => void;
 }
 
@@ -91,7 +83,6 @@ export const SalesAppointmentsView: React.FC<SalesAppointmentsViewProps> = ({
   patients,
   loading,
   onBookAppointment,
-  onOpenRevisitSearch,
   onViewDetails,
   onEditAppointment,
   onViewPatientHistory,
@@ -99,7 +90,6 @@ export const SalesAppointmentsView: React.FC<SalesAppointmentsViewProps> = ({
   onRescheduleAppointment,
   onUpdateStatus,
   onCancelAppointment,
-  onOpenPendingFollowUps,
   onAddFollowUp,
 }) => {
   const [now, setNow] = useState<Date>(() => new Date());
@@ -141,11 +131,6 @@ export const SalesAppointmentsView: React.FC<SalesAppointmentsViewProps> = ({
         draftCustomEndDate
       ),
     [draftDatePreset, todayDate, draftCustomStartDate, draftCustomEndDate]
-  );
-
-  const followUpSummary = useMemo(
-    () => computeSalesFollowUpSummary(appointments, todayDate, now),
-    [appointments, todayDate, now]
   );
 
   const filtered = useMemo(() => {
@@ -273,200 +258,6 @@ export const SalesAppointmentsView: React.FC<SalesAppointmentsViewProps> = ({
 
   return (
     <div className="bg-white border border-slate-200/90 rounded-xl shadow-[0_1px_3px_rgba(15,23,42,0.04)] overflow-hidden">
-      {/* Top Section Header with Primary Sales Actions */}
-      <div className="p-4 sm:px-5 border-b border-slate-200 bg-white flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div>
-          <h2 className="font-display text-base font-bold text-slate-900">
-            My Sales Appointments & Leads
-          </h2>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Track every booking, revisit, hospital arrival, and surgical stage across all your
-            assigned leads ({filtered.length}{' '}
-            {filtered.length === 1 ? 'record' : 'records'}).
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          <button
-            type="button"
-            onClick={onOpenRevisitSearch}
-            data-testid="sales-revisit-search-button"
-            className="h-10 inline-flex items-center gap-1.5 px-3.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
-          >
-            <RotateCcw className="w-3.5 h-3.5 text-blue-600" />
-            <span>Search Existing Patient / Revisit</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onBookAppointment}
-            data-testid="sales-book-appointment-button"
-            className="h-10 inline-flex items-center gap-1.5 px-4 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg shadow-xs transition-colors whitespace-nowrap cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Book Appointment</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Pending Follow-Ups Summary Cards */}
-      {onOpenPendingFollowUps && (
-        <div className="p-4 sm:px-5 border-b border-slate-200 bg-slate-50/60">
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 mb-3">
-            <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-lg bg-blue-50 border border-blue-100 text-blue-600 flex items-center justify-center shrink-0">
-                <CalendarClock className="w-4 h-4" />
-              </div>
-              <div>
-                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800">
-                  Pending Follow-Up Priority Tracker
-                </h3>
-                <p className="text-[11.5px] text-slate-500">
-                  Real-time patient follow-ups requiring callback, confirmation, or clinical counseling.
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => onOpenPendingFollowUps('all')}
-              className="h-9 inline-flex items-center gap-1.5 px-3 rounded-lg text-xs font-semibold text-blue-700 bg-white border border-blue-200 hover:border-blue-400 hover:bg-blue-50 transition-colors self-start lg:self-auto cursor-pointer whitespace-nowrap"
-            >
-              <span>View All Pending Follow-Ups</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3.5">
-            {/* Total Pending Card */}
-            <button
-              type="button"
-              onClick={() => onOpenPendingFollowUps('all')}
-              data-testid="sales-pending-followups-indicator"
-              className="group text-left p-3 sm:p-3.5 rounded-xl bg-white border border-slate-200/90 hover:border-blue-400 hover:shadow-xs transition-all cursor-pointer"
-            >
-              <div className="flex items-center justify-between gap-1 mb-1">
-                <span className="text-[11px] font-semibold text-slate-500">Total Pending</span>
-                <span className="w-2 h-2 rounded-full bg-blue-500" />
-              </div>
-              <div className="flex items-baseline gap-2">
-                <span
-                  data-testid="sales-pending-followups-count"
-                  className="font-mono text-xl sm:text-2xl font-extrabold text-slate-900 tabular-nums"
-                >
-                  {followUpSummary.totalPending}
-                </span>
-                <span className="text-[11px] text-blue-600 group-hover:underline">View queue →</span>
-              </div>
-            </button>
-
-            {/* Overdue Card */}
-            <button
-              type="button"
-              onClick={() => onOpenPendingFollowUps('overdue')}
-              data-testid="sales-overdue-followups-indicator"
-              className={`group text-left p-3 sm:p-3.5 rounded-xl border transition-all cursor-pointer ${
-                followUpSummary.overdue > 0
-                  ? 'bg-rose-50/70 border-rose-300 hover:border-rose-500 hover:bg-rose-100/60 shadow-xs'
-                  : 'bg-white border-slate-200/90 hover:border-rose-300'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-1 mb-1">
-                <span
-                  className={`text-[11px] font-semibold flex items-center gap-1 ${
-                    followUpSummary.overdue > 0 ? 'text-rose-800' : 'text-slate-500'
-                  }`}
-                >
-                  <AlertTriangle
-                    className={`w-3.5 h-3.5 ${
-                      followUpSummary.overdue > 0 ? 'text-rose-600' : 'text-slate-400'
-                    }`}
-                  />
-                  Overdue
-                </span>
-                {followUpSummary.overdue > 0 && (
-                  <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-600 text-white">
-                    Action Required
-                  </span>
-                )}
-              </div>
-              <div className="flex items-baseline gap-2">
-                <span
-                  className={`font-mono text-xl sm:text-2xl font-extrabold tabular-nums ${
-                    followUpSummary.overdue > 0 ? 'text-rose-700' : 'text-slate-700'
-                  }`}
-                >
-                  {followUpSummary.overdue}
-                </span>
-                <span className="text-[11px] text-rose-600 group-hover:underline">
-                  {followUpSummary.overdue > 0 ? 'Resolve now →' : 'Clear'}
-                </span>
-              </div>
-            </button>
-
-            {/* Today Card */}
-            <button
-              type="button"
-              onClick={() => onOpenPendingFollowUps('today')}
-              data-testid="sales-today-followups-indicator"
-              className={`group text-left p-3 sm:p-3.5 rounded-xl border transition-all cursor-pointer ${
-                followUpSummary.today > 0
-                  ? 'bg-amber-50/70 border-amber-300 hover:border-amber-500 hover:bg-amber-100/60 shadow-xs'
-                  : 'bg-white border-slate-200/90 hover:border-amber-300'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-1 mb-1">
-                <span
-                  className={`text-[11px] font-semibold flex items-center gap-1 ${
-                    followUpSummary.today > 0 ? 'text-amber-900' : 'text-slate-500'
-                  }`}
-                >
-                  <Clock
-                    className={`w-3.5 h-3.5 ${
-                      followUpSummary.today > 0 ? 'text-amber-600' : 'text-slate-400'
-                    }`}
-                  />
-                  Due Today
-                </span>
-                {followUpSummary.today > 0 && (
-                  <span className="w-2 h-2 rounded-full bg-amber-500" />
-                )}
-              </div>
-              <div className="flex items-baseline gap-2">
-                <span
-                  className={`font-mono text-xl sm:text-2xl font-extrabold tabular-nums ${
-                    followUpSummary.today > 0 ? 'text-amber-900' : 'text-slate-700'
-                  }`}
-                >
-                  {followUpSummary.today}
-                </span>
-                <span className="text-[11px] text-amber-700 group-hover:underline">Today's calls →</span>
-              </div>
-            </button>
-
-            {/* Upcoming Card */}
-            <button
-              type="button"
-              onClick={() => onOpenPendingFollowUps('upcoming')}
-              className="group text-left p-3 sm:p-3.5 rounded-xl bg-white border border-slate-200/90 hover:border-teal-400 hover:shadow-xs transition-all cursor-pointer"
-            >
-              <div className="flex items-center justify-between gap-1 mb-1">
-                <span className="text-[11px] font-semibold text-slate-500 flex items-center gap-1">
-                  <Calendar className="w-3.5 h-3.5 text-teal-600" />
-                  Upcoming
-                </span>
-                <span className="w-2 h-2 rounded-full bg-teal-500" />
-              </div>
-              <div className="flex items-baseline gap-2">
-                <span className="font-mono text-xl sm:text-2xl font-extrabold text-teal-900 tabular-nums">
-                  {followUpSummary.upcoming}
-                </span>
-                <span className="text-[11px] text-teal-700 group-hover:underline">Scheduled →</span>
-              </div>
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* Search & Unified Filter Toolbar */}
       <div className="p-4 sm:px-5 border-b border-slate-200 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="relative flex-1 min-w-0 max-w-md">
