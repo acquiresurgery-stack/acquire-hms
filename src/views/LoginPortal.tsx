@@ -21,7 +21,7 @@ import {
   setSupabaseAnonKeyStorage,
 } from '../utils/api';
 import { AcquireLogo } from '../components/AcquireLogo';
-import { resetSupabaseClient } from '../utils/supabaseClient';
+import { getSupabaseClient, resetSupabaseClient } from '../utils/supabaseClient';
 import healthcareBackdropImg from '../assets/images/hms_login_healthcare_backdrop_1796204966970.jpg';
 
 interface LoginPortalProps {
@@ -180,7 +180,24 @@ export const LoginPortal: React.FC<LoginPortalProps> = ({
     if (checkingSupabase) return;
     setCheckingSupabase(true);
     try {
-      const res = await apiFetch('/api/auth/supabase-status', { cache: 'no-store' });
+      const headers: Record<string, string> = {};
+      try {
+        const supaClient = getSupabaseClient();
+        if (supaClient) {
+          const { data: sessionData } = await supaClient.auth.getSession();
+          const accessToken = sessionData?.session?.access_token;
+          if (accessToken) {
+            headers['X-Supabase-Access-Token'] = accessToken;
+          }
+        }
+      } catch {
+        // Proceed with unauthenticated connectivity check if no browser session exists
+      }
+
+      const res = await apiFetch('/api/auth/supabase-status', {
+        cache: 'no-store',
+        headers,
+      });
       const data = await res.json().catch(() => null);
       if (res.ok && data && typeof data.connected === 'boolean') {
         setSupabaseStatus({

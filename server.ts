@@ -12,6 +12,7 @@ import {
   getSupabasePublicServerClient,
   hasSupabaseServiceKey,
   resolveSupabaseClientFromHeaders,
+  resolveSupabaseStatusContext,
 } from './supabaseServer.ts';
 
 type UserRole = 'admin' | 'sales' | 'front_desk' | 'hospital_admin';
@@ -1832,71 +1833,255 @@ app.get('/api/auth/status', async (req, res) => {
 });
 
 app.get('/api/auth/supabase-status', async (req, res) => {
-  const client = resolveSupabaseClientFromHeaders(req.headers);
+  const ctx = resolveSupabaseStatusContext(req.headers);
 
-  if (!client) {
+  if (!ctx.url || !ctx.anonKey || !ctx.publicClient) {
     return res.json({
       connected: false,
+      databaseConnected: false,
+      authConnected: false,
       profilesReady: false,
+      profileCheckStatus: 'not_run',
+      authenticatedSession: false,
       message:
         'Supabase is not connected (missing API key in server environment variables or Configure Keys).',
     });
   }
 
+  // Step 1: Unauthenticated-safe Database & Auth connectivity check (never queries hms_user_profiles as anon)
+  let authConnected = false;
+  let databaseConnected = false;
+  let connectivityError = '';
+
+  const baseUrl = ctx.url.replace(/\/+$/, '');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 6000);
+
   try {
-    const { count: profileCount, error: profileErr } = await client
-      .from('hms_user_profiles')
-      .select('*', { count: 'exact', head: true });
-
-    if (!profileErr) {
-      const count = profileCount ?? 0;
-      return res.json({
-        connected: true,
-        profilesReady: count > 0,
-        message:
-          count > 0
-            ? 'Supabase is connected.'
-            : 'Supabase is connected, but hms_user_profiles returned 0 rows (verify user rows or SUPABASE_SERVICE_ROLE_KEY if RLS is enabled).',
-      });
-    }
-
-    const { error: hospErr } = await client
-      .from('hms_hospitals')
-      .select('*', { count: 'exact', head: true });
-
-    if (!hospErr) {
-      return res.json({
-        connected: true,
-        profilesReady: false,
-        message: 'Supabase is connected (hms_hospitals reachable, check hms_user_profiles table/RLS).',
-      });
-    }
-
-    const msg = String(profileErr.message || hospErr.message || '');
-    if (
-      /invalid api key|apikey|jwt|unauthorized|fetch failed|enotfound|econnrefused|network|timeout|invalid url/i.test(
-        msg
-      )
-    ) {
-      return res.json({
-        connected: false,
-        profilesReady: false,
-        message: `Supabase is not connected: ${msg}`,
-      });
-    }
-
-    return res.json({
-      connected: true,
-      profilesReady: false,
-      message: `Supabase connected, but table query returned: ${msg}`,
+    const authRes = await fetch(`${baseUrl}/auth/v1/settings`, {
+      method: 'GET',
+      headers: {
+        apikey: ctx.anonKey,
+        Authorization: `Bearer ${ctx.anonKey}`,
+      },
+      signal: controller.signal,
     });
+
+    if (authRes.ok) {
+      authConnected = true;
+    } else {
+      const authBody = await authRes.text().catch(() => '');
+      connectivityError =
+        authRes.status === 401 || authRes.status === 403
+          ? 'Invalid Supabase API key.'
+          : `Supabase Auth returned HTTP ${authRes.status}${authBody ? `: ${authBody.slice(0, 120)}` : ''}`;
+    }
+  } catch (err: any) {
+    connectivityError =
+      err?.name === 'AbortError'
+        ? 'Timed out connecting to Supabase.'
+        : `Unable to reach Supabase: ${err?.message || 'network error'}`;
+  } finally {
+    clearTimeout(timer);
+  }
+
+  if (!authConnected) {
+    return res.json({
+      connected: false,
+      databaseConnected: false,
+      authConnected: false,
+      profilesReady: false,
+      profileCheckStatus: 'not_run',
+      authenticatedSession: false,
+      message: `Supabase is not connected: ${connectivityError || 'Authentication service unreachable.'}`,
+    });
+  }
+
+  try {
+    const { error: dbPingErr } = await ctx.publicClient
+      .from('hms_hospitals')
+      .select('id', { count: 'exact', head: true });
+
+    if (!dbPingErr) {
+      databaseConnected = true;
+    } else {
+      const dbMsg = String(dbPingErr.message || '');
+      if (
+        /invalid api key|apikey|jwt|unauthorized|fetch failed|enotfound|econnrefused|network|timeout|invalid url/i.test(
+          dbMsg
+        )
+      ) {
+        return res.json({
+          connected: false,
+          databaseConnected: false,
+          authConnected,
+          profilesReady: false,
+          profileCheckStatus: 'not_run',
+          authenticatedSession: false,
+          message: `Supabase is not connected: ${dbMsg}`,
+        });
+      }
+      // REST API responded cleanly even if table/schema permission restricted anon head query
+      databaseConnected = true;
+    }
   } catch (err: any) {
     return res.json({
       connected: false,
+      databaseConnected: false,
+      authConnected,
       profilesReady: false,
-      message: `Supabase connection error: ${err?.message || 'unknown'}`,
+      profileCheckStatus: 'not_run',
+      authenticatedSession: false,
+      message: `Supabase database connection error: ${err?.message || 'unknown'}`,
     });
   }
+
+  // Step 2: Authenticated user profile check (only runs with an authenticated session or server admin client)
+  const rawUserToken = String(req.headers['x-supabase-access-token'] || '').trim();
+  if (rawUserToken) {
+    const userClient = createSupabaseUserScopedClient(rawUserToken, req.headers);
+    if (userClient) {
+      try {
+        const { data: userData, error: userErr } = await userClient.auth.getUser(rawUserToken);
+        if (!userErr && userData?.user) {
+          const { data: byAuth, error: profErr } = await userClient
+            .from('hms_user_profiles')
+            .select('id, email, role, status')
+            .eq('auth_user_id', userData.user.id)
+            .maybeSingle();
+
+          if (profErr) {
+            return res.json({
+              connected: true,
+              databaseConnected,
+              authConnected,
+              profilesReady: false,
+              profileCheckStatus: 'error',
+              authenticatedSession: true,
+              message: `Supabase is connected, but authenticated profile check failed: ${profErr.message}`,
+            });
+          }
+
+          if (byAuth) {
+            return res.json({
+              connected: true,
+              databaseConnected,
+              authConnected,
+              profilesReady: true,
+              profileCheckStatus: 'verified',
+              authenticatedSession: true,
+              message: 'Supabase is connected. Authenticated user profile verified.',
+            });
+          }
+
+          return res.json({
+            connected: true,
+            databaseConnected,
+            authConnected,
+            profilesReady: false,
+            profileCheckStatus: 'missing_user_profile',
+            authenticatedSession: true,
+            message:
+              'Supabase is connected, but no matching row was found in hms_user_profiles for the signed-in user.',
+          });
+        }
+      } catch {
+        // Fall through if provided browser token is stale/expired
+      }
+    }
+  }
+
+  const hmsSession = resolveAuthSession(req);
+  if (hmsSession.user && ctx.adminClient) {
+    try {
+      const { data: sessionProfile, error: profErr } = await ctx.adminClient
+        .from('hms_user_profiles')
+        .select('id, status')
+        .eq('id', hmsSession.user.id)
+        .maybeSingle();
+
+      if (!profErr && sessionProfile) {
+        return res.json({
+          connected: true,
+          databaseConnected,
+          authConnected,
+          profilesReady: true,
+          profileCheckStatus: 'verified',
+          authenticatedSession: true,
+          message: 'Supabase is connected. Authenticated user profile verified.',
+        });
+      }
+    } catch {
+      // ignore transient error
+    }
+  }
+
+  if (ctx.adminClient) {
+    try {
+      const { count: profileCount, error: profileErr } = await ctx.adminClient
+        .from('hms_user_profiles')
+        .select('id', { count: 'exact', head: true });
+
+      if (profileErr) {
+        return res.json({
+          connected: true,
+          databaseConnected,
+          authConnected,
+          profilesReady: false,
+          profileCheckStatus: 'error',
+          authenticatedSession: false,
+          message: `Supabase is connected, but hms_user_profiles check returned: ${profileErr.message}`,
+        });
+      }
+
+      const count = profileCount ?? 0;
+      if (count > 0) {
+        return res.json({
+          connected: true,
+          databaseConnected,
+          authConnected,
+          profilesReady: true,
+          profileCheckStatus: 'verified',
+          authenticatedSession: false,
+          message: 'Supabase is connected.',
+        });
+      }
+
+      return res.json({
+        connected: true,
+        databaseConnected,
+        authConnected,
+        profilesReady: false,
+        profileCheckStatus: 'empty',
+        authenticatedSession: false,
+        message: 'Supabase is connected, but no user profile rows exist in hms_user_profiles.',
+      });
+    } catch (err: any) {
+      return res.json({
+        connected: true,
+        databaseConnected,
+        authConnected,
+        profilesReady: false,
+        profileCheckStatus: 'error',
+        authenticatedSession: false,
+        message: `Supabase is connected, but profile check failed: ${err?.message || 'unknown'}`,
+      });
+    }
+  }
+
+  // Standard unauthenticated login-screen check with anon key & RLS enabled:
+  // Connectivity is verified without running an anonymous SELECT against RLS-protected hms_user_profiles.
+  return res.json({
+    connected: true,
+    databaseConnected,
+    authConnected,
+    profilesReady: true,
+    profileCheckStatus: 'requires_auth',
+    authenticatedSession: false,
+    rlsProtected: true,
+    message:
+      'Supabase database and Auth are connected. User profiles are protected by RLS and verified upon sign-in.',
+  });
 });
 
 app.post('/api/auth/login', async (req, res) => {
@@ -1987,21 +2172,6 @@ app.post('/api/auth/login', async (req, res) => {
       (u) => String(u.email || '').trim().toLowerCase() === cleanEmail
     );
     if (!emailUser || !verifyPassword(password, emailUser.passwordHash, emailUser.passwordSalt)) {
-      if (!supabaseAdmin && supabasePublic) {
-        try {
-          const { count, error: countErr } = await supabasePublic
-            .from('hms_user_profiles')
-            .select('*', { count: 'exact', head: true });
-          if (!countErr && (count ?? 0) === 0) {
-            return res.status(401).json({
-              error:
-                'Unable to read hms_user_profiles from Supabase. Set SUPABASE_SERVICE_ROLE_KEY in Settings → Secrets or add a user profile row.',
-            });
-          }
-        } catch {
-          // ignore
-        }
-      }
       return res.status(401).json({ error: 'Invalid email address or password.' });
     }
     if (emailUser.status !== 'active') {

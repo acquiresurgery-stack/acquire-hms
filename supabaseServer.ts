@@ -140,6 +140,59 @@ export function resolveSupabaseClientFromHeaders(reqHeaders?: any): SupabaseClie
   });
 }
 
+export function resolveSupabaseStatusContext(reqHeaders?: any): {
+  url: string;
+  anonKey: string;
+  hasCustomUrlHeader: boolean;
+  hasCustomAnonKeyHeader: boolean;
+  publicClient: SupabaseClient | null;
+  adminClient: SupabaseClient | null;
+} {
+  const headerUrl = getHeaderValue(reqHeaders, 'x-supabase-url');
+  const headerKey = getHeaderValue(reqHeaders, 'x-supabase-anon-key');
+  const envUrl =
+    cleanEnv(process.env.SUPABASE_URL) ||
+    cleanEnv(process.env.NEXT_PUBLIC_SUPABASE_URL) ||
+    cleanEnv(process.env.VITE_SUPABASE_URL) ||
+    'https://ukkyoxsogixnjmijmgtt.supabase.co';
+  const hasCustomUrlHeader = Boolean(
+    headerUrl && isAllowedSupabaseUrl(headerUrl) && headerUrl.replace(/\/+$/, '') !== envUrl.replace(/\/+$/, '')
+  );
+  const url = headerUrl && isAllowedSupabaseUrl(headerUrl) ? headerUrl : envUrl;
+  const anonKey = headerKey || resolveSupabaseAnonKey();
+  const serviceKey = hasCustomUrlHeader ? '' : resolveSupabaseServiceKey();
+  const connectivityKey = anonKey || serviceKey;
+
+  const publicClient =
+    url && connectivityKey
+      ? createClient(url, connectivityKey, {
+          auth: {
+            persistSession: false,
+            autoRefreshToken: false,
+          },
+        })
+      : null;
+
+  const adminClient =
+    !hasCustomUrlHeader && url && serviceKey
+      ? createClient(url, serviceKey, {
+          auth: {
+            persistSession: false,
+            autoRefreshToken: false,
+          },
+        })
+      : null;
+
+  return {
+    url,
+    anonKey: connectivityKey,
+    hasCustomUrlHeader,
+    hasCustomAnonKeyHeader: Boolean(headerKey),
+    publicClient,
+    adminClient,
+  };
+}
+
 export function createStatelessSupabaseAuthClient(
   preferServiceKey = false,
   reqHeaders?: any
@@ -165,7 +218,7 @@ export function createSupabaseUserScopedClient(
   reqHeaders?: any
 ): SupabaseClient | null {
   const url = resolveSupabaseUrl(reqHeaders);
-  const anonKey = resolveSupabaseAnonKey(reqHeaders);
+  const anonKey = resolveSupabaseAnonKey(reqHeaders) || resolveSupabaseServiceKey();
   if (!url || !anonKey || !accessToken) {
     return null;
   }
