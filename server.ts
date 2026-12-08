@@ -2771,18 +2771,37 @@ async function loadMergedDoctors(reqHeaders?: any): Promise<any[]> {
   }
 }
 
+function isValidUuid(val: unknown): boolean {
+  return (
+    typeof val === 'string' &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(val.trim())
+  );
+}
+
 async function syncDoctorToSupabase(doctor: any, reqHeaders?: any): Promise<{ error: any | null }> {
   const { dataClient, adminClient } = resolveSupabaseTargetClients(reqHeaders);
   const client = adminClient || dataClient;
   if (!client || !doctor?.id) return { error: null };
   try {
+    const rawId = String(doctor.id || '').trim();
+    const cleanId = rawId.startsWith('doc-') ? rawId.slice(4) : rawId;
+    const docId = isValidUuid(cleanId) ? cleanId : (isValidUuid(rawId) ? rawId : null);
+    if (!docId) {
+      // Non-UUID doctor record, skip remote DB sync to prevent invalid UUID syntax error
+      return { error: null };
+    }
+
+    const rawHospId = String(doctor.hospitalId || '').trim();
+    const cleanHospId = rawHospId.startsWith('hosp-') ? rawHospId.slice(5) : rawHospId;
+    const hospId = isValidUuid(cleanHospId) ? cleanHospId : (isValidUuid(rawHospId) ? rawHospId : null);
+
     const res = await client
       .schema('public')
       .from('hms_doctors')
       .upsert(
         {
-          id: doctor.id,
-          hospital_id: doctor.hospitalId || null,
+          id: docId,
+          hospital_id: hospId,
           name: doctor.name,
           department: doctor.department || '',
           specialization: doctor.specialization || '',
@@ -3710,11 +3729,14 @@ app.post('/api/doctors', requireAuth, requireRoles(['admin', 'hospital_admin']),
   if (!targetHospitalId) {
     return res.status(400).json({ error: 'Hospital assignment is required for doctors.' });
   }
+  const docId = crypto.randomUUID();
+  const rawHospId = targetHospitalId.trim();
+  const cleanHospId = rawHospId.startsWith('hosp-') ? rawHospId.slice(5) : rawHospId;
+  const effectiveHospId = isValidUuid(cleanHospId) ? cleanHospId : rawHospId;
 
-  const docId = 'doc-' + crypto.randomUUID();
   const newDoc = {
     id: docId,
-    hospitalId: targetHospitalId,
+    hospitalId: effectiveHospId,
     name: String(req.body.name || '').trim(),
     department: String(req.body.department || '').trim(),
     specialization: String(req.body.specialization || '').trim(),
@@ -6761,12 +6783,16 @@ async function syncSalesFollowUpToSupabase(appointment: any, latestEntry?: any) 
   }
   if (latestEntry?.id) {
     try {
-      await supabaseAdmin.from('hms_sales_followups').upsert(
-        {
-          id: latestEntry.id,
-          appointment_id: appointment.id,
-          patient_id: appointment.patientId,
-          hospital_id: appointment.hospitalId,
+      const rawSfuId = String(latestEntry.id).trim();
+      const cleanSfuId = rawSfuId.startsWith('sfu-') ? rawSfuId.slice(4) : rawSfuId;
+      const validSfuId = isValidUuid(cleanSfuId) ? cleanSfuId : (isValidUuid(rawSfuId) ? rawSfuId : null);
+      if (validSfuId) {
+        await supabaseAdmin.from('hms_sales_followups').upsert(
+          {
+            id: validSfuId,
+            appointment_id: appointment.id,
+            patient_id: appointment.patientId,
+            hospital_id: appointment.hospitalId,
           follow_up_date: latestEntry.followUpDate || null,
           follow_up_time: latestEntry.followUpTime || null,
           remarks: latestEntry.remarks || '',
@@ -6782,6 +6808,7 @@ async function syncSalesFollowUpToSupabase(appointment: any, latestEntry?: any) 
         },
         { onConflict: 'id' }
       );
+      }
     } catch {
       // Non-blocking when optional followups table is not provisioned remotely
     }

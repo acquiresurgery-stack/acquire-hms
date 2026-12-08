@@ -1,6 +1,28 @@
 {
-  "hospitals": [],
-  "doctors": [],
+  "hospitals": [
+    {
+      "id": "4b1dd6f8-d711-4b39-ab31-52d19652080e",
+      "name": "test",
+      "code": "TES-300",
+      "address": "",
+      "phone": "9999999999",
+      "email": "test@acquirehms.com",
+      "contactPerson": "test Admin",
+      "status": "active",
+      "treatments": [],
+      "createdAt": "2026-12-08T12:14:48.246+00:00"
+    }
+  ],
+  "doctors": [
+    {
+      "id": "a6f531d9-3f3b-45f5-bc50-f003fe7173f9",
+      "hospitalId": "4b1dd6f8-d711-4b39-ab31-52d19652080e",
+      "name": "Dr. Sarah Smith",
+      "department": "Cardiology",
+      "specialization": "Cardiologist",
+      "phone": "+919876543210"
+    }
+  ],
   "departments": [
     {
       "id": "dept-1",
