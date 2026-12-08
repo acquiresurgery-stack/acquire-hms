@@ -3,7 +3,33 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 let cachedAdminClient: SupabaseClient | null = null;
 let cachedPublicServerClient: SupabaseClient | null = null;
 
-function resolveSupabaseUrl(): string {
+function isAllowedSupabaseUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host.endsWith('.supabase.co') ||
+      host.endsWith('.supabase.in') ||
+      host.endsWith('.supabase.net')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function getHeaderValue(reqHeaders: any, name: string): string {
+  if (!reqHeaders || typeof reqHeaders !== 'object') return '';
+  const raw = reqHeaders[name.toLowerCase()] ?? reqHeaders[name];
+  const val = Array.isArray(raw) ? raw[0] : raw;
+  return typeof val === 'string' ? val.trim() : '';
+}
+
+function resolveSupabaseUrl(reqHeaders?: any): string {
+  const headerUrl = getHeaderValue(reqHeaders, 'x-supabase-url');
+  if (headerUrl && isAllowedSupabaseUrl(headerUrl)) {
+    return headerUrl;
+  }
   return (
     process.env.SUPABASE_URL ||
     process.env.NEXT_PUBLIC_SUPABASE_URL ||
@@ -20,7 +46,11 @@ function resolveSupabaseServiceKey(): string {
   ).trim();
 }
 
-function resolveSupabaseAnonKey(): string {
+function resolveSupabaseAnonKey(reqHeaders?: any): string {
+  const headerKey = getHeaderValue(reqHeaders, 'x-supabase-anon-key');
+  if (headerKey) {
+    return headerKey;
+  }
   return (
     process.env.SUPABASE_ANON_KEY ||
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
@@ -75,16 +105,16 @@ export function getSupabasePublicServerClient(): SupabaseClient | null {
 }
 
 export function resolveSupabaseClientFromHeaders(reqHeaders?: any): SupabaseClient | null {
-  const urlHeader = reqHeaders?.['x-supabase-url'] || reqHeaders?.['X-Supabase-Url'];
-  const keyHeader = reqHeaders?.['x-supabase-anon-key'] || reqHeaders?.['X-Supabase-Anon-Key'];
+  const headerUrl = getHeaderValue(reqHeaders, 'x-supabase-url');
+  const headerKey = getHeaderValue(reqHeaders, 'x-supabase-anon-key');
 
-  const url = (
-    (Array.isArray(urlHeader) ? urlHeader[0] : urlHeader) ||
-    resolveSupabaseUrl()
-  ).trim();
+  if (!headerUrl && !headerKey) {
+    return getSupabaseAdminClient() || getSupabasePublicServerClient();
+  }
 
+  const url = resolveSupabaseUrl(reqHeaders);
   const key = (
-    (Array.isArray(keyHeader) ? keyHeader[0] : keyHeader) ||
+    headerKey ||
     resolveSupabaseServiceKey() ||
     resolveSupabaseAnonKey() ||
     ''
@@ -102,11 +132,14 @@ export function resolveSupabaseClientFromHeaders(reqHeaders?: any): SupabaseClie
   });
 }
 
-export function createStatelessSupabaseAuthClient(preferServiceKey = false): SupabaseClient | null {
-  const url = resolveSupabaseUrl();
+export function createStatelessSupabaseAuthClient(
+  preferServiceKey = false,
+  reqHeaders?: any
+): SupabaseClient | null {
+  const url = resolveSupabaseUrl(reqHeaders);
   const key = preferServiceKey
-    ? resolveSupabaseServiceKey() || resolveSupabaseAnonKey()
-    : resolveSupabaseAnonKey() || resolveSupabaseServiceKey();
+    ? resolveSupabaseServiceKey() || resolveSupabaseAnonKey(reqHeaders)
+    : resolveSupabaseAnonKey(reqHeaders) || resolveSupabaseServiceKey();
   if (!url || !key) {
     return null;
   }
@@ -119,9 +152,12 @@ export function createStatelessSupabaseAuthClient(preferServiceKey = false): Sup
   });
 }
 
-export function createSupabaseUserScopedClient(accessToken: string): SupabaseClient | null {
-  const url = resolveSupabaseUrl();
-  const anonKey = resolveSupabaseAnonKey();
+export function createSupabaseUserScopedClient(
+  accessToken: string,
+  reqHeaders?: any
+): SupabaseClient | null {
+  const url = resolveSupabaseUrl(reqHeaders);
+  const anonKey = resolveSupabaseAnonKey(reqHeaders);
   if (!url || !anonKey || !accessToken) {
     return null;
   }

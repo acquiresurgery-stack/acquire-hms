@@ -21,7 +21,7 @@ import {
   setSupabaseAnonKeyStorage,
 } from '../utils/api';
 import { AcquireLogo } from '../components/AcquireLogo';
-import { getSupabaseClient } from '../utils/supabaseClient';
+import { resetSupabaseClient } from '../utils/supabaseClient';
 import healthcareBackdropImg from '../assets/images/hms_login_healthcare_backdrop_1796204966970.jpg';
 
 interface LoginPortalProps {
@@ -68,6 +68,7 @@ export const LoginPortal: React.FC<LoginPortalProps> = ({
     e.preventDefault();
     setSupabaseUrlStorage(configUrl);
     setSupabaseAnonKeyStorage(configKey);
+    resetSupabaseClient();
     setConfigSaved(true);
     setTimeout(() => setConfigSaved(false), 3000);
     handleCheckSupabase();
@@ -81,51 +82,26 @@ export const LoginPortal: React.FC<LoginPortalProps> = ({
     try {
       const res = await apiFetch('/api/auth/supabase-status', { cache: 'no-store' });
       const data = await res.json().catch(() => null);
-      if (res.ok && data && data.connected) {
+      if (res.ok && data && typeof data.connected === 'boolean') {
         setSupabaseStatus({
           connected: Boolean(data.connected),
           profilesReady: Boolean(data.profilesReady),
           message:
-            String(data.message || '').trim() || 'Supabase is connected.',
-        });
-        setCheckingSupabase(false);
-        return;
-      }
-    } catch {
-      // Fall through to browser client check
-    }
-
-    try {
-      const client = getSupabaseClient();
-      if (!client) {
-        setSupabaseStatus({
-          connected: false,
-          profilesReady: false,
-          message: 'Supabase is not connected (missing URL or Anon Key).',
-        });
-        return;
-      }
-      const { error } = await client
-        .from('hms_user_profiles')
-        .select('*', { count: 'exact', head: true });
-      if (!error || error.code === 'PGRST116' || /permission|policy|rls/i.test(error.message)) {
-        setSupabaseStatus({
-          connected: true,
-          profilesReady: true,
-          message: 'Supabase is connected.',
+            String(data.message || '').trim() ||
+            (data.connected ? 'Supabase is connected.' : 'Supabase is not connected.'),
         });
         return;
       }
       setSupabaseStatus({
-        connected: true,
-        profilesReady: true,
-        message: 'Supabase is connected.',
+        connected: false,
+        profilesReady: false,
+        message: `Backend API is not responding properly (HTTP ${res.status}).`,
       });
     } catch {
       setSupabaseStatus({
-        connected: true,
-        profilesReady: true,
-        message: 'Supabase is connected.',
+        connected: false,
+        profilesReady: false,
+        message: 'Unable to reach backend /api/auth/supabase-status endpoint.',
       });
     } finally {
       setCheckingSupabase(false);
@@ -172,9 +148,14 @@ export const LoginPortal: React.FC<LoginPortalProps> = ({
             password,
           }),
         });
-        const data = await res.json().catch(() => ({}));
+        const data = await res.json().catch(() => null);
         if (!res.ok) {
-          setError(data?.error || 'Invalid email address or password.');
+          setError(
+            data?.error ||
+              (res.status === 401
+                ? 'Invalid email address or password.'
+                : `Authentication server error (HTTP ${res.status}). Backend API is not responding correctly.`)
+          );
           return;
         }
         if (data?.token) {
@@ -222,9 +203,14 @@ export const LoginPortal: React.FC<LoginPortalProps> = ({
           password,
         }),
       });
-      const data = await res.json().catch(() => ({}));
+      const data = await res.json().catch(() => null);
       if (!res.ok) {
-        setError(data?.error || 'Invalid phone number or password.');
+        setError(
+          data?.error ||
+            (res.status === 401
+              ? 'Invalid phone number or password.'
+              : `Authentication server error (HTTP ${res.status}). Backend API is not responding correctly.`)
+        );
         return;
       }
       if (data?.token) {

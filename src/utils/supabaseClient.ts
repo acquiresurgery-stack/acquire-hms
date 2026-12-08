@@ -30,6 +30,10 @@ export function isSupabaseConfigured(): boolean {
   return Boolean(url && key);
 }
 
+export function resetSupabaseClient(): void {
+  cachedClient = null;
+}
+
 export function getSupabaseClient(): SupabaseClient | null {
   if (cachedClient) {
     return cachedClient;
