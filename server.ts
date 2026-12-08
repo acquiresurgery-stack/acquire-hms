@@ -10,6 +10,7 @@ import {
   createSupabaseUserScopedClient,
   getSupabaseAdminClient,
   getSupabasePublicServerClient,
+  hasSupabaseServiceKey,
   resolveSupabaseClientFromHeaders,
 } from './supabaseServer.ts';
 
@@ -1421,10 +1422,15 @@ async function authenticateWithSupabase(
 
   let { data: authData, error: authError } = await authClient.auth.signInWithPassword(credentials);
 
+  const hasCustomUrlHeader = Boolean(
+    reqHeaders?.['x-supabase-url'] || reqHeaders?.['X-Supabase-Url']
+  );
+
   if (
     authError &&
-    supabaseAdmin &&
-    /api key|apikey|invalid key|fetch failed/i.test(String(authError.message || ''))
+    !hasCustomUrlHeader &&
+    hasSupabaseServiceKey() &&
+    /api key|apikey|invalid key|jwt|legacy|fetch failed/i.test(String(authError.message || ''))
   ) {
     const fallbackClient = createStatelessSupabaseAuthClient(true, reqHeaders);
     if (fallbackClient) {
@@ -1451,6 +1457,40 @@ async function authenticateWithSupabase(
   }
 
   if (authError || !authData?.user) {
+    const authErrMsg = String(authError?.message || '').trim();
+    if (/email not confirmed/i.test(authErrMsg)) {
+      return {
+        handled: true,
+        ok: false,
+        status: 401,
+        error:
+          'Your Supabase Auth email is not confirmed yet. Confirm the user in Supabase Authentication → Users or run SQL to set email_confirmed_at = now().',
+      };
+    }
+    if (/email logins are disabled|provider.*disabled|phone.*disabled/i.test(authErrMsg)) {
+      return {
+        handled: true,
+        ok: false,
+        status: 400,
+        error: `Sign-in provider is disabled in Supabase Auth: ${authErrMsg}`,
+      };
+    }
+    if (/api key|apikey|invalid key|invalid jwt|legacy|fetch failed|enotfound|econnrefused|network|timeout/i.test(authErrMsg)) {
+      return {
+        handled: true,
+        ok: false,
+        status: 500,
+        error: `Supabase Auth configuration error: ${authErrMsg}`,
+      };
+    }
+    if (/rate limit|too many/i.test(authErrMsg)) {
+      return {
+        handled: true,
+        ok: false,
+        status: 429,
+        error: 'Too many sign-in attempts. Please wait a minute and try again.',
+      };
+    }
     if (profileMatchedButPasswordMismatch) {
       return {
         handled: true,
@@ -1458,7 +1498,7 @@ async function authenticateWithSupabase(
         status: 401,
         error:
           params.mode === 'email'
-            ? 'Invalid email address or password.'
+            ? 'Invalid email address or password. Check your password or use Forgot Password.'
             : 'Invalid phone number or password.',
       };
     }
@@ -1478,7 +1518,7 @@ async function authenticateWithSupabase(
           status: 401,
           error:
             params.mode === 'email'
-              ? 'Invalid email address or password.'
+              ? 'Invalid email address or password. Verify your Supabase Auth password or use Forgot Password.'
               : 'Invalid phone number or password.',
         };
       }
@@ -1487,7 +1527,7 @@ async function authenticateWithSupabase(
   }
 
   const profileClient =
-    supabaseAdmin ||
+    (!hasCustomUrlHeader && supabaseAdmin) ||
     (authData.session?.access_token
       ? createSupabaseUserScopedClient(authData.session.access_token, reqHeaders)
       : tableClient);
@@ -2091,14 +2131,19 @@ app.post('/api/auth/forgot-password', async (req, res) => {
     return res.status(400).json({ error: 'Please enter a valid email address.' });
   }
 
-  const authClient = supabasePublic || supabaseAdmin;
+  const authClient = createStatelessSupabaseAuthClient(false, req.headers) || supabasePublic || supabaseAdmin;
   if (!authClient) {
     return res.status(503).json({
       error: 'Password reset emails require Supabase Auth configuration. Please contact your Master Admin.',
     });
   }
 
-  const requestOrigin = req.get('origin') || (process.env.APP_URL || '').trim();
+  const forwardedHost = req.get('x-forwarded-host') || req.get('host');
+  const forwardedProto = (req.get('x-forwarded-proto') || req.protocol || 'https').split(',')[0].trim();
+  const requestOrigin =
+    req.get('origin') ||
+    (forwardedHost ? `${forwardedProto}://${forwardedHost}` : '') ||
+    (process.env.APP_URL || '').trim();
   const redirectTo = requestOrigin ? `${requestOrigin.replace(/\/+$/, '')}/login` : undefined;
 
   const { error } = await authClient.auth.resetPasswordForEmail(
@@ -2118,6 +2163,7 @@ app.post('/api/auth/forgot-password', async (req, res) => {
 
 app.post('/api/auth/reset-password', async (req, res) => {
   const accessToken = String(req.body?.accessToken || '').trim();
+  const refreshToken = String(req.body?.refreshToken || '').trim();
   const newPassword = String(req.body?.password || '');
 
   if (!accessToken) {
@@ -2127,10 +2173,10 @@ app.post('/api/auth/reset-password', async (req, res) => {
     return res.status(400).json({ error: 'New password must be at least 6 characters.' });
   }
 
-  const authClient = supabasePublic || supabaseAdmin;
-  if (!authClient || !supabaseAdmin) {
+  const authClient = createStatelessSupabaseAuthClient(false, req.headers) || supabasePublic || supabaseAdmin;
+  if (!authClient) {
     return res.status(503).json({
-      error: 'Supabase Auth admin service is not configured on the server.',
+      error: 'Supabase Auth service is not configured on the server.',
     });
   }
 
@@ -2139,14 +2185,34 @@ app.post('/api/auth/reset-password', async (req, res) => {
     return res.status(401).json({ error: 'Recovery link is invalid or has expired. Request a new reset link.' });
   }
 
-  const { error: updateErr } = await supabaseAdmin.auth.admin.updateUserById(userData.user.id, {
-    password: newPassword,
-  });
-  if (updateErr) {
-    return res.status(400).json({ error: updateErr.message || 'Unable to update password.' });
+  if (supabaseAdmin && !req.headers['x-supabase-url']) {
+    const { error: updateErr } = await supabaseAdmin.auth.admin.updateUserById(userData.user.id, {
+      password: newPassword,
+    });
+    if (updateErr) {
+      return res.status(400).json({ error: updateErr.message || 'Unable to update password.' });
+    }
+    return res.json({ success: true, message: 'Password updated successfully. You can now sign in.' });
   }
 
-  return res.json({ success: true, message: 'Password updated successfully. You can now sign in.' });
+  if (refreshToken) {
+    const { error: sessionErr } = await authClient.auth.setSession({
+      access_token: accessToken,
+      refresh_token: refreshToken,
+    });
+    if (sessionErr) {
+      return res.status(401).json({ error: sessionErr.message || 'Recovery session expired.' });
+    }
+    const { error: updateErr } = await authClient.auth.updateUser({ password: newPassword });
+    if (updateErr) {
+      return res.status(400).json({ error: updateErr.message || 'Unable to update password.' });
+    }
+    return res.json({ success: true, message: 'Password updated successfully. You can now sign in.' });
+  }
+
+  return res.status(503).json({
+    error: 'Supabase Auth admin service is not configured on the server. Set SUPABASE_SERVICE_ROLE_KEY or open the full recovery link from your email.',
+  });
 });
 
 app.post('/api/auth/logout', (req, res) => {

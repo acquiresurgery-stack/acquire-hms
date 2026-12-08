@@ -10,5 +10,8 @@ export default function handler(req: any, res: any) {
       req.url = `/api/${subpath.replace(/^\/+/, '')}${qs ? `?${qs}` : ''}`;
     }
   }
+  if (req && req.readableEnded && req.body && typeof req.body === 'object' && !req._body) {
+    req._body = true;
+  }
   return app(req, res);
 }

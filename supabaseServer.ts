@@ -18,11 +18,15 @@ function isAllowedSupabaseUrl(rawUrl: string): boolean {
   }
 }
 
+function cleanEnv(value: string | undefined): string {
+  return String(value || '').trim().replace(/^(['"])(.*)\1$/, '$2').trim();
+}
+
 function getHeaderValue(reqHeaders: any, name: string): string {
   if (!reqHeaders || typeof reqHeaders !== 'object') return '';
   const raw = reqHeaders[name.toLowerCase()] ?? reqHeaders[name];
   const val = Array.isArray(raw) ? raw[0] : raw;
-  return typeof val === 'string' ? val.trim() : '';
+  return cleanEnv(typeof val === 'string' ? val : '');
 }
 
 function resolveSupabaseUrl(reqHeaders?: any): string {
@@ -31,19 +35,23 @@ function resolveSupabaseUrl(reqHeaders?: any): string {
     return headerUrl;
   }
   return (
-    process.env.SUPABASE_URL ||
-    process.env.NEXT_PUBLIC_SUPABASE_URL ||
-    process.env.VITE_SUPABASE_URL ||
+    cleanEnv(process.env.SUPABASE_URL) ||
+    cleanEnv(process.env.NEXT_PUBLIC_SUPABASE_URL) ||
+    cleanEnv(process.env.VITE_SUPABASE_URL) ||
     'https://ukkyoxsogixnjmijmgtt.supabase.co'
-  ).trim();
+  );
 }
 
 function resolveSupabaseServiceKey(): string {
   return (
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.SUPABASE_SECRET_KEY ||
+    cleanEnv(process.env.SUPABASE_SERVICE_ROLE_KEY) ||
+    cleanEnv(process.env.SUPABASE_SECRET_KEY) ||
     ''
-  ).trim();
+  );
+}
+
+export function hasSupabaseServiceKey(): boolean {
+  return Boolean(resolveSupabaseServiceKey());
 }
 
 function resolveSupabaseAnonKey(reqHeaders?: any): string {
@@ -52,14 +60,14 @@ function resolveSupabaseAnonKey(reqHeaders?: any): string {
     return headerKey;
   }
   return (
-    process.env.SUPABASE_ANON_KEY ||
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-    process.env.VITE_SUPABASE_ANON_KEY ||
-    process.env.SUPABASE_PUBLISHABLE_KEY ||
-    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
-    process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+    cleanEnv(process.env.SUPABASE_ANON_KEY) ||
+    cleanEnv(process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY) ||
+    cleanEnv(process.env.VITE_SUPABASE_ANON_KEY) ||
+    cleanEnv(process.env.SUPABASE_PUBLISHABLE_KEY) ||
+    cleanEnv(process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY) ||
+    cleanEnv(process.env.VITE_SUPABASE_PUBLISHABLE_KEY) ||
     ''
-  ).trim();
+  );
 }
 
 export function getSupabaseAdminClient(): SupabaseClient | null {
