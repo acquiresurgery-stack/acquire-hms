@@ -2726,6 +2726,76 @@ async function loadMergedHospitals(reqHeaders?: any): Promise<any[]> {
   }
 }
 
+async function loadMergedDoctors(reqHeaders?: any): Promise<any[]> {
+  const localDoctors = ((db.doctors || []) as any[]).map((d) => ({ ...d }));
+  const { dataClient, adminClient } = resolveSupabaseTargetClients(reqHeaders);
+  const client = adminClient || dataClient;
+  if (!client) return localDoctors;
+
+  try {
+    const { data, error } = await client
+      .schema('public')
+      .from('hms_doctors')
+      .select('*');
+
+    if (error || !Array.isArray(data)) return localDoctors;
+
+    const merged = [...localDoctors];
+    for (const row of data) {
+      const rowId = String(row.id || '').trim();
+      if (!rowId) continue;
+      const rowName = String(row.name || '').trim();
+      const existingIdx = merged.findIndex(
+        (d) => d.id === rowId || (rowName && d.name.toLowerCase() === rowName.toLowerCase() && d.hospitalId === String(row.hospital_id || ''))
+      );
+
+      const supaDoc = {
+        id: rowId,
+        hospitalId: String(row.hospital_id || row.hospitalId || ''),
+        name: rowName || 'Doctor',
+        department: String(row.department || 'General'),
+        specialization: String(row.specialization || ''),
+        phone: String(row.phone || ''),
+      };
+
+      if (existingIdx >= 0) {
+        merged[existingIdx] = { ...merged[existingIdx], ...supaDoc };
+      } else {
+        merged.push(supaDoc);
+      }
+    }
+    db.doctors = merged as any;
+    return merged;
+  } catch {
+    return localDoctors;
+  }
+}
+
+async function syncDoctorToSupabase(doctor: any, reqHeaders?: any): Promise<{ error: any | null }> {
+  const { dataClient, adminClient } = resolveSupabaseTargetClients(reqHeaders);
+  const client = adminClient || dataClient;
+  if (!client || !doctor?.id) return { error: null };
+  try {
+    const res = await client
+      .schema('public')
+      .from('hms_doctors')
+      .upsert(
+        {
+          id: doctor.id,
+          hospital_id: doctor.hospitalId || null,
+          name: doctor.name,
+          department: doctor.department || '',
+          specialization: doctor.specialization || '',
+          phone: doctor.phone || '',
+        },
+        { onConflict: 'id' }
+      );
+    return { error: res.error || null };
+  } catch (err: any) {
+    return { error: err };
+  }
+}
+
 async function findExistingFrontDeskForHospital(
   hospitalId: string,
   excludeUserId?: string,
@@ -3602,36 +3672,53 @@ app.delete('/api/hospitals/:hospitalId/treatments/:treatmentId', requireAuth, re
 });
 
 // Doctors
-app.get('/api/doctors', requireAuth, (req: AuthenticatedRequest, res) => {
+app.get('/api/doctors', requireAuth, async (req: AuthenticatedRequest, res) => {
   const user = req.authUser!;
   const { hospitalId } = req.query;
+  const doctors = await loadMergedDoctors(req.headers);
   if (isHospitalScopedRole(user.role)) {
     if (hospitalId && String(hospitalId) !== user.hospitalId) {
       return res.status(403).json({ error: 'Cannot query doctors for another hospital.' });
     }
-    return res.json(db.doctors.filter(d => d.hospitalId === user.hospitalId));
+    return res.json(doctors.filter(d => d.hospitalId === user.hospitalId));
   }
   if (hospitalId) {
-    return res.json(db.doctors.filter(d => d.hospitalId === hospitalId));
+    return res.json(doctors.filter(d => d.hospitalId === String(hospitalId)));
   }
-  res.json(db.doctors);
+  res.json(doctors);
 });
 
-app.post('/api/doctors', requireAuth, requireRoles(['admin', 'hospital_admin']), (req: AuthenticatedRequest, res) => {
+app.post('/api/doctors', requireAuth, requireRoles(['admin', 'hospital_admin']), async (req: AuthenticatedRequest, res) => {
   const user = req.authUser!;
   const reqHospitalId = String(req.body?.hospitalId || '').trim();
   const targetHospitalId = user.role === 'hospital_admin' ? String(user.hospitalId || '') : reqHospitalId;
   if (user.role === 'hospital_admin' && reqHospitalId && reqHospitalId !== user.hospitalId) {
     return res.status(403).json({ error: 'Cannot add doctors to another hospital.' });
   }
+  if (!targetHospitalId) {
+    return res.status(400).json({ error: 'Hospital assignment is required for doctors.' });
+  }
+
+  const docId = 'doc-' + crypto.randomUUID();
   const newDoc = {
-    id: 'doc-' + Date.now(),
+    id: docId,
     hospitalId: targetHospitalId,
-    name: req.body.name,
-    department: req.body.department,
-    specialization: req.body.specialization || '',
-    phone: req.body.phone || ''
+    name: String(req.body.name || '').trim(),
+    department: String(req.body.department || '').trim(),
+    specialization: String(req.body.specialization || '').trim(),
+    phone: String(req.body.phone || '').trim(),
   };
+
+  if (!newDoc.name || !newDoc.department) {
+    return res.status(400).json({ error: 'Doctor name and department are required.' });
+  }
+
+  const syncRes = await syncDoctorToSupabase(newDoc, req.headers);
+  if (syncRes.error) {
+    const errMsg = String(syncRes.error.message || '');
+    return res.status(500).json({ error: `Could not save doctor to database: ${errMsg}` });
+  }
+
   db.doctors.push(newDoc);
   saveDb();
   res.json(newDoc);
