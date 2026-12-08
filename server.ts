@@ -2790,8 +2790,20 @@ async function syncDoctorToSupabase(doctor: any, reqHeaders?: any): Promise<{ er
         },
         { onConflict: 'id' }
       );
-    return { error: res.error || null };
+    if (res.error) {
+      const msg = String(res.error.message || '');
+      const code = String(res.error.code || '');
+      if (code === 'PGRST205' || /relation "public\.hms_doctors" does not exist|Could not find the table/i.test(msg)) {
+        return { error: null };
+      }
+      return { error: res.error };
+    }
+    return { error: null };
   } catch (err: any) {
+    const msg = String(err?.message || '');
+    if (/relation .* does not exist|Could not find the table/i.test(msg)) {
+      return { error: null };
+    }
     return { error: err };
   }
 }

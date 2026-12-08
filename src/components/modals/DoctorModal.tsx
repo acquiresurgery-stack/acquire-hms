@@ -74,13 +74,14 @@ export const DoctorModal: React.FC<DoctorModalProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...form, hospitalId: targetHospId }),
       });
-      if (!res.ok) throw new Error('Failed to add doctor');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.error || 'Failed to add doctor');
 
       onNotify('success', 'Doctor Added', `${form.name} assigned to ${form.department}.`);
       await onSuccess();
       onClose();
-    } catch {
-      onNotify('error', 'Save Failed', 'Unable to register doctor.');
+    } catch (err: any) {
+      onNotify('error', 'Save Failed', err?.message || 'Unable to register doctor.');
     } finally {
       setSubmitting(false);
     }
