@@ -519,7 +519,7 @@ export const UsersPermissionsView: React.FC<UsersPermissionsViewProps> = ({
               </button>
             </div>
 
-            <form onSubmit={handleSaveUser} className="flex-1 min-h-0 flex flex-col" noValidate>
+            <form onSubmit={handleSaveUser} className="flex-1 min-h-0 flex flex-col" autoComplete="off" noValidate>
               <div className="overflow-y-auto p-5 sm:p-6 space-y-4">
                 {formError && (
                   <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs font-medium text-rose-800">
@@ -534,6 +534,7 @@ export const UsersPermissionsView: React.FC<UsersPermissionsViewProps> = ({
                   <input
                     id="user-name"
                     type="text"
+                    autoComplete="off"
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     placeholder="e.g. Priya Sharma"
@@ -565,6 +566,7 @@ export const UsersPermissionsView: React.FC<UsersPermissionsViewProps> = ({
                         id="user-phone"
                         type="tel"
                         inputMode="tel"
+                        autoComplete="off"
                         value={phone}
                         onChange={(e) => setPhone(e.target.value)}
                         placeholder="9876543210"
@@ -581,6 +583,7 @@ export const UsersPermissionsView: React.FC<UsersPermissionsViewProps> = ({
                   <input
                     id="user-email"
                     type="email"
+                    autoComplete="off"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="priya@hospital.org"
@@ -670,6 +673,7 @@ export const UsersPermissionsView: React.FC<UsersPermissionsViewProps> = ({
                     <input
                       id="user-password"
                       type={showPassword ? 'text' : 'password'}
+                      autoComplete="new-password"
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder={editingUser ? 'Leave blank to keep existing password' : 'Minimum 6 characters'}

@@ -73,6 +73,7 @@ export const HospitalModal: React.FC<HospitalModalProps> = ({
     }
 
     setSubmitting(true);
+    setErrors({});
     try {
       const url = editingHospital
         ? `/api/hospitals/${editingHospital.id}`
@@ -85,7 +86,12 @@ export const HospitalModal: React.FC<HospitalModalProps> = ({
         body: JSON.stringify(form),
       });
 
-      if (!res.ok) throw new Error('Failed to save hospital');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setErrors({ general: data?.error || 'Unable to save hospital details.' });
+        onNotify('error', 'Save Failed', data?.error || 'Unable to save hospital details.');
+        return;
+      }
 
       onNotify(
         'success',
@@ -95,7 +101,8 @@ export const HospitalModal: React.FC<HospitalModalProps> = ({
       await onSuccess();
       onClose();
     } catch {
-      onNotify('error', 'Save Failed', 'Unable to save hospital details.');
+      setErrors({ general: 'Unable to reach the server. Please try again.' });
+      onNotify('error', 'Save Failed', 'Unable to reach the server. Please try again.');
     } finally {
       setSubmitting(false);
     }
@@ -128,8 +135,13 @@ export const HospitalModal: React.FC<HospitalModalProps> = ({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="flex-1 min-h-0 flex flex-col" noValidate>
+        <form onSubmit={handleSubmit} className="flex-1 min-h-0 flex flex-col" autoComplete="off" noValidate>
           <div className="overflow-y-auto p-5 sm:p-6 space-y-4">
+            {errors.general && (
+              <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs font-medium text-rose-800">
+                {errors.general}
+              </div>
+            )}
             <div>
               <label htmlFor="hosp-name" className="block text-xs font-semibold text-slate-700 mb-1">
                 Hospital Name <span className="text-rose-600">*</span>
@@ -137,6 +149,7 @@ export const HospitalModal: React.FC<HospitalModalProps> = ({
               <input
                 id="hosp-name"
                 type="text"
+                autoComplete="off"
                 placeholder="St. Mary Medical Center"
                 value={form.name}
                 onChange={(e) => {
