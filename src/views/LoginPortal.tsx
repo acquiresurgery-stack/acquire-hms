@@ -21,7 +21,7 @@ import {
   setSupabaseAnonKeyStorage,
 } from '../utils/api';
 import { AcquireLogo } from '../components/AcquireLogo';
-import { getSupabaseClient, resetSupabaseClient } from '../utils/supabaseClient';
+import { getSupabaseBrowserUrl, getSupabaseClient, resetSupabaseClient } from '../utils/supabaseClient';
 import healthcareBackdropImg from '../assets/images/hms_login_healthcare_backdrop_1796204966970.jpg';
 
 interface LoginPortalProps {
@@ -56,6 +56,8 @@ export const LoginPortal: React.FC<LoginPortalProps> = ({
   const [supabaseStatus, setSupabaseStatus] = useState<{
     connected: boolean;
     profilesReady: boolean;
+    projectAligned?: boolean;
+    schemaCacheReady?: boolean | null;
     message: string;
   } | null>(null);
 
@@ -181,6 +183,10 @@ export const LoginPortal: React.FC<LoginPortalProps> = ({
     setCheckingSupabase(true);
     try {
       const headers: Record<string, string> = {};
+      const browserUrl = getSupabaseBrowserUrl();
+      if (browserUrl) {
+        headers['X-Frontend-Supabase-Url'] = browserUrl;
+      }
       try {
         const supaClient = getSupabaseClient();
         if (supaClient) {
@@ -203,6 +209,8 @@ export const LoginPortal: React.FC<LoginPortalProps> = ({
         setSupabaseStatus({
           connected: Boolean(data.connected),
           profilesReady: Boolean(data.profilesReady),
+          projectAligned: data.projectAligned !== false,
+          schemaCacheReady: data.schemaCacheReady ?? null,
           message:
             String(data.message || '').trim() ||
             (data.connected ? 'Supabase is connected.' : 'Supabase is not connected.'),
@@ -670,14 +678,20 @@ export const LoginPortal: React.FC<LoginPortalProps> = ({
                       <div
                         role="status"
                         className={`p-3 rounded-lg border text-xs font-medium flex items-center gap-2 ${
-                          supabaseStatus.connected && supabaseStatus.profilesReady
+                          supabaseStatus.connected &&
+                          supabaseStatus.profilesReady &&
+                          supabaseStatus.projectAligned !== false &&
+                          supabaseStatus.schemaCacheReady !== false
                             ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
                             : supabaseStatus.connected
                               ? 'bg-amber-50 border-amber-200 text-amber-900'
                               : 'bg-rose-50 border-rose-200 text-rose-800'
                         }`}
                       >
-                        {supabaseStatus.connected && supabaseStatus.profilesReady ? (
+                        {supabaseStatus.connected &&
+                        supabaseStatus.profilesReady &&
+                        supabaseStatus.projectAligned !== false &&
+                        supabaseStatus.schemaCacheReady !== false ? (
                           <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                         ) : supabaseStatus.connected ? (
                           <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />

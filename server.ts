@@ -11,8 +11,10 @@ import {
   getSupabaseAdminClient,
   getSupabasePublicServerClient,
   hasSupabaseServiceKey,
+  inspectSupabaseUrlAlignment,
   resolveSupabaseClientFromHeaders,
   resolveSupabaseStatusContext,
+  resolveSupabaseTargetClients,
 } from './supabaseServer.ts';
 
 type UserRole = 'admin' | 'sales' | 'front_desk' | 'hospital_admin';
@@ -1834,6 +1836,7 @@ app.get('/api/auth/status', async (req, res) => {
 
 app.get('/api/auth/supabase-status', async (req, res) => {
   const ctx = resolveSupabaseStatusContext(req.headers);
+  const alignment = inspectSupabaseUrlAlignment(req.headers);
 
   if (!ctx.url || !ctx.anonKey || !ctx.publicClient) {
     return res.json({
@@ -1843,14 +1846,23 @@ app.get('/api/auth/supabase-status', async (req, res) => {
       profilesReady: false,
       profileCheckStatus: 'not_run',
       authenticatedSession: false,
+      projectRef: alignment.activeProjectRef || null,
+      schema: 'public',
+      projectAligned: alignment.aligned,
+      mismatchedSources: alignment.mismatchedSources,
+      schemaExposed: false,
+      schemaCacheReady: null,
       message:
         'Supabase is not connected (missing API key in server environment variables or Configure Keys).',
     });
   }
 
-  // Step 1: Unauthenticated-safe Database & Auth connectivity check (never queries hms_user_profiles as anon)
+  // Step 1: Unauthenticated-safe Database, Auth & PostgREST public schema exposure checks
   let authConnected = false;
   let databaseConnected = false;
+  let schemaExposed = true;
+  let schemaCacheReady: boolean | null = null;
+  let exposedSchemaError = '';
   let connectivityError = '';
 
   const baseUrl = ctx.url.replace(/\/+$/, '');
@@ -1858,14 +1870,24 @@ app.get('/api/auth/supabase-status', async (req, res) => {
   const timer = setTimeout(() => controller.abort(), 6000);
 
   try {
-    const authRes = await fetch(`${baseUrl}/auth/v1/settings`, {
-      method: 'GET',
-      headers: {
-        apikey: ctx.anonKey,
-        Authorization: `Bearer ${ctx.anonKey}`,
-      },
-      signal: controller.signal,
-    });
+    const [authRes, restRootRes] = await Promise.all([
+      fetch(`${baseUrl}/auth/v1/settings`, {
+        method: 'GET',
+        headers: {
+          apikey: ctx.anonKey,
+          Authorization: `Bearer ${ctx.anonKey}`,
+        },
+        signal: controller.signal,
+      }),
+      fetch(`${baseUrl}/rest/v1/`, {
+        method: 'GET',
+        headers: {
+          apikey: ctx.anonKey,
+          'Accept-Profile': 'public',
+        },
+        signal: controller.signal,
+      }).catch(() => null),
+    ]);
 
     if (authRes.ok) {
       authConnected = true;
@@ -1875,6 +1897,33 @@ app.get('/api/auth/supabase-status', async (req, res) => {
         authRes.status === 401 || authRes.status === 403
           ? 'Invalid Supabase API key.'
           : `Supabase Auth returned HTTP ${authRes.status}${authBody ? `: ${authBody.slice(0, 120)}` : ''}`;
+    }
+
+    if (restRootRes) {
+      const restText = await restRootRes.text().catch(() => '');
+      let restJson: any = null;
+      try {
+        restJson = restText ? JSON.parse(restText) : null;
+      } catch {
+        restJson = null;
+      }
+
+      if (
+        restJson?.code === 'PGRST106' ||
+        /The schema must be one of the following/i.test(String(restJson?.message || restText))
+      ) {
+        schemaExposed = false;
+        exposedSchemaError = String(
+          restJson?.message || 'The "public" schema is not listed in PostgREST Exposed Schemas.'
+        );
+      } else if (restRootRes.ok && restJson && typeof restJson === 'object') {
+        const defs = restJson.definitions || {};
+        const paths = restJson.paths || {};
+        if (Object.keys(defs).length > 0 || Object.keys(paths).length > 0) {
+          const hasProfiles = Boolean(defs.hms_user_profiles || paths['/hms_user_profiles']);
+          schemaCacheReady = hasProfiles;
+        }
+      }
     }
   } catch (err: any) {
     connectivityError =
@@ -1893,12 +1942,37 @@ app.get('/api/auth/supabase-status', async (req, res) => {
       profilesReady: false,
       profileCheckStatus: 'not_run',
       authenticatedSession: false,
+      projectRef: alignment.activeProjectRef || null,
+      schema: 'public',
+      projectAligned: alignment.aligned,
+      mismatchedSources: alignment.mismatchedSources,
+      schemaExposed,
+      schemaCacheReady,
       message: `Supabase is not connected: ${connectivityError || 'Authentication service unreachable.'}`,
+    });
+  }
+
+  if (!schemaExposed) {
+    return res.json({
+      connected: true,
+      databaseConnected: false,
+      authConnected,
+      profilesReady: false,
+      profileCheckStatus: 'error',
+      authenticatedSession: false,
+      projectRef: alignment.activeProjectRef || null,
+      schema: 'public',
+      projectAligned: alignment.aligned,
+      mismatchedSources: alignment.mismatchedSources,
+      schemaExposed: false,
+      schemaCacheReady: false,
+      message: `Supabase is connected (${alignment.activeProjectRef}), but "public" is not exposed in PostgREST API Settings (${exposedSchemaError}).`,
     });
   }
 
   try {
     const { error: dbPingErr } = await ctx.publicClient
+      .schema('public')
       .from('hms_hospitals')
       .select('id', { count: 'exact', head: true });
 
@@ -1906,6 +1980,26 @@ app.get('/api/auth/supabase-status', async (req, res) => {
       databaseConnected = true;
     } else {
       const dbMsg = String(dbPingErr.message || '');
+      if (
+        dbPingErr.code === 'PGRST106' ||
+        /The schema must be one of the following/i.test(dbMsg)
+      ) {
+        return res.json({
+          connected: true,
+          databaseConnected: false,
+          authConnected,
+          profilesReady: false,
+          profileCheckStatus: 'error',
+          authenticatedSession: false,
+          projectRef: alignment.activeProjectRef || null,
+          schema: 'public',
+          projectAligned: alignment.aligned,
+          mismatchedSources: alignment.mismatchedSources,
+          schemaExposed: false,
+          schemaCacheReady: false,
+          message: `Supabase is connected (${alignment.activeProjectRef}), but schema "public" is not exposed in PostgREST (${dbMsg}).`,
+        });
+      }
       if (
         /invalid api key|apikey|jwt|unauthorized|fetch failed|enotfound|econnrefused|network|timeout|invalid url/i.test(
           dbMsg
@@ -1918,6 +2012,12 @@ app.get('/api/auth/supabase-status', async (req, res) => {
           profilesReady: false,
           profileCheckStatus: 'not_run',
           authenticatedSession: false,
+          projectRef: alignment.activeProjectRef || null,
+          schema: 'public',
+          projectAligned: alignment.aligned,
+          mismatchedSources: alignment.mismatchedSources,
+          schemaExposed,
+          schemaCacheReady,
           message: `Supabase is not connected: ${dbMsg}`,
         });
       }
@@ -1932,9 +2032,32 @@ app.get('/api/auth/supabase-status', async (req, res) => {
       profilesReady: false,
       profileCheckStatus: 'not_run',
       authenticatedSession: false,
+      projectRef: alignment.activeProjectRef || null,
+      schema: 'public',
+      projectAligned: alignment.aligned,
+      mismatchedSources: alignment.mismatchedSources,
+      schemaExposed,
+      schemaCacheReady,
       message: `Supabase database connection error: ${err?.message || 'unknown'}`,
     });
   }
+
+  const mismatchWarning = !alignment.aligned
+    ? ` Project mismatch detected (active backend: ${alignment.activeProjectRef}; mismatched: ${alignment.mismatchedSources.join(', ')}).`
+    : '';
+
+  const buildDiagnosticPayload = (overrides: Record<string, unknown>) => ({
+    connected: true,
+    databaseConnected,
+    authConnected,
+    projectRef: alignment.activeProjectRef || null,
+    schema: 'public',
+    projectAligned: alignment.aligned,
+    mismatchedSources: alignment.mismatchedSources,
+    schemaExposed,
+    schemaCacheReady,
+    ...overrides,
+  });
 
   // Step 2: Authenticated user profile check (only runs with an authenticated session or server admin client)
   const rawUserToken = String(req.headers['x-supabase-access-token'] || '').trim();
@@ -1945,45 +2068,55 @@ app.get('/api/auth/supabase-status', async (req, res) => {
         const { data: userData, error: userErr } = await userClient.auth.getUser(rawUserToken);
         if (!userErr && userData?.user) {
           const { data: byAuth, error: profErr } = await userClient
+            .schema('public')
             .from('hms_user_profiles')
             .select('id, email, role, status')
             .eq('auth_user_id', userData.user.id)
             .maybeSingle();
 
           if (profErr) {
-            return res.json({
-              connected: true,
-              databaseConnected,
-              authConnected,
-              profilesReady: false,
-              profileCheckStatus: 'error',
-              authenticatedSession: true,
-              message: `Supabase is connected, but authenticated profile check failed: ${profErr.message}`,
-            });
+            const profMsg = String(profErr.message || '');
+            const isCacheMiss =
+              profErr.code === 'PGRST205' ||
+              /Could not find the table .* in the schema cache/i.test(profMsg);
+            return res.json(
+              buildDiagnosticPayload({
+                profilesReady: false,
+                profileCheckStatus: 'error',
+                authenticatedSession: true,
+                schemaCacheReady: isCacheMiss ? false : schemaCacheReady,
+                message: isCacheMiss
+                  ? `Supabase is connected (${alignment.activeProjectRef}), but public.hms_user_profiles is missing from the PostgREST schema cache on this project.${mismatchWarning}`
+                  : `Supabase is connected, but authenticated profile check failed: ${profMsg}${mismatchWarning}`,
+              })
+            );
           }
 
+          schemaCacheReady = true;
           if (byAuth) {
-            return res.json({
-              connected: true,
-              databaseConnected,
-              authConnected,
-              profilesReady: true,
-              profileCheckStatus: 'verified',
-              authenticatedSession: true,
-              message: 'Supabase is connected. Authenticated user profile verified.',
-            });
+            return res.json(
+              buildDiagnosticPayload({
+                profilesReady: alignment.aligned,
+                profileCheckStatus: 'verified',
+                authenticatedSession: true,
+                schemaCacheReady: true,
+                message: alignment.aligned
+                  ? `Supabase is connected (${alignment.activeProjectRef}). Authenticated user profile verified.`
+                  : `Authenticated user profile verified on ${alignment.activeProjectRef}, but environment/client URLs differ.${mismatchWarning}`,
+              })
+            );
           }
 
-          return res.json({
-            connected: true,
-            databaseConnected,
-            authConnected,
-            profilesReady: false,
-            profileCheckStatus: 'missing_user_profile',
-            authenticatedSession: true,
-            message:
-              'Supabase is connected, but no matching row was found in hms_user_profiles for the signed-in user.',
-          });
+          return res.json(
+            buildDiagnosticPayload({
+              profilesReady: false,
+              profileCheckStatus: 'missing_user_profile',
+              authenticatedSession: true,
+              schemaCacheReady: true,
+              message:
+                `Supabase is connected (${alignment.activeProjectRef}), but no matching row was found in hms_user_profiles for the signed-in user.${mismatchWarning}`,
+            })
+          );
         }
       } catch {
         // Fall through if provided browser token is stale/expired
@@ -1995,21 +2128,24 @@ app.get('/api/auth/supabase-status', async (req, res) => {
   if (hmsSession.user && ctx.adminClient) {
     try {
       const { data: sessionProfile, error: profErr } = await ctx.adminClient
+        .schema('public')
         .from('hms_user_profiles')
         .select('id, status')
         .eq('id', hmsSession.user.id)
         .maybeSingle();
 
       if (!profErr && sessionProfile) {
-        return res.json({
-          connected: true,
-          databaseConnected,
-          authConnected,
-          profilesReady: true,
-          profileCheckStatus: 'verified',
-          authenticatedSession: true,
-          message: 'Supabase is connected. Authenticated user profile verified.',
-        });
+        return res.json(
+          buildDiagnosticPayload({
+            profilesReady: alignment.aligned,
+            profileCheckStatus: 'verified',
+            authenticatedSession: true,
+            schemaCacheReady: true,
+            message: alignment.aligned
+              ? `Supabase is connected (${alignment.activeProjectRef}). Authenticated user profile verified.`
+              : `Authenticated user profile verified on ${alignment.activeProjectRef}, but environment/client URLs differ.${mismatchWarning}`,
+          })
+        );
       }
     } catch {
       // ignore transient error
@@ -2019,69 +2155,89 @@ app.get('/api/auth/supabase-status', async (req, res) => {
   if (ctx.adminClient) {
     try {
       const { count: profileCount, error: profileErr } = await ctx.adminClient
+        .schema('public')
         .from('hms_user_profiles')
         .select('id', { count: 'exact', head: true });
 
       if (profileErr) {
-        return res.json({
-          connected: true,
-          databaseConnected,
-          authConnected,
-          profilesReady: false,
-          profileCheckStatus: 'error',
-          authenticatedSession: false,
-          message: `Supabase is connected, but hms_user_profiles check returned: ${profileErr.message}`,
-        });
+        const profMsg = String(profileErr.message || '');
+        const isCacheMiss =
+          profileErr.code === 'PGRST205' ||
+          /Could not find the table .* in the schema cache/i.test(profMsg);
+        return res.json(
+          buildDiagnosticPayload({
+            profilesReady: false,
+            profileCheckStatus: 'error',
+            authenticatedSession: false,
+            schemaCacheReady: isCacheMiss ? false : schemaCacheReady,
+            message: isCacheMiss
+              ? `Supabase is connected (${alignment.activeProjectRef}), but PostgREST schema cache cannot find public.hms_user_profiles on this project.${mismatchWarning}`
+              : `Supabase is connected (${alignment.activeProjectRef}), but hms_user_profiles check returned: ${profMsg}${mismatchWarning}`,
+          })
+        );
       }
 
       const count = profileCount ?? 0;
       if (count > 0) {
-        return res.json({
-          connected: true,
-          databaseConnected,
-          authConnected,
-          profilesReady: true,
-          profileCheckStatus: 'verified',
-          authenticatedSession: false,
-          message: 'Supabase is connected.',
-        });
+        return res.json(
+          buildDiagnosticPayload({
+            profilesReady: alignment.aligned,
+            profileCheckStatus: 'verified',
+            authenticatedSession: false,
+            schemaCacheReady: true,
+            message: alignment.aligned
+              ? `Supabase is connected (${alignment.activeProjectRef}).`
+              : `Supabase is connected (${alignment.activeProjectRef}), but frontend/backend project references differ.${mismatchWarning}`,
+          })
+        );
       }
 
-      return res.json({
-        connected: true,
-        databaseConnected,
-        authConnected,
-        profilesReady: false,
-        profileCheckStatus: 'empty',
-        authenticatedSession: false,
-        message: 'Supabase is connected, but no user profile rows exist in hms_user_profiles.',
-      });
+      return res.json(
+        buildDiagnosticPayload({
+          profilesReady: false,
+          profileCheckStatus: 'empty',
+          authenticatedSession: false,
+          schemaCacheReady: true,
+          message: `Supabase is connected (${alignment.activeProjectRef}), but no user profile rows exist in hms_user_profiles.${mismatchWarning}`,
+        })
+      );
     } catch (err: any) {
-      return res.json({
-        connected: true,
-        databaseConnected,
-        authConnected,
+      return res.json(
+        buildDiagnosticPayload({
+          profilesReady: false,
+          profileCheckStatus: 'error',
+          authenticatedSession: false,
+          message: `Supabase is connected (${alignment.activeProjectRef}), but profile check failed: ${err?.message || 'unknown'}${mismatchWarning}`,
+        })
+      );
+    }
+  }
+
+  if (schemaCacheReady === false) {
+    return res.json(
+      buildDiagnosticPayload({
         profilesReady: false,
         profileCheckStatus: 'error',
         authenticatedSession: false,
-        message: `Supabase is connected, but profile check failed: ${err?.message || 'unknown'}`,
-      });
-    }
+        schemaCacheReady: false,
+        message: `Supabase is connected (${alignment.activeProjectRef}), but hms_user_profiles is not yet visible in the public PostgREST schema cache.${mismatchWarning}`,
+      })
+    );
   }
 
   // Standard unauthenticated login-screen check with anon key & RLS enabled:
   // Connectivity is verified without running an anonymous SELECT against RLS-protected hms_user_profiles.
-  return res.json({
-    connected: true,
-    databaseConnected,
-    authConnected,
-    profilesReady: true,
-    profileCheckStatus: 'requires_auth',
-    authenticatedSession: false,
-    rlsProtected: true,
-    message:
-      'Supabase database and Auth are connected. User profiles are protected by RLS and verified upon sign-in.',
-  });
+  return res.json(
+    buildDiagnosticPayload({
+      profilesReady: alignment.aligned,
+      profileCheckStatus: 'requires_auth',
+      authenticatedSession: false,
+      rlsProtected: true,
+      message: alignment.aligned
+        ? `Supabase database and Auth are connected (${alignment.activeProjectRef}). User profiles are protected by RLS and verified upon sign-in.`
+        : `Supabase database and Auth are connected (${alignment.activeProjectRef}), but frontend/backend project references differ.${mismatchWarning}`,
+    })
+  );
 });
 
 app.post('/api/auth/login', async (req, res) => {
@@ -2402,23 +2558,27 @@ app.get('/api/roles/permissions', requireAuth, (_req, res) => {
 });
 
 // Supabase + Local User & Hospital Access Synchronization Helpers
-async function syncHospitalToSupabase(hospital: any): Promise<void> {
-  if (!supabaseAdmin || !hospital?.id) return;
+async function syncHospitalToSupabase(hospital: any, reqHeaders?: any): Promise<void> {
+  const { dataClient } = resolveSupabaseTargetClients(reqHeaders);
+  if (!dataClient || !hospital?.id) return;
   try {
-    await supabaseAdmin.from('hms_hospitals').upsert(
-      {
-        id: hospital.id,
-        name: hospital.name,
-        code: hospital.code || '',
-        address: hospital.address || '',
-        phone: hospital.phone || '',
-        email: hospital.email || '',
-        contact_person: hospital.contactPerson || '',
-        status: hospital.status || 'active',
-        created_at: hospital.createdAt || new Date().toISOString(),
-      },
-      { onConflict: 'id' }
-    );
+    await dataClient
+      .schema('public')
+      .from('hms_hospitals')
+      .upsert(
+        {
+          id: hospital.id,
+          name: hospital.name,
+          code: hospital.code || '',
+          address: hospital.address || '',
+          phone: hospital.phone || '',
+          email: hospital.email || '',
+          contact_person: hospital.contactPerson || '',
+          status: hospital.status || 'active',
+          created_at: hospital.createdAt || new Date().toISOString(),
+        },
+        { onConflict: 'id' }
+      );
   } catch {
     // Non-fatal if Supabase hospital table is not yet provisioned
   }
@@ -2431,6 +2591,7 @@ async function upsertSupabaseUserProfileRow(
   const payload = { ...rowPayload };
   for (let attempt = 0; attempt < 8; attempt++) {
     const res = await client
+      .schema('public')
       .from('hms_user_profiles')
       .upsert(payload, { onConflict: 'id' });
     if (!res.error) return { error: null };
@@ -2448,7 +2609,7 @@ async function upsertSupabaseUserProfileRow(
 
     // Fallback when table lacks unique index on id or uses email as conflict target
     if (/no unique or exclusion constraint matching/i.test(msg)) {
-      const insertRes = await client.from('hms_user_profiles').insert(payload);
+      const insertRes = await client.schema('public').from('hms_user_profiles').insert(payload);
       return { error: insertRes.error || null };
     }
 
@@ -2457,13 +2618,14 @@ async function upsertSupabaseUserProfileRow(
   return { error: { message: 'Unable to match Supabase user profile schema.' } };
 }
 
-async function loadMergedUsers(): Promise<StoredUser[]> {
+async function loadMergedUsers(reqHeaders?: any): Promise<StoredUser[]> {
   const localUsers = ((db.users || []) as StoredUser[]).map((u) => ({ ...u }));
-  const client = supabaseAdmin || supabasePublic;
+  const { dataClient: client } = resolveSupabaseTargetClients(reqHeaders);
   if (!client) return localUsers;
 
   try {
     const { data, error } = await client
+      .schema('public')
       .from('hms_user_profiles')
       .select('*');
 
@@ -2514,7 +2676,8 @@ async function loadMergedUsers(): Promise<StoredUser[]> {
 
 async function findExistingFrontDeskForHospital(
   hospitalId: string,
-  excludeUserId?: string
+  excludeUserId?: string,
+  reqHeaders?: any
 ): Promise<{ id: string; name: string; status: UserStatus } | null> {
   const localUsers = (db.users || []) as StoredUser[];
   const localMatch = localUsers.find(
@@ -2524,10 +2687,11 @@ async function findExistingFrontDeskForHospital(
     return { id: localMatch.id, name: localMatch.name, status: localMatch.status };
   }
 
-  const client = supabaseAdmin || supabasePublic;
+  const { dataClient: client } = resolveSupabaseTargetClients(reqHeaders);
   if (client) {
     try {
       const { data } = await client
+        .schema('public')
         .from('hms_user_profiles')
         .select('*')
         .eq('hospital_id', hospitalId);
@@ -2554,7 +2718,8 @@ async function findExistingFrontDeskForHospital(
 async function findDuplicateUserIdentity(
   cleanPhone: string,
   email: string,
-  excludeUserId?: string
+  excludeUserId?: string,
+  reqHeaders?: any
 ): Promise<string | null> {
   const localUsers = (db.users || []) as StoredUser[];
   if (
@@ -2574,11 +2739,12 @@ async function findDuplicateUserIdentity(
     return 'A user with this email address already exists.';
   }
 
-  const client = supabaseAdmin || supabasePublic;
+  const { dataClient: client } = resolveSupabaseTargetClients(reqHeaders);
   if (client) {
     try {
       if (cleanPhone) {
         const { data: phoneRows } = await client
+          .schema('public')
           .from('hms_user_profiles')
           .select('*')
           .eq('phone_normalized', cleanPhone);
@@ -2588,6 +2754,7 @@ async function findDuplicateUserIdentity(
       }
       if (email) {
         const { data: emailRows } = await client
+          .schema('public')
           .from('hms_user_profiles')
           .select('*')
           .ilike('email', email);
@@ -2602,25 +2769,28 @@ async function findDuplicateUserIdentity(
   return null;
 }
 
-async function provisionSupabaseUserAccount(params: {
-  id: string;
-  name: string;
-  cleanPhone: string;
-  email: string;
-  password: string;
-  role: UserRole;
-  hospitalId: string | null;
-  status: UserStatus;
-  now: string;
-}): Promise<{ ok: true; authUserId: string | null } | { ok: false; status: number; error: string }> {
-  const client = supabaseAdmin || supabasePublic;
+async function provisionSupabaseUserAccount(
+  params: {
+    id: string;
+    name: string;
+    cleanPhone: string;
+    email: string;
+    password: string;
+    role: UserRole;
+    hospitalId: string | null;
+    status: UserStatus;
+    now: string;
+  },
+  reqHeaders?: any
+): Promise<{ ok: true; authUserId: string | null } | { ok: false; status: number; error: string }> {
+  const { url: projectUrl, dataClient: client, adminClient } = resolveSupabaseTargetClients(reqHeaders);
   if (!client) {
     return { ok: true, authUserId: null };
   }
 
   let authUserId: string | null = null;
   try {
-    if (supabaseAdmin) {
+    if (adminClient) {
       const createPayload: Record<string, unknown> = {
         password: params.password,
         user_metadata: {
@@ -2638,7 +2808,7 @@ async function provisionSupabaseUserAccount(params: {
         createPayload.phone_confirm = true;
       }
 
-      const { data: authData } = await supabaseAdmin.auth.admin.createUser(createPayload as any);
+      const { data: authData } = await adminClient.auth.admin.createUser(createPayload as any);
       authUserId = authData?.user?.id || null;
     }
 
@@ -2658,8 +2828,8 @@ async function provisionSupabaseUserAccount(params: {
     });
 
     if (profileErr) {
-      if (authUserId && supabaseAdmin) {
-        await supabaseAdmin.auth.admin.deleteUser(authUserId).catch(() => {});
+      if (authUserId && adminClient) {
+        await adminClient.auth.admin.deleteUser(authUserId).catch(() => {});
       }
       const errMsg = String(profileErr.message || '');
       if (/unique|duplicate/i.test(errMsg)) {
@@ -2669,12 +2839,16 @@ async function provisionSupabaseUserAccount(params: {
           error: 'Duplicate user or Front Desk assignment rejected by database constraint.',
         };
       }
-      if (/Could not find the table .* in the schema cache|relation .* does not exist/i.test(errMsg)) {
+      if (profileErr.code === 'PGRST205' || /Could not find the table .* in the schema cache|relation .* does not exist/i.test(errMsg)) {
+        const alignment = inspectSupabaseUrlAlignment(reqHeaders);
+        const mismatchHint = !alignment.aligned
+          ? ` Project mismatch detected (active: ${alignment.activeProjectRef}, mismatched: ${alignment.mismatchedSources.join(', ')}).`
+          : '';
         return {
           ok: false,
           status: 500,
           error:
-            `Could not persist user profile: ${errMsg}. Verify SUPABASE_URL points to the project containing public.hms_user_profiles and run "NOTIFY pgrst, 'reload schema';" in Supabase SQL Editor.`,
+            `Could not persist user profile on ${projectUrl}: ${errMsg}.${mismatchHint} Verify Production SUPABASE_URL matches the project containing public.hms_user_profiles, ensure "public" is in Exposed Schemas, and run "NOTIFY pgrst, 'reload schema';" in Supabase SQL Editor.`,
         };
       }
       return {
@@ -2705,17 +2879,19 @@ async function updateSupabaseUserAccount(
     status: UserStatus;
     updatedAt: string;
   },
-  newPassword?: string
+  newPassword?: string,
+  reqHeaders?: any
 ): Promise<{ ok: true; authUserId: string | null } | { ok: false; status: number; error: string }> {
-  const client = supabaseAdmin || supabasePublic;
+  const { dataClient: client, adminClient } = resolveSupabaseTargetClients(reqHeaders);
   if (!client) {
     return { ok: true, authUserId: target.authUserId ?? null };
   }
 
   try {
     let authUserId = target.authUserId || null;
-    if (supabaseAdmin && !authUserId) {
-      const { data: existingProfile } = await supabaseAdmin
+    if (adminClient && !authUserId) {
+      const { data: existingProfile } = await adminClient
+        .schema('public')
         .from('hms_user_profiles')
         .select('*')
         .eq('id', target.id)
@@ -2723,7 +2899,7 @@ async function updateSupabaseUserAccount(
       authUserId = existingProfile?.auth_user_id || null;
     }
 
-    if (supabaseAdmin && authUserId) {
+    if (adminClient && authUserId) {
       const updatePayload: Record<string, unknown> = {
         user_metadata: {
           name: next.name,
@@ -2739,7 +2915,7 @@ async function updateSupabaseUserAccount(
         updatePayload.email = next.email;
         updatePayload.email_confirm = true;
       }
-      await supabaseAdmin.auth.admin
+      await adminClient.auth.admin
         .updateUserById(authUserId, updatePayload as any)
         .catch(() => {});
     }
@@ -2777,8 +2953,8 @@ async function updateSupabaseUserAccount(
 }
 
 // User & Role Management (Master Admin only)
-app.get('/api/users', requireAuth, requireRoles(['admin']), async (_req: AuthenticatedRequest, res) => {
-  const merged = await loadMergedUsers();
+app.get('/api/users', requireAuth, requireRoles(['admin']), async (req: AuthenticatedRequest, res) => {
+  const merged = await loadMergedUsers(req.headers);
   res.json(merged.map(sanitizeUser));
 });
 
@@ -2825,7 +3001,7 @@ app.post('/api/users', requireAuth, requireRoles(['admin']), async (req: Authent
 
   // Strictly enforce ONE Front Desk account per hospital at database/backend level
   if (roleInput === 'front_desk' && effectiveHospitalId) {
-    const existingFd = await findExistingFrontDeskForHospital(effectiveHospitalId);
+    const existingFd = await findExistingFrontDeskForHospital(effectiveHospitalId, undefined, req.headers);
     if (existingFd) {
       return res.status(409).json({
         error: `This hospital already has a Front Desk account (${existingFd.name}). Each hospital can have only one Front Desk account — please edit or reactivate the existing account instead.`,
@@ -2833,7 +3009,7 @@ app.post('/api/users', requireAuth, requireRoles(['admin']), async (req: Authent
     }
   }
 
-  const dupError = await findDuplicateUserIdentity(cleanPhone, email);
+  const dupError = await findDuplicateUserIdentity(cleanPhone, email, undefined, req.headers);
   if (dupError) {
     return res.status(409).json({ error: dupError });
   }
@@ -2842,17 +3018,20 @@ app.post('/api/users', requireAuth, requireRoles(['admin']), async (req: Authent
   const now = new Date().toISOString();
 
   // Provision through Supabase Auth & hms_user_profiles when Supabase is configured
-  const supaProvision = await provisionSupabaseUserAccount({
-    id: userId,
-    name,
-    cleanPhone,
-    email,
-    password,
-    role: roleInput,
-    hospitalId: effectiveHospitalId,
-    status: statusInput,
-    now,
-  });
+  const supaProvision = await provisionSupabaseUserAccount(
+    {
+      id: userId,
+      name,
+      cleanPhone,
+      email,
+      password,
+      role: roleInput,
+      hospitalId: effectiveHospitalId,
+      status: statusInput,
+      now,
+    },
+    req.headers
+  );
   if (!supaProvision.ok) {
     return res.status(supaProvision.status).json({ error: supaProvision.error });
   }
@@ -2888,8 +3067,10 @@ app.put('/api/users/:id', requireAuth, requireRoles(['admin']), async (req: Auth
   let idx = users.findIndex((u) => u.id === id);
   let target: StoredUser | undefined = idx >= 0 ? users[idx] : undefined;
 
-  if (!target && (supabaseAdmin || supabasePublic)) {
-    const merged = await loadMergedUsers();
+  const { dataClient: reqSupaClient } = resolveSupabaseTargetClients(req.headers);
+
+  if (!target && reqSupaClient) {
+    const merged = await loadMergedUsers(req.headers);
     target = merged.find((u) => u.id === id);
   }
   if (!target) return res.status(404).json({ error: 'User not found.' });
@@ -2919,7 +3100,7 @@ app.put('/api/users/:id', requireAuth, requireRoles(['admin']), async (req: Auth
     return res.status(400).json({ error: 'Invalid role selected.' });
   }
 
-  const dupError = await findDuplicateUserIdentity(nextPhone, nextEmail, id);
+  const dupError = await findDuplicateUserIdentity(nextPhone, nextEmail, id, req.headers);
   if (dupError) {
     return res.status(409).json({ error: dupError });
   }
@@ -2929,7 +3110,7 @@ app.put('/api/users/:id', requireAuth, requireRoles(['admin']), async (req: Auth
   }
 
   if (target.role === 'admin' && (nextRole !== 'admin' || nextStatus !== 'active')) {
-    const mergedUsers = await loadMergedUsers();
+    const mergedUsers = await loadMergedUsers(req.headers);
     const otherActiveAdmins = mergedUsers.filter(
       (u) => u.id !== target!.id && u.role === 'admin' && u.status === 'active'
     );
@@ -2948,7 +3129,7 @@ app.put('/api/users/:id', requireAuth, requireRoles(['admin']), async (req: Auth
       return res.status(400).json({ error: 'Valid assigned hospital is required.' });
     }
     if (nextRole === 'front_desk') {
-      const otherFd = await findExistingFrontDeskForHospital(nextHospitalId, id);
+      const otherFd = await findExistingFrontDeskForHospital(nextHospitalId, id, req.headers);
       if (otherFd) {
         return res.status(409).json({
           error: `This hospital already has a Front Desk account (${otherFd.name}). Each hospital can only have one Front Desk account.`,
@@ -2981,7 +3162,8 @@ app.put('/api/users/:id', requireAuth, requireRoles(['admin']), async (req: Auth
       status: nextStatus,
       updatedAt,
     },
-    rawNewPass || undefined
+    rawNewPass || undefined,
+    req.headers
   );
   if (!supaUpdate.ok) {
     return res.status(supaUpdate.status).json({ error: supaUpdate.error });
@@ -3017,8 +3199,10 @@ app.delete('/api/users/:id', requireAuth, requireRoles(['admin']), async (req: A
   const { id } = req.params;
   const users = (db.users || []) as StoredUser[];
   let target = users.find((u) => u.id === id);
-  if (!target && (supabaseAdmin || supabasePublic)) {
-    const merged = await loadMergedUsers();
+  const { dataClient: profileClient, adminClient: deleteAdminClient } = resolveSupabaseTargetClients(req.headers);
+
+  if (!target && profileClient) {
+    const merged = await loadMergedUsers(req.headers);
     target = merged.find((u) => u.id === id);
   }
   if (!target) return res.status(404).json({ error: 'User not found.' });
@@ -3027,7 +3211,7 @@ app.delete('/api/users/:id', requireAuth, requireRoles(['admin']), async (req: A
     return res.status(400).json({ error: 'You cannot delete your own active account.' });
   }
   if (target.role === 'admin' && target.status === 'active') {
-    const mergedUsers = await loadMergedUsers();
+    const mergedUsers = await loadMergedUsers(req.headers);
     const otherActiveAdmins = mergedUsers.filter(
       (u) => u.id !== target!.id && u.role === 'admin' && u.status === 'active'
     );
@@ -3036,18 +3220,18 @@ app.delete('/api/users/:id', requireAuth, requireRoles(['admin']), async (req: A
     }
   }
 
-  const profileClient = supabaseAdmin || supabasePublic;
   if (profileClient) {
     try {
       const { data: profileRow } = await profileClient
+        .schema('public')
         .from('hms_user_profiles')
         .select('*')
         .eq('id', id)
         .maybeSingle();
       const authUid = target.authUserId || profileRow?.auth_user_id || null;
-      await profileClient.from('hms_user_profiles').delete().eq('id', id);
-      if (authUid && supabaseAdmin) {
-        await supabaseAdmin.auth.admin.deleteUser(authUid).catch(() => {});
+      await profileClient.schema('public').from('hms_user_profiles').delete().eq('id', id);
+      if (authUid && deleteAdminClient) {
+        await deleteAdminClient.auth.admin.deleteUser(authUid).catch(() => {});
       }
     } catch {
       // continue local cleanup
@@ -3093,7 +3277,7 @@ app.post('/api/hospitals', requireAuth, requireRoles(['admin']), async (req: Aut
     if (!adminPassword || adminPassword.length < 6) {
       return res.status(400).json({ error: 'Hospital Admin password must be at least 6 characters.' });
     }
-    const dupErr = await findDuplicateUserIdentity(normAdminPhone, adminEmail);
+    const dupErr = await findDuplicateUserIdentity(normAdminPhone, adminEmail, undefined, req.headers);
     if (dupErr) {
       return res.status(409).json({ error: dupErr });
     }
@@ -3118,17 +3302,20 @@ app.post('/api/hospitals', requireAuth, requireRoles(['admin']), async (req: Aut
   let adminUserToStore: StoredUser | null = null;
   if (adminEmail && adminPassword) {
     const adminUserId = crypto.randomUUID();
-    const supaProvision = await provisionSupabaseUserAccount({
-      id: adminUserId,
-      name: adminName,
-      cleanPhone: normAdminPhone || '+919999988888',
-      email: adminEmail,
-      password: adminPassword,
-      role: 'hospital_admin',
-      hospitalId: hospId,
-      status: 'active',
-      now,
-    });
+    const supaProvision = await provisionSupabaseUserAccount(
+      {
+        id: adminUserId,
+        name: adminName,
+        cleanPhone: normAdminPhone || '+919999988888',
+        email: adminEmail,
+        password: adminPassword,
+        role: 'hospital_admin',
+        hospitalId: hospId,
+        status: 'active',
+        now,
+      },
+      req.headers
+    );
     if (!supaProvision.ok) {
       return res.status(supaProvision.status).json({ error: supaProvision.error });
     }
@@ -3160,7 +3347,7 @@ app.post('/api/hospitals', requireAuth, requireRoles(['admin']), async (req: Aut
     db.users = users as any;
   }
 
-  await syncHospitalToSupabase(newHosp);
+  await syncHospitalToSupabase(newHosp, req.headers);
   saveDb();
   res.json({ hospital: newHosp, adminUser: createdAdminUser });
 });
@@ -3175,7 +3362,7 @@ app.put('/api/hospitals/:id', requireAuth, requireRoles(['admin']), async (req: 
     ...req.body,
     id,
   };
-  await syncHospitalToSupabase(db.hospitals[index]);
+  await syncHospitalToSupabase(db.hospitals[index], req.headers);
   saveDb();
   res.json(db.hospitals[index]);
 });

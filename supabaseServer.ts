@@ -70,6 +70,72 @@ function resolveSupabaseAnonKey(reqHeaders?: any): string {
   );
 }
 
+export function extractSupabaseProjectRef(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.toLowerCase();
+    const firstLabel = host.split('.')[0] || '';
+    return firstLabel;
+  } catch {
+    return '';
+  }
+}
+
+export function inspectSupabaseUrlAlignment(reqHeaders?: any): {
+  activeBackendUrl: string;
+  activeProjectRef: string;
+  serverEnvRef: string;
+  nextPublicEnvRef: string;
+  viteEnvRef: string;
+  configuredProjectRef: string;
+  frontendHeaderRef: string;
+  mismatchedSources: string[];
+  aligned: boolean;
+} {
+  const serverUrl = cleanEnv(process.env.SUPABASE_URL);
+  const nextUrl = cleanEnv(process.env.NEXT_PUBLIC_SUPABASE_URL);
+  const viteUrl = cleanEnv(process.env.VITE_SUPABASE_URL);
+  const configuredProjectRef = cleanEnv(process.env.SUPABASE_PROJECT_REF).toLowerCase();
+  const headerUrl = getHeaderValue(reqHeaders, 'x-supabase-url');
+  const frontendHeaderUrl = getHeaderValue(reqHeaders, 'x-frontend-supabase-url');
+
+  const activeBackendUrl = resolveSupabaseUrl(reqHeaders);
+  const activeProjectRef = extractSupabaseProjectRef(activeBackendUrl);
+  const serverEnvRef = extractSupabaseProjectRef(serverUrl);
+  const nextPublicEnvRef = extractSupabaseProjectRef(nextUrl);
+  const viteEnvRef = extractSupabaseProjectRef(viteUrl);
+  const frontendHeaderRef = extractSupabaseProjectRef(frontendHeaderUrl || headerUrl);
+
+  const mismatchedSources: string[] = [];
+  if (serverEnvRef && activeProjectRef && serverEnvRef !== activeProjectRef) {
+    mismatchedSources.push(`SUPABASE_URL (${serverEnvRef})`);
+  }
+  if (nextPublicEnvRef && activeProjectRef && nextPublicEnvRef !== activeProjectRef) {
+    mismatchedSources.push(`NEXT_PUBLIC_SUPABASE_URL (${nextPublicEnvRef})`);
+  }
+  if (viteEnvRef && activeProjectRef && viteEnvRef !== activeProjectRef) {
+    mismatchedSources.push(`VITE_SUPABASE_URL (${viteEnvRef})`);
+  }
+  if (configuredProjectRef && activeProjectRef && configuredProjectRef !== activeProjectRef) {
+    mismatchedSources.push(`SUPABASE_PROJECT_REF (${configuredProjectRef})`);
+  }
+  if (frontendHeaderRef && activeProjectRef && frontendHeaderRef !== activeProjectRef) {
+    mismatchedSources.push(`Frontend browser client (${frontendHeaderRef})`);
+  }
+
+  return {
+    activeBackendUrl,
+    activeProjectRef,
+    serverEnvRef,
+    nextPublicEnvRef,
+    viteEnvRef,
+    configuredProjectRef,
+    frontendHeaderRef,
+    mismatchedSources,
+    aligned: mismatchedSources.length === 0,
+  };
+}
+
 export function getSupabaseAdminClient(): SupabaseClient | null {
   if (cachedAdminClient) {
     return cachedAdminClient;
@@ -82,6 +148,7 @@ export function getSupabaseAdminClient(): SupabaseClient | null {
   }
 
   cachedAdminClient = createClient(url, serviceKey, {
+    db: { schema: 'public' },
     auth: {
       persistSession: false,
       autoRefreshToken: false,
@@ -103,6 +170,7 @@ export function getSupabasePublicServerClient(): SupabaseClient | null {
   }
 
   cachedPublicServerClient = createClient(url, anonKey, {
+    db: { schema: 'public' },
     auth: {
       persistSession: false,
       autoRefreshToken: false,
@@ -133,6 +201,7 @@ export function resolveSupabaseClientFromHeaders(reqHeaders?: any): SupabaseClie
   }
 
   return createClient(url, key, {
+    db: { schema: 'public' },
     auth: {
       persistSession: false,
       autoRefreshToken: false,
@@ -166,6 +235,7 @@ export function resolveSupabaseStatusContext(reqHeaders?: any): {
   const publicClient =
     url && connectivityKey
       ? createClient(url, connectivityKey, {
+          db: { schema: 'public' },
           auth: {
             persistSession: false,
             autoRefreshToken: false,
@@ -176,6 +246,7 @@ export function resolveSupabaseStatusContext(reqHeaders?: any): {
   const adminClient =
     !hasCustomUrlHeader && url && serviceKey
       ? createClient(url, serviceKey, {
+          db: { schema: 'public' },
           auth: {
             persistSession: false,
             autoRefreshToken: false,
@@ -193,6 +264,22 @@ export function resolveSupabaseStatusContext(reqHeaders?: any): {
   };
 }
 
+export function resolveSupabaseTargetClients(reqHeaders?: any): {
+  url: string;
+  hasCustomUrlHeader: boolean;
+  dataClient: SupabaseClient | null;
+  adminClient: SupabaseClient | null;
+} {
+  const ctx = resolveSupabaseStatusContext(reqHeaders);
+  const dataClient = ctx.adminClient || resolveSupabaseClientFromHeaders(reqHeaders) || ctx.publicClient;
+  return {
+    url: ctx.url,
+    hasCustomUrlHeader: ctx.hasCustomUrlHeader,
+    dataClient,
+    adminClient: ctx.adminClient,
+  };
+}
+
 export function createStatelessSupabaseAuthClient(
   preferServiceKey = false,
   reqHeaders?: any
@@ -205,6 +292,7 @@ export function createStatelessSupabaseAuthClient(
     return null;
   }
   return createClient(url, key, {
+    db: { schema: 'public' },
     auth: {
       persistSession: false,
       autoRefreshToken: false,
@@ -223,6 +311,7 @@ export function createSupabaseUserScopedClient(
     return null;
   }
   return createClient(url, anonKey, {
+    db: { schema: 'public' },
     global: {
       headers: {
         Authorization: `Bearer ${accessToken}`,

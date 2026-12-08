@@ -27,6 +27,10 @@ function getSupabaseBrowserConfig(): { url: string; key: string } {
   return { url, key };
 }
 
+export function getSupabaseBrowserUrl(): string {
+  return getSupabaseBrowserConfig().url;
+}
+
 export function isSupabaseConfigured(): boolean {
   const { url, key } = getSupabaseBrowserConfig();
   return Boolean(url && key);
@@ -47,6 +51,7 @@ export function getSupabaseClient(): SupabaseClient | null {
   }
 
   cachedClient = createClient(url, key, {
+    db: { schema: 'public' },
     auth: {
       persistSession: true,
       autoRefreshToken: true,
