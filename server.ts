@@ -2558,11 +2558,12 @@ app.get('/api/roles/permissions', requireAuth, (_req, res) => {
 });
 
 // Supabase + Local User & Hospital Access Synchronization Helpers
-async function syncHospitalToSupabase(hospital: any, reqHeaders?: any): Promise<void> {
-  const { dataClient } = resolveSupabaseTargetClients(reqHeaders);
-  if (!dataClient || !hospital?.id) return;
+async function syncHospitalToSupabase(hospital: any, reqHeaders?: any): Promise<{ error: any | null }> {
+  const { dataClient, adminClient } = resolveSupabaseTargetClients(reqHeaders);
+  const client = adminClient || dataClient;
+  if (!client || !hospital?.id) return { error: null };
   try {
-    await dataClient
+    const res = await client
       .schema('public')
       .from('hms_hospitals')
       .upsert(
@@ -2579,8 +2580,9 @@ async function syncHospitalToSupabase(hospital: any, reqHeaders?: any): Promise<
         },
         { onConflict: 'id' }
       );
-  } catch {
-    // Non-fatal if Supabase hospital table is not yet provisioned
+    return { error: res.error || null };
+  } catch (err: any) {
+    return { error: err };
   }
 }
 
@@ -2784,7 +2786,8 @@ async function provisionSupabaseUserAccount(
   reqHeaders?: any
 ): Promise<{ ok: true; authUserId: string | null } | { ok: false; status: number; error: string }> {
   const { url: projectUrl, dataClient: client, adminClient } = resolveSupabaseTargetClients(reqHeaders);
-  if (!client) {
+  const targetClient = adminClient || client;
+  if (!targetClient) {
     return { ok: true, authUserId: null };
   }
 
@@ -2812,7 +2815,7 @@ async function provisionSupabaseUserAccount(
       authUserId = authData?.user?.id || null;
     }
 
-    const { error: profileErr } = await upsertSupabaseUserProfileRow(client, {
+    const { error: profileErr } = await upsertSupabaseUserProfileRow(targetClient, {
       id: params.id,
       auth_user_id: authUserId,
       name: params.name,
@@ -3269,6 +3272,28 @@ app.post('/api/hospitals', requireAuth, requireRoles(['admin']), async (req: Aut
     return res.status(409).json({ error: 'A hospital with this name or mobile number already exists.' });
   }
 
+  const { dataClient, adminClient } = resolveSupabaseTargetClients(req.headers);
+  const targetClient = adminClient || dataClient;
+  if (targetClient) {
+    try {
+      const { data: remoteHospitals } = await targetClient
+        .schema('public')
+        .from('hms_hospitals')
+        .select('*');
+      if (Array.isArray(remoteHospitals)) {
+        if (
+          remoteHospitals.some(
+            (h) =>
+              String(h.name || '').trim().toLowerCase() === name.toLowerCase() ||
+              String(h.phone || '').trim() === phone
+          )
+        ) {
+          return res.status(409).json({ error: 'A hospital with this name or mobile number already exists.' });
+        }
+      }
+    } catch {}
+  }
+
   const normAdminPhone = normalizePhoneNumber(adminPhone || phone, '+91');
   if (adminEmail) {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(adminEmail)) {
@@ -3298,6 +3323,23 @@ app.post('/api/hospitals', requireAuth, requireRoles(['admin']), async (req: Aut
     createdAt: now,
   };
 
+  // 1. Create the hospital record in Supabase FIRST before provisioning admin user referencing its UUID
+  let hospitalCreatedInSupabase = false;
+  if (targetClient) {
+    const syncRes = await syncHospitalToSupabase(newHosp, req.headers);
+    if (syncRes.error) {
+      const errCode = String(syncRes.error.code || '');
+      const errMsg = String(syncRes.error.message || '');
+      if (errCode === 'PGRST205' || /Could not find the table .* in the schema cache|relation .* does not exist/i.test(errMsg)) {
+        return res.status(500).json({
+          error: `Could not create hospital on Supabase: ${errMsg}. Verify hms_hospitals table exists in public schema and run schema reload.`,
+        });
+      }
+      return res.status(500).json({ error: `Could not create hospital record in database: ${errMsg}` });
+    }
+    hospitalCreatedInSupabase = true;
+  }
+
   let createdAdminUser: any = null;
   let adminUserToStore: StoredUser | null = null;
   if (adminEmail && adminPassword) {
@@ -3317,6 +3359,12 @@ app.post('/api/hospitals', requireAuth, requireRoles(['admin']), async (req: Aut
       req.headers
     );
     if (!supaProvision.ok) {
+      // Handle failure without leaving incomplete records: cleanup hospital from Supabase if created
+      if (hospitalCreatedInSupabase && targetClient) {
+        try {
+          await targetClient.schema('public').from('hms_hospitals').delete().eq('id', hospId);
+        } catch {}
+      }
       return res.status(supaProvision.status).json({ error: supaProvision.error });
     }
 
@@ -3347,7 +3395,6 @@ app.post('/api/hospitals', requireAuth, requireRoles(['admin']), async (req: Aut
     db.users = users as any;
   }
 
-  await syncHospitalToSupabase(newHosp, req.headers);
   saveDb();
   res.json({ hospital: newHosp, adminUser: createdAdminUser });
 });
