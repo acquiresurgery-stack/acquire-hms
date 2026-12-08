@@ -2676,6 +2676,56 @@ async function loadMergedUsers(reqHeaders?: any): Promise<StoredUser[]> {
   }
 }
 
+async function loadMergedHospitals(reqHeaders?: any): Promise<any[]> {
+  const localHospitals = ((db.hospitals || []) as any[]).map((h) => ({ ...h }));
+  const { dataClient, adminClient } = resolveSupabaseTargetClients(reqHeaders);
+  const client = adminClient || dataClient;
+  if (!client) return localHospitals;
+
+  try {
+    const { data, error } = await client
+      .schema('public')
+      .from('hms_hospitals')
+      .select('*');
+
+    if (error || !Array.isArray(data)) return localHospitals;
+
+    const merged = [...localHospitals];
+    for (const row of data) {
+      const rowId = String(row.id || '').trim();
+      if (!rowId) continue;
+      const rowName = String(row.name || '').trim();
+      const existingIdx = merged.findIndex(
+        (h) => h.id === rowId || (rowName && h.name.toLowerCase() === rowName.toLowerCase())
+      );
+
+      const supaHospital = {
+        id: rowId,
+        name: rowName || 'Hospital Facility',
+        code: String(row.code || (rowName ? rowName.slice(0, 3).toUpperCase() : 'HSP')),
+        address: String(row.address || ''),
+        phone: String(row.phone || ''),
+        email: String(row.email || ''),
+        contactPerson: String(row.contact_person || row.contactPerson || ''),
+        status: String(row.status || 'active'),
+        treatments: existingIdx >= 0 ? merged[existingIdx].treatments || [] : [],
+        createdAt: row.created_at || row.createdAt || (existingIdx >= 0 ? merged[existingIdx].createdAt : new Date().toISOString()),
+      };
+
+      if (existingIdx >= 0) {
+        merged[existingIdx] = { ...merged[existingIdx], ...supaHospital };
+      } else {
+        merged.push(supaHospital);
+      }
+    }
+    const sorted = merged.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    db.hospitals = sorted as any;
+    return sorted;
+  } catch {
+    return localHospitals;
+  }
+}
+
 async function findExistingFrontDeskForHospital(
   hospitalId: string,
   excludeUserId?: string,
@@ -3247,12 +3297,13 @@ app.delete('/api/users/:id', requireAuth, requireRoles(['admin']), async (req: A
 });
 
 // Hospitals
-app.get('/api/hospitals', requireAuth, (req: AuthenticatedRequest, res) => {
+app.get('/api/hospitals', requireAuth, async (req: AuthenticatedRequest, res) => {
   const user = req.authUser!;
+  const hospitals = await loadMergedHospitals(req.headers);
   if (isHospitalScopedRole(user.role)) {
-    return res.json((db.hospitals as any[]).filter((h) => h.id === user.hospitalId));
+    return res.json(hospitals.filter((h) => h.id === user.hospitalId));
   }
-  res.json(db.hospitals);
+  res.json(hospitals);
 });
 
 app.post('/api/hospitals', requireAuth, requireRoles(['admin']), async (req: AuthenticatedRequest, res) => {
@@ -3267,7 +3318,7 @@ app.post('/api/hospitals', requireAuth, requireRoles(['admin']), async (req: Aut
   if (!name) return res.status(400).json({ error: 'Hospital name is required.' });
   if (!phone) return res.status(400).json({ error: 'Hospital mobile number is required.' });
 
-  const hospitals = (db.hospitals || []) as any[];
+  const hospitals = await loadMergedHospitals(req.headers);
   if (hospitals.some((h) => h.name.toLowerCase() === name.toLowerCase() || h.phone === phone)) {
     return res.status(409).json({ error: 'A hospital with this name or mobile number already exists.' });
   }
