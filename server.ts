@@ -2669,6 +2669,14 @@ async function provisionSupabaseUserAccount(params: {
           error: 'Duplicate user or Front Desk assignment rejected by database constraint.',
         };
       }
+      if (/Could not find the table .* in the schema cache|relation .* does not exist/i.test(errMsg)) {
+        return {
+          ok: false,
+          status: 500,
+          error:
+            `Could not persist user profile: ${errMsg}. Verify SUPABASE_URL points to the project containing public.hms_user_profiles and run "NOTIFY pgrst, 'reload schema';" in Supabase SQL Editor.`,
+        };
+      }
       return {
         ok: false,
         status: 500,
@@ -2830,7 +2838,7 @@ app.post('/api/users', requireAuth, requireRoles(['admin']), async (req: Authent
     return res.status(409).json({ error: dupError });
   }
 
-  const userId = `usr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const userId = crypto.randomUUID();
   const now = new Date().toISOString();
 
   // Provision through Supabase Auth & hms_user_profiles when Supabase is configured
@@ -3092,7 +3100,7 @@ app.post('/api/hospitals', requireAuth, requireRoles(['admin']), async (req: Aut
   }
 
   const now = new Date().toISOString();
-  const hospId = 'hosp-' + Date.now();
+  const hospId = crypto.randomUUID();
   const newHosp = {
     id: hospId,
     name,
@@ -3109,7 +3117,7 @@ app.post('/api/hospitals', requireAuth, requireRoles(['admin']), async (req: Aut
   let createdAdminUser: any = null;
   let adminUserToStore: StoredUser | null = null;
   if (adminEmail && adminPassword) {
-    const adminUserId = `usr-hospadmin-${Date.now()}`;
+    const adminUserId = crypto.randomUUID();
     const supaProvision = await provisionSupabaseUserAccount({
       id: adminUserId,
       name: adminName,
