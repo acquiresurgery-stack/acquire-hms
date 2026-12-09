@@ -143,13 +143,9 @@ export const PatientHistoryModal: React.FC<PatientHistoryModalProps> = ({
                     <span className="font-medium text-slate-800">Source Name / Details:</span>{' '}
                     {patient.sourceDetails || 'Not provided'}
                   </div>
-                  <div>
+                  <div className="sm:col-span-2">
                     <span className="font-medium text-slate-800">Address:</span>{' '}
                     {patient.address || 'Not provided'}
-                  </div>
-                  <div>
-                    <span className="font-medium text-slate-800">Email:</span>{' '}
-                    {patient.email || 'Not provided'}
                   </div>
                   <div>
                     <span className="font-medium text-slate-800">Lead Status:</span>{' '}

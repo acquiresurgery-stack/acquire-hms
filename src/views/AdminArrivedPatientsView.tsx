@@ -33,7 +33,6 @@ function buildFallbackPatientFromRow(row: MasterAdminPatientRow): Patient {
     age: row.appointment?.age ?? null,
     gender: row.appointment?.gender || '',
     address: '',
-    email: '',
     bloodGroup: '',
     medicalHistory: row.appointment?.chiefComplaint || '',
     hospitalId: row.hospitalId,

@@ -214,7 +214,6 @@ test('verifies Sales appointment ownership matching by userId and creator fields
   const salesUser = {
     id: 'usr-sales-1',
     name: 'Riya Verma',
-    email: 'riya@medflow.hms',
     role: 'sales' as const,
   };
 
@@ -294,35 +293,30 @@ test('enforces role-based edit permissions across admin, sales, front_desk, and 
   const masterAdmin = {
     id: 'usr-admin',
     name: 'Master Admin',
-    email: 'admin@medflow.hms',
     role: 'admin' as const,
     hospitalId: '',
   };
   const salesOne = {
     id: 'usr-sales-1',
     name: 'Riya Verma',
-    email: 'riya@medflow.hms',
     role: 'sales' as const,
     hospitalId: '',
   };
   const salesTwo = {
     id: 'usr-sales-2',
     name: 'Karan Mehta',
-    email: 'karan@medflow.hms',
     role: 'sales' as const,
     hospitalId: '',
   };
   const frontDeskHosp1 = {
     id: 'usr-fd-1',
     name: 'Neha Front Desk',
-    email: 'fd1@cgh.hms',
     role: 'front_desk' as const,
     hospitalId: 'hosp-1',
   };
   const hospAdminHosp2 = {
     id: 'usr-ha-2',
     name: 'Dr. Rao Admin',
-    email: 'ha2@sjm.hms',
     role: 'hospital_admin' as const,
     hospitalId: 'hosp-2',
   };

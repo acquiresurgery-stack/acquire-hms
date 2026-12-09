@@ -311,7 +311,7 @@ export function isAppointmentOwnedBySalesUser(
     | 'salesPersonName'
     | 'createdBy'
   >,
-  user: Pick<UserAccount, 'id' | 'name' | 'email' | 'role'>
+  user: Pick<UserAccount, 'id' | 'name' | 'role'>
 ): boolean {
   if (user.role !== 'sales') return true;
   const ownerUserId = String(apt.bookedByUserId || '').trim();
@@ -322,7 +322,6 @@ export function isAppointmentOwnedBySalesUser(
     );
   }
   const userNameNorm = String(user.name || '').trim().toLowerCase();
-  const userEmailNorm = String(user.email || '').trim().toLowerCase();
   const candidates = [
     apt.salespersonName,
     apt.salesPersonName,
@@ -333,13 +332,11 @@ export function isAppointmentOwnedBySalesUser(
     .map((v) => String(v || '').trim().toLowerCase())
     .filter(Boolean);
 
-  return candidates.some(
-    (c) => (userNameNorm && c === userNameNorm) || (userEmailNorm && c === userEmailNorm)
-  );
+  return candidates.some((c) => Boolean(userNameNorm && c === userNameNorm));
 }
 
 export function canUserEditAppointment(
-  user: Pick<UserAccount, 'id' | 'name' | 'email' | 'role' | 'hospitalId'> | null | undefined,
+  user: Pick<UserAccount, 'id' | 'name' | 'role' | 'hospitalId'> | null | undefined,
   apt:
     | Pick<
         Appointment,
@@ -365,7 +362,7 @@ export function canUserEditAppointment(
 }
 
 export function canUserEditPatientRecord(
-  user: Pick<UserAccount, 'id' | 'name' | 'email' | 'role' | 'hospitalId'> | null | undefined,
+  user: Pick<UserAccount, 'id' | 'name' | 'role' | 'hospitalId'> | null | undefined,
   pat:
     | Pick<
         Patient,

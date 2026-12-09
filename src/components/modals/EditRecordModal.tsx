@@ -46,7 +46,6 @@ const EMPTY_FORM: PatientAppointmentEditFormValues = {
   age: '',
   gender: '',
   address: '',
-  email: '',
   bloodGroup: '',
   occupation: '',
   medicalHistory: '',
@@ -82,7 +81,6 @@ function buildInitialEditValues(
     age: ageStr,
     gender: (pat?.gender || apt?.gender || '').trim(),
     address: (pat?.address || '').trim(),
-    email: (pat?.email || '').trim(),
     bloodGroup: (pat?.bloodGroup || '').trim(),
     occupation: (apt?.occupation || pat?.occupation || '').trim(),
     medicalHistory: (pat?.medicalHistory || '').trim(),
@@ -377,7 +375,6 @@ export const EditRecordModal: React.FC<EditRecordModalProps> = ({
           age: form.age.trim() === '' ? '' : Number(form.age),
           gender: form.gender.trim(),
           address: form.address.trim(),
-          email: form.email.trim(),
           bloodGroup: form.bloodGroup.trim(),
           occupation: form.occupation.trim(),
           medicalHistory: form.medicalHistory.trim(),
@@ -623,27 +620,7 @@ export const EditRecordModal: React.FC<EditRecordModalProps> = ({
                 </select>
               </div>
 
-              <div>
-                <label
-                  htmlFor="edit-email"
-                  className="block text-xs font-semibold text-slate-700 mb-1"
-                >
-                  Email
-                </label>
-                <input
-                  id="edit-email"
-                  type="email"
-                  placeholder="patient@example.com"
-                  value={form.email}
-                  onChange={(e) => updateField('email', e.target.value)}
-                  className={`w-full h-10 px-3 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 ${
-                    errors.email ? 'border-rose-400' : 'border-slate-300'
-                  }`}
-                />
-                {errors.email && <p className="text-xs text-rose-600 mt-1">{errors.email}</p>}
-              </div>
-
-              <div>
+              <div className="sm:col-span-2">
                 <span className="block text-xs font-semibold text-slate-700 mb-1">Insurance</span>
                 <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Insurance">
                   {(['Yes', 'No'] as const).map((choice) => {

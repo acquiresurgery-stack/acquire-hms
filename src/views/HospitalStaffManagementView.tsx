@@ -46,7 +46,6 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
 
   // Hospital Registration & Admin Form State (Section A)
   const [hospName, setHospName] = useState('');
-  const [hospEmail, setHospEmail] = useState('');
   const [hospPhone, setHospPhone] = useState('');
   const [adminPassword, setAdminPassword] = useState('');
   const [showAdminPassword, setShowAdminPassword] = useState(false);
@@ -58,7 +57,6 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
   const [targetHospitalForFd, setTargetHospitalForFd] = useState<Hospital | null>(null);
   const [fdName, setFdName] = useState('');
   const [fdPhone, setFdPhone] = useState('');
-  const [fdEmail, setFdEmail] = useState('');
   const [fdPassword, setFdPassword] = useState('');
   const [showFdPassword, setShowFdPassword] = useState(false);
   const [fdStatus, setFdStatus] = useState<UserStatus>('active');
@@ -71,7 +69,6 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
   const [editingSalesUser, setEditingSalesUser] = useState<UserAccount | null>(null);
   const [salesName, setSalesName] = useState('');
   const [salesPhone, setSalesPhone] = useState('');
-  const [salesEmail, setSalesEmail] = useState('');
   const [salesPassword, setSalesPassword] = useState('');
   const [showSalesPassword, setShowSalesPassword] = useState(false);
   const [salesStatus, setSalesStatus] = useState<UserStatus>('active');
@@ -108,12 +105,8 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
     if (registeringHospital) return;
     setHospFormError('');
 
-    if (!hospName.trim() || !hospEmail.trim() || !hospPhone.trim() || !adminPassword) {
-      setHospFormError('All fields (Hospital Name, Email, Mobile Number, Hospital Admin Password) are required.');
-      return;
-    }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(hospEmail.trim())) {
-      setHospFormError('Please enter a valid email address.');
+    if (!hospName.trim() || !hospPhone.trim() || !adminPassword) {
+      setHospFormError('All fields (Hospital Name, Mobile Number, Hospital Admin Password) are required.');
       return;
     }
     if (adminPassword.length < 6) {
@@ -129,8 +122,7 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
         body: JSON.stringify({
           name: hospName.trim(),
           phone: hospPhone.trim(),
-          email: hospEmail.trim(),
-          adminEmail: hospEmail.trim(),
+          adminPhone: hospPhone.trim(),
           adminPassword,
           adminName: `${hospName.trim()} Admin`,
         }),
@@ -143,7 +135,6 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
 
       onNotify('success', 'Hospital Registered', `Successfully registered ${hospName} and created Hospital Admin account.`);
       setHospName('');
-      setHospEmail('');
       setHospPhone('');
       setAdminPassword('');
       setShowRegisterHospitalForm(false);
@@ -163,13 +154,11 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
     if (existing) {
       setFdName(existing.name);
       setFdPhone(existing.phone);
-      setFdEmail(existing.email || '');
       setFdPassword('');
       setFdStatus(existing.status);
     } else {
       setFdName('');
       setFdPhone('');
-      setFdEmail('');
       setFdPassword('');
       setFdStatus('active');
     }
@@ -182,12 +171,8 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
     if (!targetHospitalForFd || submittingFd) return;
     setFdModalError('');
 
-    if (!fdName.trim() || !fdPhone.trim() || !fdEmail.trim()) {
-      setFdModalError('Full Name, Phone Number, and Email are required.');
-      return;
-    }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(fdEmail.trim())) {
-      setFdModalError('Please enter a valid Email address.');
+    if (!fdName.trim() || !fdPhone.trim()) {
+      setFdModalError('Full Name and Mobile Number are required.');
       return;
     }
 
@@ -208,7 +193,6 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
           name: fdName.trim(),
           countryCode: '+91',
           phone: fdPhone.trim(),
-          email: fdEmail.trim(),
           role: 'front_desk',
           hospitalId: targetHospitalForFd.id,
           status: fdStatus,
@@ -236,7 +220,6 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
             name: fdName.trim(),
             countryCode: '+91',
             phone: fdPhone.trim(),
-            email: fdEmail.trim(),
             password: fdPassword,
             role: 'front_desk',
             hospitalId: targetHospitalForFd.id,
@@ -277,7 +260,6 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
           name: user.name,
           countryCode: '+91',
           phone: user.phone,
-          email: user.email || '',
           role: user.role,
           hospitalId: user.hospitalId ?? null,
           status: nextStatus,
@@ -307,7 +289,6 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
     setEditingSalesUser(null);
     setSalesName('');
     setSalesPhone('');
-    setSalesEmail('');
     setSalesPassword('');
     setSalesStatus('active');
     setSalesModalError('');
@@ -319,7 +300,6 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
     setEditingSalesUser(user);
     setSalesName(user.name);
     setSalesPhone(user.phone);
-    setSalesEmail(user.email || '');
     setSalesPassword('');
     setSalesStatus(user.status);
     setSalesModalError('');
@@ -331,7 +311,6 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
     setEditingSalesUser(user);
     setSalesName(user.name);
     setSalesPhone(user.phone);
-    setSalesEmail(user.email || '');
     setSalesPassword('');
     setSalesStatus(user.status);
     setSalesModalError('');
@@ -349,12 +328,8 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
         return;
       }
     } else {
-      if (!salesName.trim() || !salesPhone.trim() || !salesEmail.trim()) {
-        setSalesModalError('Full Name, Phone Number, and Email are required.');
-        return;
-      }
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(salesEmail.trim())) {
-        setSalesModalError('Please enter a valid Email address.');
+      if (!salesName.trim() || !salesPhone.trim()) {
+        setSalesModalError('Full Name and Mobile Number are required.');
         return;
       }
       if (!editingSalesUser && (!salesPassword || salesPassword.length < 6)) {
@@ -374,7 +349,6 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
           name: salesName.trim(),
           countryCode: '+91',
           phone: salesPhone.trim(),
-          email: salesEmail.trim(),
           role: 'sales',
           hospitalId: null,
           status: salesStatus,
@@ -408,7 +382,6 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
             name: salesName.trim(),
             countryCode: '+91',
             phone: salesPhone.trim(),
-            email: salesEmail.trim(),
             password: salesPassword,
             role: 'sales',
             hospitalId: null,
@@ -486,7 +459,7 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
           )}
 
           <form onSubmit={handleRegisterHospital} className="space-y-4" noValidate>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div>
                 <label htmlFor="reg-hosp-name" className="block text-xs font-semibold text-slate-700 mb-1.5">
                   Hospital Name <span className="text-rose-600">*</span>
@@ -502,23 +475,6 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
                 />
               </div>
               <div>
-                <label htmlFor="reg-hosp-email" className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  Email <span className="text-rose-600">*</span>
-                </label>
-                <input
-                  id="reg-hosp-email"
-                  type="email"
-                  required
-                  value={hospEmail}
-                  onChange={(e) => setHospEmail(e.target.value)}
-                  placeholder="admin@apexhealth.hms"
-                  className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
                 <label htmlFor="reg-hosp-phone" className="block text-xs font-semibold text-slate-700 mb-1.5">
                   Mobile Number <span className="text-rose-600">*</span>
                 </label>
@@ -528,7 +484,7 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
                   required
                   value={hospPhone}
                   onChange={(e) => setHospPhone(e.target.value)}
-                  placeholder="+1 (555) 019-2834"
+                  placeholder="9876543210"
                   className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums"
                 />
               </div>
@@ -627,12 +583,12 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
                         {linkedAdmin ? (
                           <div>
                             <div className="font-semibold text-slate-900">{linkedAdmin.name}</div>
-                            <div className="text-xs text-slate-500">{linkedAdmin.email || linkedAdmin.phone}</div>
+                            <div className="text-xs text-slate-500 font-mono tabular-nums">{linkedAdmin.phone || '—'}</div>
                           </div>
                         ) : (
                           <div>
                             <div className="font-medium text-slate-700">{h.contactPerson || '—'}</div>
-                            <div className="text-xs text-slate-500">{h.email || 'No admin account'}</div>
+                            <div className="text-xs text-slate-500 font-mono tabular-nums">{h.phone || 'No admin account'}</div>
                           </div>
                         )}
                       </td>
@@ -661,7 +617,6 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
                             </div>
                             <div className="text-xs text-slate-500 tabular-nums font-mono">
                               {linkedFd.phone}
-                              {linkedFd.email ? ` • ${linkedFd.email}` : ''}
                             </div>
                           </div>
                         ) : (
@@ -768,7 +723,6 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
               <tr>
                 <th className="py-3.5 px-5">Full Name</th>
                 <th className="py-3.5 px-4">Phone Number</th>
-                <th className="py-3.5 px-4">Email</th>
                 <th className="py-3.5 px-4">Account Status</th>
                 <th className="py-3.5 px-4">Created Date</th>
                 <th className="py-3.5 px-5 text-right">Actions</th>
@@ -777,13 +731,13 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
             <tbody className="divide-y divide-slate-100 text-[13px]">
               {loading && salesUsers.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-12 text-center text-xs text-slate-500">
+                  <td colSpan={5} className="py-12 text-center text-xs text-slate-500">
                     Loading Sales staff accounts...
                   </td>
                 </tr>
               ) : salesUsers.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-12 text-center text-xs text-slate-500">
+                  <td colSpan={5} className="py-12 text-center text-xs text-slate-500">
                     No Sales staff accounts created yet. Click "+ Add Sales Staff" to register a sales executive.
                   </td>
                 </tr>
@@ -795,9 +749,6 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
                     </td>
                     <td className="py-3.5 px-4 font-mono text-xs text-slate-700 tabular-nums">
                       {u.phone}
-                    </td>
-                    <td className="py-3.5 px-4 text-slate-700">
-                      {u.email || '—'}
                     </td>
                     <td className="py-3.5 px-4 whitespace-nowrap">
                       <span
@@ -936,21 +887,6 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
                           value={fdName}
                           onChange={(e) => setFdName(e.target.value)}
                           placeholder="Priya Nair"
-                          className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
-                        />
-                      </div>
-
-                      <div>
-                        <label htmlFor="fd-email-address" className="block text-xs font-semibold text-slate-700 mb-1.5">
-                          Email <span className="text-rose-600">*</span>
-                        </label>
-                        <input
-                          id="fd-email-address"
-                          type="email"
-                          required
-                          value={fdEmail}
-                          onChange={(e) => setFdEmail(e.target.value)}
-                          placeholder="priya@hospital.org"
                           className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
                         />
                       </div>
@@ -1101,21 +1037,6 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
                         onChange={(e) => setSalesPhone(e.target.value)}
                         placeholder="9876543210"
                         className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
-                      />
-                    </div>
-
-                    <div>
-                      <label htmlFor="sales-email-address" className="block text-xs font-semibold text-slate-700 mb-1.5">
-                        Email <span className="text-rose-600">*</span>
-                      </label>
-                      <input
-                        id="sales-email-address"
-                        type="email"
-                        required
-                        value={salesEmail}
-                        onChange={(e) => setSalesEmail(e.target.value)}
-                        placeholder="rahul@acquirehms.com"
-                        className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
                       />
                     </div>
 

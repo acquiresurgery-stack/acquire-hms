@@ -180,7 +180,6 @@ export const AppointmentDetailsModal: React.FC<AppointmentDetailsModalProps> = (
   const displayAge = mergedPatient?.age ?? activeAppointment?.age ?? null;
   const displayGender = mergedPatient?.gender || activeAppointment?.gender || '';
   const displayAddress = mergedPatient?.address || '';
-  const displayEmail = mergedPatient?.email || '';
   const displayBloodGroup = mergedPatient?.bloodGroup || '';
   const displayOccupation =
     activeAppointment?.occupation || mergedPatient?.occupation || '';
@@ -339,13 +338,7 @@ export const AppointmentDetailsModal: React.FC<AppointmentDetailsModalProps> = (
                   {displayBloodGroup || 'Not recorded'}
                 </dd>
               </div>
-              <div>
-                <dt className="text-slate-500">Email</dt>
-                <dd className="font-medium text-slate-900 mt-0.5 break-words">
-                  {displayEmail || 'Not recorded'}
-                </dd>
-              </div>
-              <div>
+              <div className="sm:col-span-2">
                 <dt className="text-slate-500">Insurance</dt>
                 <dd className="font-medium text-slate-900 mt-0.5">
                   {displayInsurance === 'Yes' || displayInsurance === true

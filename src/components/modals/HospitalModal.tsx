@@ -25,7 +25,6 @@ export const HospitalModal: React.FC<HospitalModalProps> = ({
     code: '',
     address: '',
     phone: '',
-    email: '',
     contactPerson: '',
     status: 'active' as HospitalStatus,
   });
@@ -40,7 +39,6 @@ export const HospitalModal: React.FC<HospitalModalProps> = ({
           code: editingHospital.code,
           address: editingHospital.address,
           phone: editingHospital.phone,
-          email: editingHospital.email,
           contactPerson: editingHospital.contactPerson,
           status: editingHospital.status,
         });
@@ -50,7 +48,6 @@ export const HospitalModal: React.FC<HospitalModalProps> = ({
           code: '',
           address: '',
           phone: '',
-          email: '',
           contactPerson: '',
           status: 'active',
         });
@@ -232,7 +229,7 @@ export const HospitalModal: React.FC<HospitalModalProps> = ({
                 <input
                   id="hosp-phone"
                   type="text"
-                  placeholder="+1 555-0900"
+                  placeholder="9876543210"
                   value={form.phone}
                   onChange={(e) => {
                     setForm((prev) => ({ ...prev, phone: e.target.value }));
@@ -246,46 +243,26 @@ export const HospitalModal: React.FC<HospitalModalProps> = ({
               </div>
 
               <div>
-                <label htmlFor="hosp-email" className="block text-xs font-semibold text-slate-700 mb-1">
-                  Login / Portal Email <span className="text-rose-600">*</span>
+                <label htmlFor="hosp-contact" className="block text-xs font-semibold text-slate-700 mb-1">
+                  Primary Contact Person <span className="text-rose-600">*</span>
                 </label>
                 <input
-                  id="hosp-email"
-                  type="email"
-                  placeholder="admin@stmary.hms"
-                  value={form.email}
+                  id="hosp-contact"
+                  type="text"
+                  placeholder="Dr. John Hayes"
+                  value={form.contactPerson}
                   onChange={(e) => {
-                    setForm((prev) => ({ ...prev, email: e.target.value }));
-                    setErrors((prev) => ({ ...prev, email: '' }));
+                    setForm((prev) => ({ ...prev, contactPerson: e.target.value }));
+                    setErrors((prev) => ({ ...prev, contactPerson: '' }));
                   }}
                   className={`w-full h-10 px-3 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 ${
-                    errors.email ? 'border-rose-400' : 'border-slate-300'
+                    errors.contactPerson ? 'border-rose-400' : 'border-slate-300'
                   }`}
                 />
-                {errors.email && <p className="text-xs text-rose-600 mt-1">{errors.email}</p>}
+                {errors.contactPerson && (
+                  <p className="text-xs text-rose-600 mt-1">{errors.contactPerson}</p>
+                )}
               </div>
-            </div>
-
-            <div>
-              <label htmlFor="hosp-contact" className="block text-xs font-semibold text-slate-700 mb-1">
-                Primary Contact Person <span className="text-rose-600">*</span>
-              </label>
-              <input
-                id="hosp-contact"
-                type="text"
-                placeholder="Dr. John Hayes"
-                value={form.contactPerson}
-                onChange={(e) => {
-                  setForm((prev) => ({ ...prev, contactPerson: e.target.value }));
-                  setErrors((prev) => ({ ...prev, contactPerson: '' }));
-                }}
-                className={`w-full h-10 px-3 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 ${
-                  errors.contactPerson ? 'border-rose-400' : 'border-slate-300'
-                }`}
-              />
-              {errors.contactPerson && (
-                <p className="text-xs text-rose-600 mt-1">{errors.contactPerson}</p>
-              )}
             </div>
           </div>
 

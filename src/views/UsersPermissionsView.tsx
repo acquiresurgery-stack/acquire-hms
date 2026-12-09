@@ -68,7 +68,6 @@ export const UsersPermissionsView: React.FC<UsersPermissionsViewProps> = ({
   const [name, setName] = useState('');
   const [countryCode, setCountryCode] = useState('+91');
   const [phone, setPhone] = useState('');
-  const [email, setEmail] = useState('');
   const [role, setRole] = useState<UserRole>(isHospitalAdminMode ? 'front_desk' : 'sales');
   const [hospitalId, setHospitalId] = useState<string>(scopedHospital?.id || hospitals[0]?.id || '');
   const [status, setStatus] = useState<UserStatus>('active');
@@ -107,7 +106,6 @@ export const UsersPermissionsView: React.FC<UsersPermissionsViewProps> = ({
         return (
           u.name.toLowerCase().includes(q) ||
           String(u.phone || '').toLowerCase().includes(q) ||
-          String(u.email || '').toLowerCase().includes(q) ||
           ROLE_LABELS[u.role].toLowerCase().includes(q) ||
           hospName.toLowerCase().includes(q)
         );
@@ -121,7 +119,6 @@ export const UsersPermissionsView: React.FC<UsersPermissionsViewProps> = ({
     setName('');
     setCountryCode('+91');
     setPhone('');
-    setEmail('');
     setRole(isHospitalAdminMode ? 'front_desk' : 'sales');
     setHospitalId(
       isHospitalAdminMode
@@ -141,7 +138,6 @@ export const UsersPermissionsView: React.FC<UsersPermissionsViewProps> = ({
     setName(u.name);
     setCountryCode(split.countryCode);
     setPhone(split.localPhone);
-    setEmail(u.email || '');
     setRole(u.role);
     setHospitalId(
       u.hospitalId ||
@@ -161,17 +157,12 @@ export const UsersPermissionsView: React.FC<UsersPermissionsViewProps> = ({
 
     const cleanName = name.trim();
     const cleanPhone = phone.trim();
-    const cleanEmail = email.trim().toLowerCase();
     if (!cleanName) {
       setFormError('Full name is required.');
       return;
     }
     if (!cleanPhone || !isValidPhoneNumber(cleanPhone, countryCode)) {
       setFormError('Please enter a valid phone number for the selected country code.');
-      return;
-    }
-    if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      setFormError('Please enter a valid email address.');
       return;
     }
     if (!editingUser && password.length < 6) {
@@ -202,7 +193,6 @@ export const UsersPermissionsView: React.FC<UsersPermissionsViewProps> = ({
         name: cleanName,
         countryCode,
         phone: cleanPhone,
-        email: cleanEmail,
         role,
         hospitalId: needsHospital ? targetHospitalId : null,
         status,
@@ -380,9 +370,6 @@ export const UsersPermissionsView: React.FC<UsersPermissionsViewProps> = ({
                         <div className="text-xs font-mono text-slate-600 mt-0.5">
                           {u.phone || '—'}
                         </div>
-                        {u.email && (
-                          <div className="text-[11px] text-slate-400 mt-0.5">{u.email}</div>
-                        )}
                       </td>
                       <td className="py-3.5 px-4 align-middle whitespace-nowrap">
                         <span
@@ -574,21 +561,6 @@ export const UsersPermissionsView: React.FC<UsersPermissionsViewProps> = ({
                       />
                     </div>
                   </div>
-                </div>
-
-                <div>
-                  <label htmlFor="user-email" className="block text-xs font-semibold text-slate-700 mb-1.5">
-                    Email Address <span className="text-slate-400 font-normal">(Optional)</span>
-                  </label>
-                  <input
-                    id="user-email"
-                    type="email"
-                    autoComplete="off"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="priya@hospital.org"
-                    className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
-                  />
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

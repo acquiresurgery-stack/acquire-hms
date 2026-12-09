@@ -40,6 +40,7 @@ import {
   validateDoctorScheduleEntry,
   validateDoctorAvailabilityUpdate,
   getAvailableTimeSlotsForDoctor,
+  isTimeWithinDoctorAvailability,
   formatDoctorAvailabilityLines,
   formatDoctorAvailabilitySummary,
   getDoctorLongLeaves,
@@ -309,7 +310,7 @@ test('validateBookingForm catches missing fields and duplicate appointments', ()
     remarks: '',
   };
   const duplicateErrors = validateBookingForm(duplicateForm, 'admin', sampleAppointments);
-  assert.ok(duplicateErrors.appointmentTime);
+  assert.equal(duplicateErrors.appointmentTime, undefined);
 
   // Conditional visibility & required validation for Source Name / Details
   assert.equal(isSourceDetailsRequired('Doctor Recommended'), true);
@@ -356,12 +357,11 @@ test('validateHospitalForm and validateStatusUpdateForm enforce required fields'
     code: '',
     address: '',
     phone: '',
-    email: 'not-an-email',
     contactPerson: '',
     status: 'active',
   });
   assert.ok(hospErrs.name);
-  assert.ok(hospErrs.email);
+  assert.ok(hospErrs.phone);
 
   const statusErrs = validateStatusUpdateForm({
     status: 'Surgery Scheduled',
@@ -939,7 +939,7 @@ test('validateRescheduleForm and validateActionNote enforce duplicate protection
       hospitalId: 'hosp-1',
       patientMobile: '+1 555-9011',
       appointmentDate: '2026-12-01',
-      appointmentTime: '10:45 AM',
+      appointmentTime: '10:30 AM',
       status: 'Scheduled',
     },
   ];
@@ -948,9 +948,9 @@ test('validateRescheduleForm and validateActionNote enforce duplicate protection
   const sameSlotErrs = validateRescheduleForm(existing[0], '2026-11-30', '09:30 AM', existing);
   assert.ok(sameSlotErrs.appointmentTime);
 
-  // Colliding with another active appointment for same patient rejected
-  const duplicateSlotErrs = validateRescheduleForm(existing[0], '2026-12-01', '10:45 AM', existing);
-  assert.ok(duplicateSlotErrs.appointmentTime);
+  // Already-booked time slots are NOT locked; rescheduling to another active appointment's time is allowed
+  const sameTimeOtherAptErrs = validateRescheduleForm(existing[0], '2026-12-01', '10:30 AM', existing);
+  assert.equal(Object.keys(sameTimeOtherAptErrs).length, 0);
 
   // Valid new slot passes
   const validSlotErrs = validateRescheduleForm(existing[0], '2026-12-01', '11:30 AM', existing);
@@ -1030,15 +1030,17 @@ test('Doctor availability defaults, duplicate/overlap prevention, and booking sl
     availability: customSchedule,
   };
 
-  // On Monday 2026-11-30 (09:00 AM - 12:30 PM), only morning slots should be returned
+  // On Monday 2026-11-30 (09:00 AM - 12:30 PM), dynamic 30-min clinic slots should be returned (no forced 45-min gap)
   const monSlots = getAvailableTimeSlotsForDoctor(updatedDoc, '2026-11-30');
   assert.deepEqual(monSlots, [
     '09:00 AM',
     '09:30 AM',
     '10:00 AM',
-    '10:45 AM',
+    '10:30 AM',
+    '11:00 AM',
     '11:30 AM',
-    '12:15 PM',
+    '12:00 PM',
+    '12:30 PM',
   ]);
 
   // On Tuesday 2026-12-01, doctor has no schedule -> 0 slots
@@ -1122,14 +1124,16 @@ test('Multiple time slots per weekday and Long Leave dates are respected in book
 
   assert.equal(getDoctorLongLeaves(docWithMultiAndLeave).length, 1);
 
-  // Monday Nov 30 (not on long leave) returns both morning TIME_SLOTS and evening DOCTOR_SHIFT_TIMES
+  // Monday Nov 30 (not on long leave) returns both morning and evening schedule slots dynamically without 45-min gaps
   const monMultiSlots = getAvailableTimeSlotsForDoctor(docWithMultiAndLeave, '2026-11-30');
   assert.deepEqual(monMultiSlots, [
     '09:00 AM',
     '09:30 AM',
     '10:00 AM',
-    '10:45 AM',
+    '10:30 AM',
+    '11:00 AM',
     '11:30 AM',
+    '12:00 PM',
     '05:30 PM',
     '06:00 PM',
     '06:30 PM',
@@ -2078,7 +2082,6 @@ test('validatePatientAppointmentEditForm enforces required fields, duplicate slo
     age: '45',
     gender: 'Female',
     address: '123 Main St',
-    email: 'alice@example.com',
     bloodGroup: 'A+',
     occupation: 'Engineer',
     medicalHistory: 'Mild hypertension',
@@ -2107,14 +2110,13 @@ test('validatePatientAppointmentEditForm enforces required fields, duplicate slo
   });
   assert.equal(Object.keys(selfEditErrs).length, 0);
 
-  // Invalid email, invalid age, missing insurance company when Yes, and missing sourceDetails when Doctor Recommended
+  // Invalid age, missing insurance company when Yes, and missing sourceDetails when Doctor Recommended
   const invalidErrs = validatePatientAppointmentEditForm(
     {
       ...baseEditForm,
       patientName: '  ',
       patientMobile: '123',
       age: '150',
-      email: 'not-valid',
       hasInsurance: 'Yes',
       insuranceCompany: '',
       bookingSource: 'Doctor Recommended',
@@ -2129,11 +2131,10 @@ test('validatePatientAppointmentEditForm enforces required fields, duplicate slo
   assert.ok(invalidErrs.patientName);
   assert.ok(invalidErrs.patientMobile);
   assert.ok(invalidErrs.age);
-  assert.ok(invalidErrs.email);
   assert.ok(invalidErrs.insuranceCompany);
   assert.ok(invalidErrs.sourceDetails);
 
-  // Collision with another active appointment for the same patient at same hospital/date/time is blocked
+  // Same-time slot booking across appointments is allowed (no automatic time-slot locking)
   const collidingApts: Appointment[] = [
     ...sampleAppointments,
     {
@@ -2158,7 +2159,7 @@ test('validatePatientAppointmentEditForm enforces required fields, duplicate slo
       scheduleChanged: false,
     }
   );
-  assert.ok(collisionErrs.appointmentTime);
+  assert.equal(collisionErrs.appointmentTime, undefined);
 
   // Schedule change checks doctor Long Leave when scheduleChanged = true
   const doctorWithLeave: Doctor = {
@@ -3510,7 +3511,7 @@ test('computePendingArrivalTasks includes ONLY Arrived appointments with role sc
   // 1. Master Admin sees ONLY the 3 Arrived appointments across all hospitals
   const adminTasks = computePendingArrivalTasks(
     dataset,
-    { id: 'admin-1', name: 'Master Admin', email: 'admin@hms', role: 'admin', hospitalId: '' },
+    { id: 'admin-1', name: 'Master Admin', role: 'admin', hospitalId: '' },
     sampleHospitals,
     [],
     todayDate
@@ -3529,7 +3530,7 @@ test('computePendingArrivalTasks includes ONLY Arrived appointments with role sc
   // 2. Sales user only sees own booked Arrived appointments (03, 01)
   const salesTasks = computePendingArrivalTasks(
     dataset,
-    { id: 'sales-1', name: 'Riya Verma', email: 'riya@hms', role: 'sales', hospitalId: '' },
+    { id: 'sales-1', name: 'Riya Verma', role: 'sales', hospitalId: '' },
     sampleHospitals,
     [],
     todayDate
@@ -3542,7 +3543,7 @@ test('computePendingArrivalTasks includes ONLY Arrived appointments with role sc
   // 3. Front Desk & Hospital Admin only see their scoped hospital Arrived appointments
   const frontDeskTasks = computePendingArrivalTasks(
     dataset,
-    { id: 'fd-1', name: 'FD', email: 'fd@hms', role: 'front_desk', hospitalId: 'hosp-1' },
+    { id: 'fd-1', name: 'FD', role: 'front_desk', hospitalId: 'hosp-1' },
     sampleHospitals,
     [],
     todayDate
@@ -3554,7 +3555,7 @@ test('computePendingArrivalTasks includes ONLY Arrived appointments with role sc
 
   const hospAdminTasks = computePendingArrivalTasks(
     dataset,
-    { id: 'ha-2', name: 'HA', email: 'ha@hms', role: 'hospital_admin', hospitalId: 'hosp-2' },
+    { id: 'ha-2', name: 'HA', role: 'hospital_admin', hospitalId: 'hosp-2' },
     sampleHospitals,
     [],
     todayDate
@@ -3926,4 +3927,290 @@ test('Treatment-Wise Report groups by hospital treatments & primary complaint, e
   );
 });
 
+test('Book Appointment Treatment / Condition list returns strictly hospital-configured treatments with empty state for unconfigured hospitals', () => {
+  const allTreatments: HospitalTreatment[] = [
+    {
+      id: 'trt-a1',
+      hospitalId: 'hosp-a',
+      name: 'Angioplasty',
+      department: 'Cardiology',
+      price: 150000,
+    },
+    {
+      id: 'trt-a2',
+      hospitalId: 'hosp-a',
+      name: 'Pacemaker Implant',
+      department: 'Cardiology',
+      price: 210000,
+    },
+    {
+      id: 'trt-b1',
+      hospitalId: 'hosp-b',
+      name: 'Laser Lithotripsy',
+      department: 'General Surgery',
+      price: 55000,
+    },
+  ];
 
+  // No hospital selected -> strictly empty, no demo/random complaints
+  assert.deepEqual(buildHospitalTreatmentOptions(allTreatments, ''), []);
+
+  // Hospital A -> strictly Hospital A treatments, never Hospital B or demo defaults
+  const hospAOptions = buildHospitalTreatmentOptions(allTreatments, 'hosp-a').map((o) => o.value);
+  assert.deepEqual(hospAOptions, ['Angioplasty', 'Pacemaker Implant']);
+  assert.equal(hospAOptions.includes('Laser Lithotripsy'), false);
+  assert.equal(hospAOptions.includes('Piles'), false);
+  assert.equal(hospAOptions.includes('Hernia'), false);
+  assert.equal(hospAOptions.includes('Other'), false);
+
+  // Switching to Hospital B -> strictly Hospital B treatments
+  const hospBOptions = buildHospitalTreatmentOptions(allTreatments, 'hosp-b').map((o) => o.value);
+  assert.deepEqual(hospBOptions, ['Laser Lithotripsy']);
+
+  // Switching to Hospital C (no configured treatments) -> strictly empty for empty-state UI
+  assert.deepEqual(buildHospitalTreatmentOptions(allTreatments, 'hosp-c'), []);
+});
+
+test('Dynamic doctor timing generation respects configured duration, breaks, 24h DB formats, and allows multiple concurrent bookings per slot', () => {
+  // 1. No doctor selected -> strictly empty slots (no hardcoded timings)
+  assert.deepEqual(getAvailableTimeSlotsForDoctor(undefined, '2026-11-30'), []);
+
+  // 2. Doctor with 15-min slot duration, 24h DB schedule string, and break time
+  const fifteenMinDoc: Doctor = {
+    id: 'doc-15',
+    hospitalId: 'hosp-1',
+    name: 'Dr. Custom Fifteen',
+    department: 'Cardiology',
+    specialization: 'Cardiology',
+    phone: '9999900001',
+    slotDuration: 15,
+    breakStart: '11:00:00',
+    breakEnd: '11:30:00',
+    availabilityStatus: 'Available',
+    availability: [
+      {
+        id: 's15',
+        day: 'Mon',
+        startTime: '10:00:00',
+        endTime: '12:00:00',
+      },
+    ],
+  };
+
+  assert.deepEqual(getAvailableTimeSlotsForDoctor(fifteenMinDoc, '2026-11-30'), [
+    '10:00 AM',
+    '10:15 AM',
+    '10:30 AM',
+    '10:45 AM',
+    '11:30 AM',
+    '11:45 AM',
+    '12:00 PM',
+  ]);
+
+  // 3. Doctor with 20-min slot duration and explicit slot-level break
+  const twentyMinDoc: Doctor = {
+    id: 'doc-20',
+    hospitalId: 'hosp-1',
+    name: 'Dr. Custom Twenty',
+    department: 'Orthopedics',
+    specialization: 'Orthopedics',
+    phone: '9999900002',
+    availabilityStatus: 'Available',
+    availability: [
+      {
+        id: 's20',
+        day: 'Tue',
+        startTime: '09:00 AM',
+        endTime: '11:00 AM',
+        slotDuration: 20,
+        breakStart: '09:40 AM',
+        breakEnd: '10:20 AM',
+      },
+    ],
+  };
+
+  assert.deepEqual(getAvailableTimeSlotsForDoctor(twentyMinDoc, '2026-12-01'), [
+    '09:00 AM',
+    '09:20 AM',
+    '10:20 AM',
+    '10:40 AM',
+    '11:00 AM',
+  ]);
+
+  // 4. Explicit 45-min duration works ONLY when explicitly configured
+  const explicit45Doc: Doctor = {
+    id: 'doc-45',
+    hospitalId: 'hosp-1',
+    name: 'Dr. Custom FortyFive',
+    department: 'Neurology',
+    specialization: 'Neurology',
+    phone: '9999900003',
+    consultationDuration: 45,
+    availabilityStatus: 'Available',
+    availability: [
+      { id: 's45', day: 'Wed', startTime: '10:00 AM', endTime: '12:15 PM' },
+    ],
+  };
+  assert.deepEqual(getAvailableTimeSlotsForDoctor(explicit45Doc, '2026-12-02'), [
+    '10:00 AM',
+    '10:45 AM',
+    '11:30 AM',
+    '12:15 PM',
+  ]);
+
+  // 5. Existing booked appointments at the same date & time never lock or remove slots
+  const existingAtTenAm: Appointment[] = [
+    {
+      ...sampleAppointments[0],
+      id: 'apt-lock-1',
+      hospitalId: 'hosp-1',
+      doctorName: 'Dr. Custom Fifteen',
+      appointmentDate: '2026-11-30',
+      appointmentTime: '10:00 AM',
+      patientMobile: '9876543210',
+      status: 'Scheduled',
+    },
+  ];
+
+  // Slots returned by getAvailableTimeSlotsForDoctor still include 10:00 AM
+  assert.equal(
+    getAvailableTimeSlotsForDoctor(fifteenMinDoc, '2026-11-30').includes('10:00 AM'),
+    true
+  );
+
+  // Different patient AND same patient booking at 10:00 AM both pass validation without locking
+  const secondPatientBooking = validateBookingForm(
+    {
+      hospitalId: 'hosp-1',
+      patientMobile: '9876500000',
+      patientName: 'Second Patient',
+      department: 'Cardiology',
+      doctorName: 'Dr. Custom Fifteen',
+      appointmentDate: '2026-11-30',
+      appointmentTime: '10:00 AM',
+      chiefComplaint: '',
+      remarks: '',
+    },
+    'admin',
+    existingAtTenAm,
+    'hosp-1',
+    [fifteenMinDoc]
+  );
+  assert.equal(secondPatientBooking.appointmentTime, undefined);
+
+  const samePatientConcurrentBooking = validateBookingForm(
+    {
+      hospitalId: 'hosp-1',
+      patientMobile: '9876543210',
+      patientName: 'First Patient Again',
+      department: 'Cardiology',
+      doctorName: 'Dr. Custom Fifteen',
+      appointmentDate: '2026-11-30',
+      appointmentTime: '10:00 AM',
+      chiefComplaint: '',
+      remarks: '',
+    },
+    'admin',
+    existingAtTenAm,
+    'hosp-1',
+    [fifteenMinDoc]
+  );
+  assert.equal(samePatientConcurrentBooking.appointmentTime, undefined);
+
+  // Break window slot (11:00 AM) IS rejected against doctor's configured break
+  const breakSlotErrs = validateBookingForm(
+    {
+      hospitalId: 'hosp-1',
+      patientMobile: '9876500000',
+      patientName: 'Break Patient',
+      department: 'Cardiology',
+      doctorName: 'Dr. Custom Fifteen',
+      appointmentDate: '2026-11-30',
+      appointmentTime: '11:00 AM',
+      chiefComplaint: '',
+      remarks: '',
+    },
+    'admin',
+    existingAtTenAm,
+    'hosp-1',
+    [fifteenMinDoc]
+  );
+  assert.ok(breakSlotErrs.appointmentTime);
+});
+
+test('Three-column appointment time picker supports 01-12 hours, 00-59 minutes, AM/PM, and 1-minute doctor availability validation', async () => {
+  const {
+    parseTimePickerParts,
+    formatTimePickerParts,
+  } = await import('../components/AppointmentTimePicker');
+
+  // Reference example: 05 | 19 | PM = 05:19 PM
+  assert.equal(
+    formatTimePickerParts({ hour12: '05', minute: '19', period: 'PM' }),
+    '05:19 PM'
+  );
+  assert.deepEqual(parseTimePickerParts('05:19 PM'), {
+    hour12: '05',
+    minute: '19',
+    period: 'PM',
+  });
+  assert.deepEqual(parseTimePickerParts('17:19:00'), {
+    hour12: '05',
+    minute: '19',
+    period: 'PM',
+  });
+  assert.deepEqual(parseTimePickerParts('12:00 AM'), {
+    hour12: '12',
+    minute: '00',
+    period: 'AM',
+  });
+
+  const eveningDoc: Doctor = {
+    id: 'doc-evening',
+    hospitalId: 'hosp-1',
+    name: 'Dr. Evening Clinic',
+    department: 'Cardiology',
+    specialization: 'Cardiology',
+    phone: '9999900010',
+    breakStart: '06:00 PM',
+    breakEnd: '06:15 PM',
+    availabilityStatus: 'Available',
+    availability: [
+      { id: 's-ev', day: 'Mon', startTime: '05:00 PM', endTime: '08:00 PM' },
+    ],
+  };
+
+  // Arbitrary minute (05:19 PM) within doctor window passes validation
+  assert.equal(
+    isTimeWithinDoctorAvailability(eveningDoc, '2026-11-30', '05:19 PM'),
+    true
+  );
+  const validBookingErrs = validateBookingForm(
+    {
+      hospitalId: 'hosp-1',
+      patientMobile: '9876543210',
+      patientName: 'Minute Precision Patient',
+      department: 'Cardiology',
+      doctorName: 'Dr. Evening Clinic',
+      appointmentDate: '2026-11-30',
+      appointmentTime: '05:19 PM',
+      chiefComplaint: '',
+      remarks: '',
+    },
+    'admin',
+    [],
+    'hosp-1',
+    [eveningDoc]
+  );
+  assert.equal(validBookingErrs.appointmentTime, undefined);
+
+  // Minute inside break (06:07 PM) or outside clinic hours (08:05 PM) is rejected
+  assert.equal(
+    isTimeWithinDoctorAvailability(eveningDoc, '2026-11-30', '06:07 PM'),
+    false
+  );
+  assert.equal(
+    isTimeWithinDoctorAvailability(eveningDoc, '2026-11-30', '08:05 PM'),
+    false
+  );
+});

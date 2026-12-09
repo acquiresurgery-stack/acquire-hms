@@ -801,7 +801,6 @@ export default function App() {
       age: row.appointment?.age ?? 30,
       gender: row.appointment?.gender || 'Other',
       address: '',
-      email: '',
       bloodGroup: 'O+',
       medicalHistory: row.appointment?.chiefComplaint || '',
       hospitalId: row.hospitalId,

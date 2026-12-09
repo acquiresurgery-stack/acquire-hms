@@ -93,7 +93,6 @@ export const PatientRevisitSearchModal: React.FC<PatientRevisitSearchModalProps>
           age: apt.age ?? null,
           gender: apt.gender || '',
           address: '',
-          email: '',
           bloodGroup: '',
           medicalHistory: apt.chiefComplaint || '',
           hospitalId: apt.hospitalId,

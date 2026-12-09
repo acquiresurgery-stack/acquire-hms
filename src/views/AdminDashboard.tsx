@@ -169,7 +169,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           h.name.toLowerCase().includes(q) ||
           h.code.toLowerCase().includes(q) ||
           h.contactPerson.toLowerCase().includes(q) ||
-          h.email.toLowerCase().includes(q)
+          String(h.phone || '').toLowerCase().includes(q)
         );
       }
       return true;

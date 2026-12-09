@@ -15,7 +15,7 @@ export interface Hospital {
   code: string;
   address: string;
   phone: string;
-  email: string;
+  email?: string;
   contactPerson: string;
   status: HospitalStatus;
   treatments?: HospitalTreatment[];
@@ -32,6 +32,11 @@ export interface DoctorScheduleSlot {
   day: WeekDay;
   startTime: string;
   endTime: string;
+  slotDuration?: number;
+  consultationDuration?: number;
+  intervalMinutes?: number;
+  breakStart?: string;
+  breakEnd?: string;
 }
 
 export interface DoctorLongLeave {
@@ -51,6 +56,11 @@ export interface Doctor {
   availabilityStatus?: DoctorAvailabilityStatus;
   availability?: DoctorScheduleSlot[];
   longLeaves?: DoctorLongLeave[];
+  slotDuration?: number;
+  consultationDuration?: number;
+  intervalMinutes?: number;
+  breakStart?: string;
+  breakEnd?: string;
   availabilityUpdatedBy?: string;
   availabilityUpdatedAt?: string;
 }
@@ -82,7 +92,7 @@ export interface Patient {
   age: number | null;
   gender: string;
   address: string;
-  email: string;
+  email?: string;
   bloodGroup: string;
   medicalHistory: string;
   condition?: string;
@@ -218,6 +228,7 @@ export interface Appointment {
   packageRemarks?: string;
   packageUpdatedAt?: string;
   finalSurgeryAmount?: number | null;
+  surgeryCompletedDate?: string;
   cancellationReason?: string;
   surgeryCancelledAt?: string;
   surgeryCancelledBy?: string;
@@ -409,13 +420,20 @@ export const TIME_SLOTS = [
   '09:00 AM',
   '09:30 AM',
   '10:00 AM',
-  '10:45 AM',
+  '10:30 AM',
+  '11:00 AM',
   '11:30 AM',
-  '12:15 PM',
-  '02:15 PM',
+  '12:00 PM',
+  '12:30 PM',
+  '01:00 PM',
+  '01:30 PM',
+  '02:00 PM',
+  '02:30 PM',
   '03:00 PM',
+  '03:30 PM',
   '04:00 PM',
   '04:30 PM',
+  '05:00 PM',
 ] as const;
 
 export const DOCTOR_SHIFT_TIMES = [

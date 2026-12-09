@@ -8,9 +8,9 @@ import type {
   Patient,
   RoleMode,
 } from '../../types/hms';
-import { SOURCE_LIST, TIME_SLOTS } from '../../types/hms';
+import { SOURCE_LIST } from '../../types/hms';
 import {
-  buildPrimaryComplaintOptions,
+  buildHospitalTreatmentOptions,
   formatDoctorAvailabilitySummary,
   getActiveLongLeaveForDate,
   getAvailableTimeSlotsForDoctor,
@@ -18,10 +18,12 @@ import {
   getLocalIsoDate,
   getWeekdayFromIsoDate,
   isSourceDetailsRequired,
+  isTimeWithinDoctorAvailability,
   validateBookingForm,
   type BookingFormValues,
 } from '../../utils/hmsLogic';
 import { apiFetch } from '../../utils/api';
+import { AppointmentTimePicker } from '../AppointmentTimePicker';
 import { SearchableSelect } from '../SearchableSelect';
 
 interface BookingModalProps {
@@ -51,7 +53,7 @@ const makeInitialForm = (
   department: '',
   doctorName: '',
   appointmentDate: getLocalIsoDate(),
-  appointmentTime: '10:00 AM',
+  appointmentTime: '',
   chiefComplaint: '',
   remarks: '',
 });
@@ -77,6 +79,13 @@ export const BookingModal: React.FC<BookingModalProps> = ({
   const [hospitalTreatments, setHospitalTreatments] = useState<HospitalTreatment[]>([]);
   const [loadingTreatments, setLoadingTreatments] = useState(false);
   const [treatmentsError, setTreatmentsError] = useState('');
+  const [liveDoctors, setLiveDoctors] = useState<Doctor[]>(doctors);
+  const [loadingDoctors, setLoadingDoctors] = useState(false);
+  const [doctorsError, setDoctorsError] = useState('');
+
+  useEffect(() => {
+    setLiveDoctors(doctors);
+  }, [doctors]);
 
   useEffect(() => {
     if (open) {
@@ -88,6 +97,76 @@ export const BookingModal: React.FC<BookingModalProps> = ({
 
   const activeHospitalId =
     role === 'hospital' && selectedHospital ? selectedHospital.id : form.hospitalId;
+
+  useEffect(() => {
+    if (!open) {
+      setLoadingDoctors(false);
+      setDoctorsError('');
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingDoctors(true);
+    setDoctorsError('');
+
+    const doctorsUrl = activeHospitalId
+      ? `/api/doctors?hospitalId=${encodeURIComponent(activeHospitalId)}`
+      : '/api/doctors';
+
+    apiFetch(doctorsUrl, { cache: 'no-store' })
+      .then(async (res) => {
+        if (!res.ok) {
+          throw new Error('Unable to load doctor availability.');
+        }
+        return (await res.json()) as Doctor[];
+      })
+      .then((data) => {
+        if (cancelled) return;
+        const freshDoctors = Array.isArray(data)
+          ? data.filter((d) => (activeHospitalId ? d.hospitalId === activeHospitalId : true))
+          : [];
+        setLiveDoctors(freshDoctors);
+
+        setForm((prev) => {
+          const matchedDoc = freshDoctors.find(
+            (d) =>
+              d.name === prev.doctorName &&
+              (!activeHospitalId || d.hospitalId === activeHospitalId)
+          );
+          if (!matchedDoc) {
+            return prev.doctorName
+              ? { ...prev, doctorName: '', appointmentTime: '' }
+              : prev.appointmentTime
+                ? { ...prev, appointmentTime: '' }
+                : prev;
+          }
+          const nextTime =
+            prev.appointmentTime &&
+            isTimeWithinDoctorAvailability(matchedDoc, prev.appointmentDate, prev.appointmentTime)
+              ? prev.appointmentTime
+              : '';
+          if (nextTime === prev.appointmentTime && matchedDoc.department === prev.department) {
+            return prev;
+          }
+          return {
+            ...prev,
+            department: matchedDoc.department || prev.department,
+            appointmentTime: nextTime,
+          };
+        });
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setDoctorsError('Unable to refresh live doctor timings. Using latest synced list.');
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingDoctors(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open, activeHospitalId, form.doctorName]);
 
   useEffect(() => {
     if (!open || !activeHospitalId) {
@@ -102,7 +181,9 @@ export const BookingModal: React.FC<BookingModalProps> = ({
     setTreatmentsError('');
     setHospitalTreatments([]);
 
-    apiFetch(`/api/hospitals/${encodeURIComponent(activeHospitalId)}/treatments`)
+    apiFetch(`/api/hospitals/${encodeURIComponent(activeHospitalId)}/treatments`, {
+      cache: 'no-store',
+    })
       .then(async (res) => {
         if (!res.ok) {
           throw new Error('Unable to load hospital treatments.');
@@ -112,12 +193,16 @@ export const BookingModal: React.FC<BookingModalProps> = ({
       .then((data) => {
         if (cancelled) return;
         const scoped = Array.isArray(data)
-          ? data.filter((t) => !t.hospitalId || t.hospitalId === activeHospitalId)
+          ? data.filter(
+              (t) =>
+                Boolean(t && String(t.name || '').trim()) &&
+                (!t.hospitalId || t.hospitalId === activeHospitalId)
+            )
           : [];
         setHospitalTreatments(scoped);
 
         const validValues = new Set(
-          buildPrimaryComplaintOptions(scoped, activeHospitalId).map((opt) => opt.value)
+          buildHospitalTreatmentOptions(scoped, activeHospitalId).map((opt) => opt.value)
         );
         setForm((prev) =>
           prev.chiefComplaint && !validValues.has(prev.chiefComplaint)
@@ -128,7 +213,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
       .catch(() => {
         if (cancelled) return;
         setHospitalTreatments([]);
-        setTreatmentsError('Unable to load hospital-specific treatments. Demo complaints remain available.');
+        setTreatmentsError('Unable to load treatments for this hospital. Please try again.');
       })
       .finally(() => {
         if (!cancelled) setLoadingTreatments(false);
@@ -140,13 +225,13 @@ export const BookingModal: React.FC<BookingModalProps> = ({
   }, [open, activeHospitalId]);
 
   const availableDoctors = useMemo(() => {
-    return doctors.filter((d) =>
+    return liveDoctors.filter((d) =>
       activeHospitalId ? d.hospitalId === activeHospitalId : true
     );
-  }, [doctors, activeHospitalId]);
+  }, [liveDoctors, activeHospitalId]);
 
   const treatmentOptions = useMemo(
-    () => buildPrimaryComplaintOptions(hospitalTreatments, activeHospitalId),
+    () => buildHospitalTreatmentOptions(hospitalTreatments, activeHospitalId),
     [hospitalTreatments, activeHospitalId]
   );
 
@@ -162,8 +247,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
   );
   const availableTimeSlots = getAvailableTimeSlotsForDoctor(
     selectedDoctorObj,
-    form.appointmentDate,
-    TIME_SLOTS
+    form.appointmentDate
   );
 
   const doctorOptions = availableDoctors.map((d) => {
@@ -200,7 +284,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
       role,
       existingAppointments,
       selectedHospital?.id,
-      doctors,
+      liveDoctors,
       hospitalTreatments
     );
     if (Object.keys(validationErrors).length > 0) {
@@ -210,7 +294,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
 
     setSubmitting(true);
     try {
-      const matchedDoc = doctors.find((d) => d.name === form.doctorName);
+      const matchedDoc = availableDoctors.find((d) => d.name === form.doctorName);
       const effectiveDepartment = matchedDoc?.department || form.department || 'General Medicine';
       const effectiveHospitalId = activeHospitalId || matchedDoc?.hospitalId || hospitals[0]?.id || '';
       const finalSourceDetails = showSourceDetails
@@ -355,11 +439,20 @@ export const BookingModal: React.FC<BookingModalProps> = ({
               <SearchableSelect
                 ariaLabel="Select primary complaint"
                 placeholder={
-                  loadingTreatments
-                    ? 'Loading primary complaints...'
-                    : 'Select primary complaint (e.g. Piles, Hernia, Gallstones...)'
+                  !activeHospitalId
+                    ? 'Select a hospital first to view treatments'
+                    : loadingTreatments
+                      ? 'Loading hospital treatments...'
+                      : treatmentOptions.length === 0
+                        ? 'No treatments or conditions configured for this hospital'
+                        : 'Select treatment / condition'
                 }
-                searchPlaceholder="Search primary complaints or treatments..."
+                searchPlaceholder="Search hospital treatments or conditions..."
+                emptyMessage={
+                  !activeHospitalId
+                    ? 'Please select a hospital first.'
+                    : 'No treatments or conditions configured for this hospital.'
+                }
                 disabled={loadingTreatments}
                 error={Boolean(errors.chiefComplaint)}
                 value={
@@ -373,8 +466,21 @@ export const BookingModal: React.FC<BookingModalProps> = ({
                 }}
                 options={treatmentOptions}
               />
+              {!activeHospitalId && !errors.chiefComplaint && (
+                <p className="text-xs text-slate-500 mt-1">
+                  Select a hospital below to load its configured treatments and conditions.
+                </p>
+              )}
+              {activeHospitalId &&
+                !loadingTreatments &&
+                !treatmentsError &&
+                treatmentOptions.length === 0 && (
+                  <p className="text-xs text-amber-700 mt-1">
+                    No treatments or conditions configured for this hospital yet.
+                  </p>
+                )}
               {treatmentsError && (
-                <p className="text-xs text-amber-700 mt-1">{treatmentsError}</p>
+                <p className="text-xs text-rose-600 mt-1">{treatmentsError}</p>
               )}
               {errors.chiefComplaint && (
                 <p className="text-xs text-rose-600 mt-1">{errors.chiefComplaint}</p>
@@ -395,18 +501,19 @@ export const BookingModal: React.FC<BookingModalProps> = ({
                 value={form.appointmentDate}
                 onChange={(e) => {
                   const nextDate = e.target.value;
-                  const nextSlots = getAvailableTimeSlotsForDoctor(
-                    selectedDoctorObj,
-                    nextDate,
-                    TIME_SLOTS
-                  );
                   setForm((prev) => ({
                     ...prev,
                     appointmentDate: nextDate,
                     appointmentTime:
-                      nextSlots.length > 0 && !nextSlots.includes(prev.appointmentTime)
-                        ? nextSlots[0]
-                        : prev.appointmentTime,
+                      prev.appointmentTime &&
+                      (!selectedDoctorObj ||
+                        isTimeWithinDoctorAvailability(
+                          selectedDoctorObj,
+                          nextDate,
+                          prev.appointmentTime
+                        ))
+                        ? prev.appointmentTime
+                        : '',
                   }));
                   setErrors((prev) => ({
                     ...prev,
@@ -441,20 +548,20 @@ export const BookingModal: React.FC<BookingModalProps> = ({
                 value={form.doctorName}
                 onChange={(val) => {
                   const doc = availableDoctors.find((d) => d.name === val);
-                  const nextSlots = getAvailableTimeSlotsForDoctor(
-                    doc,
-                    form.appointmentDate,
-                    TIME_SLOTS
-                  );
                   setForm((prev) => ({
                     ...prev,
                     doctorName: val,
                     department: doc?.department || prev.department,
                     hospitalId: prev.hospitalId || doc?.hospitalId || '',
                     appointmentTime:
-                      nextSlots.length > 0 && !nextSlots.includes(prev.appointmentTime)
-                        ? nextSlots[0]
-                        : prev.appointmentTime,
+                      prev.appointmentTime &&
+                      isTimeWithinDoctorAvailability(
+                        doc,
+                        form.appointmentDate,
+                        prev.appointmentTime
+                      )
+                        ? prev.appointmentTime
+                        : '',
                   }));
                   setErrors((prev) => ({
                     ...prev,
@@ -479,6 +586,9 @@ export const BookingModal: React.FC<BookingModalProps> = ({
                     : `${selectedDoctorObj.department} · Schedule: ${formatDoctorAvailabilitySummary(selectedDoctorObj)}`}
                 </p>
               )}
+              {doctorsError && (
+                <p className="text-[11px] text-amber-700 mt-1">{doctorsError}</p>
+              )}
               {errors.doctorName && (
                 <p className="text-xs text-rose-600 mt-1">{errors.doctorName}</p>
               )}
@@ -486,29 +596,26 @@ export const BookingModal: React.FC<BookingModalProps> = ({
 
             {/* 6. Appt Time Slot */}
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+              <label
+                htmlFor="booking-time"
+                className="block text-xs font-semibold text-slate-700 mb-1.5"
+              >
                 Appt Time Slot <span className="text-rose-600">*</span>
               </label>
-              <SearchableSelect
+              <AppointmentTimePicker
+                id="booking-time"
                 ariaLabel="Select appt time slot"
-                placeholder={
-                  activeLongLeave
-                    ? 'Doctor on Long Leave for selected date'
-                    : selectedDoctorObj && availableTimeSlots.length === 0
-                      ? 'No slots available for selected day'
-                      : 'Select time slot'
-                }
-                value={
-                  availableTimeSlots.includes(form.appointmentTime)
-                    ? form.appointmentTime
-                    : ''
-                }
+                disabled={loadingDoctors}
+                doctor={selectedDoctorObj}
+                appointmentDate={form.appointmentDate}
+                placeholder="--:-- --"
+                defaultDraftTime={availableTimeSlots[0] || '09:00 AM'}
+                value={form.appointmentTime}
                 error={Boolean(errors.appointmentTime)}
                 onChange={(val) => {
                   setForm((prev) => ({ ...prev, appointmentTime: val }));
                   setErrors((prev) => ({ ...prev, appointmentTime: '' }));
                 }}
-                options={availableTimeSlots.map((t) => ({ value: t, label: t }))}
               />
               {selectedDoctorObj &&
                 selectedDoctorStatus === 'Available' &&
@@ -541,17 +648,22 @@ export const BookingModal: React.FC<BookingModalProps> = ({
                   value={activeHospitalId}
                   onChange={(val) => {
                     setForm((prev) => {
-                      const docStillValid = doctors.some(
-                        (d) => d.name === prev.doctorName && d.hospitalId === val
-                      );
+                      const docStillValid = prev.hospitalId === val;
                       return {
                         ...prev,
                         hospitalId: val,
                         doctorName: docStillValid ? prev.doctorName : '',
-                        chiefComplaint: prev.hospitalId === val ? prev.chiefComplaint : '',
+                        appointmentTime: docStillValid ? prev.appointmentTime : '',
+                        chiefComplaint: docStillValid ? prev.chiefComplaint : '',
                       };
                     });
-                    setErrors((prev) => ({ ...prev, hospitalId: '', chiefComplaint: '' }));
+                    setErrors((prev) => ({
+                      ...prev,
+                      hospitalId: '',
+                      doctorName: '',
+                      appointmentTime: '',
+                      chiefComplaint: '',
+                    }));
                   }}
                   options={hospitals
                     .filter((h) => h.status === 'active')

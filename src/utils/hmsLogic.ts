@@ -726,28 +726,14 @@ export function validateBookingForm(
           const availableSlots = getAvailableTimeSlotsForDoctor(matchedDoctor, form.appointmentDate);
           if (availableSlots.length === 0) {
             errors.appointmentDate = `${matchedDoctor.name} has no available clinic timings on ${dayName || 'this date'}.`;
-          } else if (form.appointmentTime && !availableSlots.includes(form.appointmentTime)) {
+          } else if (
+            form.appointmentTime &&
+            !isTimeWithinDoctorAvailability(matchedDoctor, form.appointmentDate, form.appointmentTime)
+          ) {
             errors.appointmentTime = `${matchedDoctor.name} is unavailable at ${form.appointmentTime} on ${dayName || 'this date'}.`;
           }
         }
       }
-    }
-  }
-
-  // Prevent duplicate active appointment for same patient, hospital, date & time
-  if (targetHospitalId && form.patientMobile.trim() && form.appointmentDate && form.appointmentTime) {
-    const normalizedMobile = form.patientMobile.trim().toLowerCase();
-    const duplicate = existingAppointments.find(
-      (a) =>
-        a.hospitalId === targetHospitalId &&
-        a.patientMobile.trim().toLowerCase() === normalizedMobile &&
-        a.appointmentDate === form.appointmentDate &&
-        a.appointmentTime === form.appointmentTime &&
-        a.status !== 'Cancelled' &&
-        a.status !== 'Not Arrived'
-    );
-    if (duplicate) {
-      errors.appointmentTime = 'This patient already has an active appointment at this date and time.';
     }
   }
 
@@ -759,7 +745,6 @@ export interface HospitalFormValues {
   code: string;
   address: string;
   phone: string;
-  email: string;
   contactPerson: string;
   status: string;
 }
@@ -770,9 +755,6 @@ export function validateHospitalForm(form: HospitalFormValues): Record<string, s
   if (!form.code.trim()) errors.code = 'Hospital code is required.';
   if (!form.phone.trim()) errors.phone = 'Contact phone is required.';
   if (!form.address.trim()) errors.address = 'Address is required.';
-  if (!form.email.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) {
-    errors.email = 'Valid email address is required.';
-  }
   if (!form.contactPerson.trim()) errors.contactPerson = 'Contact person name is required.';
   return errors;
 }
@@ -903,6 +885,7 @@ export function validateStatusUpdateForm(form: {
   cancellationReason?: string;
   otherCancellationReason?: string;
   finalSurgeryAmount?: string;
+  surgeryCompletedDate?: string;
 }): Record<string, string> {
   const errors: Record<string, string> = {};
   const normalizedStatus =
@@ -966,6 +949,9 @@ export function validateStatusUpdateForm(form: {
       errors.finalSurgeryAmount = 'Discharge Total Amount is required for Surgery Completed.';
     } else if (!parsedFinal.valid && parsedFinal.error) {
       errors.finalSurgeryAmount = parsedFinal.error;
+    }
+    if (!(form.surgeryCompletedDate || '').trim()) {
+      errors.surgeryCompletedDate = 'Surgery Completed Date is required.';
     }
   } else if (normalizedStatus === 'Follow Up') {
     if (!(form.followUpDate || '').trim()) {
@@ -1741,15 +1727,39 @@ export function parseAppointmentDateTimeMs(
   return new Date(year, month, day, hour, minute, 0, 0).getTime();
 }
 
+export function formatMinutesTo12Hour(totalMinutes: number): string {
+  const normalized = ((Math.round(totalMinutes) % 1440) + 1440) % 1440;
+  const hour24 = Math.floor(normalized / 60);
+  const minute = normalized % 60;
+  const period = hour24 >= 12 ? 'PM' : 'AM';
+  const hour12 = hour24 % 12 === 0 ? 12 : hour24 % 12;
+  return `${String(hour12).padStart(2, '0')}:${String(minute).padStart(2, '0')} ${period}`;
+}
+
 export function getAppointmentTimeMinutes(appointmentTime: string): number {
-  const match = /^(\d{1,2}):(\d{2})\s*(AM|PM)$/i.exec((appointmentTime || '').trim());
-  if (!match) return 0;
-  let hour = Number(match[1]);
-  const minute = Number(match[2]);
-  const period = match[3].toUpperCase();
-  if (period === 'PM' && hour !== 12) hour += 12;
-  if (period === 'AM' && hour === 12) hour = 0;
-  return hour * 60 + minute;
+  const raw = (appointmentTime || '').trim();
+  if (!raw) return -1;
+
+  const ampmMatch = /^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)$/i.exec(raw);
+  if (ampmMatch) {
+    let hour = Number(ampmMatch[1]);
+    const minute = Number(ampmMatch[2]);
+    if (hour < 1 || hour > 12 || minute < 0 || minute > 59) return -1;
+    const period = ampmMatch[4].toUpperCase();
+    if (period === 'PM' && hour !== 12) hour += 12;
+    if (period === 'AM' && hour === 12) hour = 0;
+    return hour * 60 + minute;
+  }
+
+  const h24Match = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(raw);
+  if (h24Match) {
+    const hour = Number(h24Match[1]);
+    const minute = Number(h24Match[2]);
+    if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return -1;
+    return hour * 60 + minute;
+  }
+
+  return -1;
 }
 
 export function formatElapsedSince(
@@ -1969,7 +1979,7 @@ export function validateRescheduleForm(
   appointment: Appointment,
   nextDate: string,
   nextTime: string,
-  existingAppointments: Appointment[] = []
+  _existingAppointments: Appointment[] = []
 ): Record<string, string> {
   const errors: Record<string, string> = {};
   if (!nextDate) {
@@ -1985,23 +1995,6 @@ export function validateRescheduleForm(
     nextTime === appointment.appointmentTime
   ) {
     errors.appointmentTime = 'Select a different date or time slot to reschedule.';
-  }
-  if (nextDate && nextTime) {
-    const normalizedMobile = appointment.patientMobile.trim().toLowerCase();
-    const duplicate = existingAppointments.find(
-      (a) =>
-        a.id !== appointment.id &&
-        a.hospitalId === appointment.hospitalId &&
-        a.patientMobile.trim().toLowerCase() === normalizedMobile &&
-        a.appointmentDate === nextDate &&
-        a.appointmentTime === nextTime &&
-        a.status !== 'Cancelled' &&
-        a.status !== 'Not Arrived'
-    );
-    if (duplicate) {
-      errors.appointmentTime =
-        'This patient already has another active appointment at the selected date and time.';
-    }
   }
   return errors;
 }
@@ -2068,7 +2061,13 @@ export function validateDoctorScheduleEntry(
   }
   const startMins = getAppointmentTimeMinutes(candidate.startTime);
   const endMins = getAppointmentTimeMinutes(candidate.endTime);
-  if (!candidate.startTime || !candidate.endTime || startMins >= endMins) {
+  if (
+    !candidate.startTime ||
+    !candidate.endTime ||
+    startMins < 0 ||
+    endMins < 0 ||
+    startMins >= endMins
+  ) {
     return 'End time must be later than start time.';
   }
 
@@ -2181,16 +2180,16 @@ export function validateDoctorAvailabilityUpdate(
 export function getAvailableTimeSlotsForDoctor(
   doctor: Doctor | undefined,
   appointmentDate: string,
-  allTimeSlots: readonly string[] = TIME_SLOTS
+  _allTimeSlots?: readonly string[]
 ): string[] {
-  if (!doctor) return [...allTimeSlots];
+  if (!doctor) return [];
   if (getDoctorAvailabilityStatus(doctor) === 'On Leave') return [];
   if (appointmentDate && getActiveLongLeaveForDate(doctor, appointmentDate)) {
     return [];
   }
 
   const weekday = getWeekdayFromIsoDate(appointmentDate);
-  if (!weekday) return [...allTimeSlots];
+  if (!weekday) return [];
 
   const daySchedules = getDoctorAvailabilitySchedule(doctor).filter(
     (s) => s.day === weekday
@@ -2198,32 +2197,87 @@ export function getAvailableTimeSlotsForDoctor(
   if (daySchedules.length === 0) return [];
 
   const matchedSet = new Set<string>();
+  const docBreakStart = doctor.breakStart ? getAppointmentTimeMinutes(doctor.breakStart) : -1;
+  const docBreakEnd = doctor.breakEnd ? getAppointmentTimeMinutes(doctor.breakEnd) : -1;
+
   for (const s of daySchedules) {
     const sStart = getAppointmentTimeMinutes(s.startTime);
     const sEnd = getAppointmentTimeMinutes(s.endTime);
+    if (sStart < 0 || sEnd < 0 || sStart > sEnd) continue;
 
-    const standardMatches = allTimeSlots.filter((slot) => {
-      const m = getAppointmentTimeMinutes(slot);
-      return m >= sStart && m <= sEnd;
-    });
+    const rawDuration = Number(
+      s.slotDuration ??
+        s.consultationDuration ??
+        s.intervalMinutes ??
+        doctor.slotDuration ??
+        doctor.consultationDuration ??
+        doctor.intervalMinutes
+    );
+    const stepMinutes =
+      Number.isFinite(rawDuration) && rawDuration >= 5 && rawDuration <= 240
+        ? Math.round(rawDuration)
+        : 30;
 
-    if (standardMatches.length > 0) {
-      for (const slot of standardMatches) matchedSet.add(slot);
-    } else {
-      // If a doctor has a custom shift (e.g. evening/early clinic outside default TIME_SLOTS),
-      // expose the 30-min shift slots within that schedule window.
-      for (const shiftSlot of DOCTOR_SHIFT_TIMES) {
-        const m = getAppointmentTimeMinutes(shiftSlot);
-        if (m >= sStart && m <= sEnd) {
-          matchedSet.add(shiftSlot);
-        }
+    const slotBreakStart = s.breakStart ? getAppointmentTimeMinutes(s.breakStart) : docBreakStart;
+    const slotBreakEnd = s.breakEnd ? getAppointmentTimeMinutes(s.breakEnd) : docBreakEnd;
+    const hasBreak = slotBreakStart >= 0 && slotBreakEnd > slotBreakStart;
+
+    for (let mins = sStart; mins <= sEnd; mins += stepMinutes) {
+      if (hasBreak && mins >= slotBreakStart && mins < slotBreakEnd) {
+        continue;
       }
+      matchedSet.add(formatMinutesTo12Hour(mins));
     }
   }
 
   return Array.from(matchedSet).sort(
     (a, b) => getAppointmentTimeMinutes(a) - getAppointmentTimeMinutes(b)
   );
+}
+
+export function isTimeWithinDoctorAvailability(
+  doctor: Doctor | undefined,
+  appointmentDate: string,
+  appointmentTime: string
+): boolean {
+  if (!doctor) return true;
+  if (getDoctorAvailabilityStatus(doctor) === 'On Leave') return false;
+  if (appointmentDate && getActiveLongLeaveForDate(doctor, appointmentDate)) {
+    return false;
+  }
+
+  const weekday = getWeekdayFromIsoDate(appointmentDate);
+  if (!weekday) return false;
+
+  const daySchedules = getDoctorAvailabilitySchedule(doctor).filter(
+    (s) => s.day === weekday
+  );
+  if (daySchedules.length === 0) return false;
+
+  const targetMins = getAppointmentTimeMinutes(appointmentTime);
+  if (targetMins < 0) return false;
+
+  const docBreakStart = doctor.breakStart ? getAppointmentTimeMinutes(doctor.breakStart) : -1;
+  const docBreakEnd = doctor.breakEnd ? getAppointmentTimeMinutes(doctor.breakEnd) : -1;
+
+  return daySchedules.some((s) => {
+    const sStart = getAppointmentTimeMinutes(s.startTime);
+    const sEnd = getAppointmentTimeMinutes(s.endTime);
+    if (sStart < 0 || sEnd < 0 || targetMins < sStart || targetMins > sEnd) {
+      return false;
+    }
+    const slotBreakStart = s.breakStart ? getAppointmentTimeMinutes(s.breakStart) : docBreakStart;
+    const slotBreakEnd = s.breakEnd ? getAppointmentTimeMinutes(s.breakEnd) : docBreakEnd;
+    if (
+      slotBreakStart >= 0 &&
+      slotBreakEnd > slotBreakStart &&
+      targetMins >= slotBreakStart &&
+      targetMins < slotBreakEnd
+    ) {
+      return false;
+    }
+    return true;
+  });
 }
 
 function formatDayGroupLabel(days: WeekDay[]): string {
@@ -2257,7 +2311,19 @@ export function formatDoctorAvailabilityLines(doctor: Doctor): string[] {
 
   const byTimeRange = new Map<string, WeekDay[]>();
   for (const slot of schedule) {
-    const key = `${slot.startTime} – ${slot.endTime}`;
+    const sStart = getAppointmentTimeMinutes(slot.startTime);
+    const sEnd = getAppointmentTimeMinutes(slot.endTime);
+    const startLabel = sStart >= 0 ? formatMinutesTo12Hour(sStart) : slot.startTime;
+    const endLabel = sEnd >= 0 ? formatMinutesTo12Hour(sEnd) : slot.endTime;
+    const bStartRaw = slot.breakStart || doctor.breakStart;
+    const bEndRaw = slot.breakEnd || doctor.breakEnd;
+    const bStart = bStartRaw ? getAppointmentTimeMinutes(bStartRaw) : -1;
+    const bEnd = bEndRaw ? getAppointmentTimeMinutes(bEndRaw) : -1;
+    const breakSuffix =
+      bStart >= 0 && bEnd > bStart
+        ? ` (Break ${formatMinutesTo12Hour(bStart)} – ${formatMinutesTo12Hour(bEnd)})`
+        : '';
+    const key = `${startLabel} – ${endLabel}${breakSuffix}`;
     const list = byTimeRange.get(key) || [];
     if (!list.includes(slot.day)) list.push(slot.day);
     byTimeRange.set(key, list);
@@ -3028,7 +3094,6 @@ export interface PatientAppointmentEditFormValues {
   age: string;
   gender: string;
   address: string;
-  email: string;
   bloodGroup: string;
   occupation: string;
   medicalHistory: string;
@@ -3077,10 +3142,6 @@ export function validatePatientAppointmentEditForm(
     if (Number.isNaN(ageNum) || ageNum < 0 || ageNum > 125) {
       errors.age = 'Enter a valid age (0–125).';
     }
-  }
-
-  if (form.email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) {
-    errors.email = 'Enter a valid email address.';
   }
 
   if (form.hasInsurance === 'Yes' && !form.insuranceCompany.trim()) {
@@ -3158,30 +3219,6 @@ export function validatePatientAppointmentEditForm(
             }
           }
         }
-      }
-    }
-
-    if (
-      options.hospitalId &&
-      form.patientMobile.trim() &&
-      form.appointmentDate &&
-      form.appointmentTime &&
-      options.existingAppointments
-    ) {
-      const normalizedMobile = form.patientMobile.trim().toLowerCase();
-      const duplicate = options.existingAppointments.find(
-        (a) =>
-          a.id !== options.editingAppointmentId &&
-          a.hospitalId === options.hospitalId &&
-          String(a.patientMobile || '').trim().toLowerCase() === normalizedMobile &&
-          a.appointmentDate === form.appointmentDate &&
-          a.appointmentTime === form.appointmentTime &&
-          a.status !== 'Cancelled' &&
-          a.status !== 'Not Arrived'
-      );
-      if (duplicate) {
-        errors.appointmentTime =
-          'This patient already has another active appointment at this date and time.';
       }
     }
   } else if (isSourceDetailsRequired(form.bookingSource) && !form.sourceDetails.trim()) {
@@ -4461,7 +4498,7 @@ export function isAppointmentPendingArrivedUpdate(apt: Appointment): boolean {
 export function filterAppointmentsForPendingTasks(
   appointments: Appointment[],
   currentUser:
-    | Pick<UserAccount, 'id' | 'name' | 'email' | 'role' | 'hospitalId'>
+    | Pick<UserAccount, 'id' | 'name' | 'role' | 'hospitalId'>
     | null
     | undefined,
   scopedHospitalId?: string
@@ -4488,7 +4525,7 @@ export function filterAppointmentsForPendingTasks(
 export function computePendingArrivalTasks(
   appointments: Appointment[],
   currentUser:
-    | Pick<UserAccount, 'id' | 'name' | 'email' | 'role' | 'hospitalId'>
+    | Pick<UserAccount, 'id' | 'name' | 'role' | 'hospitalId'>
     | null
     | undefined,
   hospitals: Hospital[] = [],

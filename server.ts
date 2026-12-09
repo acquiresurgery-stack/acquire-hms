@@ -905,7 +905,6 @@ function sanitizeUser(user: StoredUser) {
     id: user.id,
     name: user.name,
     phone: user.phone || '',
-    email: user.email || '',
     role: user.role,
     hospitalId: user.hospitalId ?? null,
     status: user.status,
@@ -1261,6 +1260,8 @@ async function findSupabaseUserProfile(
 
     if (params.mode === 'phone' && params.phone) {
       const targetPhone = params.phone;
+      const targetDigits = targetPhone.replace(/\D/g, '');
+      const targetLocalTen = targetDigits.length >= 10 ? targetDigits.slice(-10) : targetDigits;
       const byNorm = await client
         .from('hms_user_profiles')
         .select('*')
@@ -1282,10 +1283,19 @@ async function findSupabaseUserProfile(
       const scan = await client.from('hms_user_profiles').select('*').limit(500);
       if (!scan.error && Array.isArray(scan.data)) {
         const match = scan.data.find(
-          (r) => normalizePhoneNumber(String(r?.phone || ''), '+91') === targetPhone
+          (r) =>
+            normalizePhoneNumber(String(r?.phone_normalized || r?.phone || ''), '+91') === targetPhone ||
+            normalizePhoneNumber(String(r?.phone || ''), '+91') === targetPhone
         );
         if (match) {
           return { found: true, profile: match };
+        }
+        const suffixMatches = scan.data.filter((r) => {
+          const digits = String(r?.phone || r?.phone_normalized || '').replace(/\D/g, '');
+          return digits.length >= 7 && targetLocalTen && digits.slice(-10) === targetLocalTen;
+        });
+        if (suffixMatches.length === 1) {
+          return { found: true, profile: suffixMatches[0] };
         }
       }
     }
@@ -1409,10 +1419,7 @@ async function authenticateWithSupabase(
         handled: true,
         ok: false,
         status: 401,
-        error:
-          params.mode === 'email'
-            ? 'Invalid email address or password.'
-            : 'Invalid phone number or password.',
+        error: 'Invalid phone number or password.',
       };
     }
     return { handled: false };
@@ -1461,22 +1468,33 @@ async function authenticateWithSupabase(
 
   if (authError || !authData?.user) {
     const authErrMsg = String(authError?.message || '').trim();
-    if (/email not confirmed/i.test(authErrMsg)) {
-      return {
-        handled: true,
-        ok: false,
-        status: 401,
-        error:
-          'Your Supabase Auth email is not confirmed yet. Confirm the user in Supabase Authentication → Users or run SQL to set email_confirmed_at = now().',
-      };
-    }
     if (/email logins are disabled|provider.*disabled|phone.*disabled/i.test(authErrMsg)) {
-      return {
-        handled: true,
-        ok: false,
-        status: 400,
-        error: `Sign-in provider is disabled in Supabase Auth: ${authErrMsg}`,
-      };
+      if (profileMatchedButPasswordMismatch) {
+        return {
+          handled: true,
+          ok: false,
+          status: 401,
+          error: 'Invalid phone number or password.',
+        };
+      }
+      if (tableClient) {
+        const existing = await findSupabaseUserProfile(
+          {
+            mode: 'phone',
+            phone: params.phone,
+          },
+          tableClient
+        );
+        if (existing.found) {
+          return {
+            handled: true,
+            ok: false,
+            status: 401,
+            error: 'Invalid phone number or password.',
+          };
+        }
+      }
+      return { handled: false };
     }
     if (/api key|apikey|invalid key|invalid jwt|legacy|fetch failed|enotfound|econnrefused|network|timeout/i.test(authErrMsg)) {
       return {
@@ -1499,17 +1517,13 @@ async function authenticateWithSupabase(
         handled: true,
         ok: false,
         status: 401,
-        error:
-          params.mode === 'email'
-            ? 'Invalid email address or password. Check your password or use Forgot Password.'
-            : 'Invalid phone number or password.',
+        error: 'Invalid phone number or password.',
       };
     }
     if (tableClient) {
       const existing = await findSupabaseUserProfile(
         {
           mode: params.mode,
-          email: params.email,
           phone: params.phone,
         },
         tableClient
@@ -1519,10 +1533,7 @@ async function authenticateWithSupabase(
           handled: true,
           ok: false,
           status: 401,
-          error:
-            params.mode === 'email'
-              ? 'Invalid email address or password. Verify your Supabase Auth password or use Forgot Password.'
-              : 'Invalid phone number or password.',
+          error: 'Invalid phone number or password.',
         };
       }
     }
@@ -1654,19 +1665,18 @@ async function requireAuth(req: AuthenticatedRequest, res: express.Response, nex
         liveProfile = resById.data;
         liveErr = resById.error;
       }
-      if (!liveProfile && payload.email) {
-        const resByEmail = await liveClient
-          .from('hms_user_profiles')
-          .select('*')
-          .ilike('email', payload.email)
-          .limit(5);
-        if (!resByEmail.error && Array.isArray(resByEmail.data) && resByEmail.data.length > 0) {
-          const emailTarget = String(payload.email).trim().toLowerCase();
-          liveProfile =
-            resByEmail.data.find(
-              (r) => String(r?.email || '').trim().toLowerCase() === emailTarget
-            ) || resByEmail.data[0];
-          liveErr = null;
+      if (!liveProfile && payload.phone) {
+        const cleanLookupPhone = normalizePhoneNumber(payload.phone, '+91');
+        if (cleanLookupPhone) {
+          const resByPhone = await liveClient
+            .from('hms_user_profiles')
+            .select('*')
+            .eq('phone_normalized', cleanLookupPhone)
+            .limit(5);
+          if (!resByPhone.error && Array.isArray(resByPhone.data) && resByPhone.data.length > 0) {
+            liveProfile = resByPhone.data[0];
+            liveErr = null;
+          }
         }
       }
       if (!liveErr && liveProfile) {
@@ -2243,122 +2253,25 @@ app.get('/api/auth/supabase-status', async (req, res) => {
 app.post('/api/auth/login', async (req, res) => {
   const modeParam = req.body?.mode === 'email' || req.body?.mode === 'phone' ? req.body.mode : null;
   const countryCode = String(req.body?.countryCode || '+91').trim() || '+91';
-  const rawIdentifier = String(
-    req.body?.email || req.body?.identifier || req.body?.phone || ''
-  ).trim();
+  const rawPhone = String(req.body?.phone || req.body?.identifier || '').trim();
   const password = String(req.body?.password || '');
 
-  if (!rawIdentifier || !password) {
-    return res.status(400).json({ error: 'Credentials and password are required.' });
-  }
-
-  const users = (db.users || []) as StoredUser[];
-  const cleanRawIdentifier = String(rawIdentifier || '').trim().toLowerCase();
-  const isEmailLogin = modeParam === 'email' || (modeParam === null && cleanRawIdentifier.includes('@'));
-  const cleanEmail = isEmailLogin ? cleanRawIdentifier : '';
-
-  if (isEmailLogin) {
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      return res.status(400).json({ error: 'Please enter a valid email address.' });
-    }
-
-    // 1. Verify via Supabase hms_user_profiles (email, role, password) or Supabase Auth
-    const supaResult = await authenticateWithSupabase(
-      {
-        mode: 'email',
-        email: cleanEmail,
-        password,
-      },
-      req.headers
-    );
-    if (supaResult.handled) {
-      if (!supaResult.ok) {
-        return res.status(supaResult.status).json({ error: supaResult.error });
-      }
-      const token = signSessionToken(supaResult.user, 'supabase');
-      setSessionCookie(req, res, token);
-      return res.json({
-        token,
-        user: sanitizeUser(supaResult.user),
-        hospital: supaResult.hospital,
-      });
-    }
-
-    // 2. Fallback: optional environment admin credentials if configured
-    if (
-      ENV_ADMIN_PASSCODE &&
-      ENV_ADMIN_EMAIL &&
-      cleanEmail === ENV_ADMIN_EMAIL &&
-      verifyConstantString(password, ENV_ADMIN_PASSCODE)
-    ) {
-      let adminUser = users.find(
-        (u) => String(u.email || '').trim().toLowerCase() === cleanEmail && u.role === 'admin'
-      );
-      if (!adminUser) {
-        const { hash, salt } = hashPassword(password);
-        const now = new Date().toISOString();
-        adminUser = {
-          id: 'usr-admin-env-master',
-          name: 'Master Admin',
-          phone: ENV_ADMIN_PHONE || '',
-          email: cleanEmail,
-          role: 'admin',
-          hospitalId: null,
-          status: 'active',
-          passwordHash: hash,
-          passwordSalt: salt,
-          createdAt: now,
-          createdBy: 'Environment Admin',
-          updatedAt: now,
-        };
-        users.push(adminUser);
-        db.users = users as any;
-        saveDb();
-      }
-      if (adminUser.status !== 'active') {
-        return res.status(403).json({ error: 'This admin account has been deactivated.' });
-      }
-      const token = signSessionToken(adminUser, 'env_admin');
-      setSessionCookie(req, res, token);
-      return res.json({ token, user: sanitizeUser(adminUser), hospital: null });
-    }
-
-    // 3. Fallback: local registered users
-    const emailUser = users.find(
-      (u) => String(u.email || '').trim().toLowerCase() === cleanEmail
-    );
-    if (!emailUser || !verifyPassword(password, emailUser.passwordHash, emailUser.passwordSalt)) {
-      return res.status(401).json({ error: 'Invalid email address or password.' });
-    }
-    if (emailUser.status !== 'active') {
-      return res.status(403).json({ error: 'Your user account is inactive. Contact your administrator.' });
-    }
-
-    let hospital: any | null = null;
-    if (isHospitalScopedRole(emailUser.role)) {
-      hospital = (db.hospitals as any[]).find((h) => h.id === emailUser.hospitalId) || null;
-      if (!hospital) {
-        return res.status(403).json({ error: 'No valid hospital is assigned to this account.' });
-      }
-      if (hospital.status !== 'active') {
-        return res.status(403).json({ error: `${hospital.name} access is currently ${hospital.status}.` });
-      }
-    }
-
-    const token = signSessionToken(emailUser, 'local');
-    setSessionCookie(req, res, token);
-    return res.json({
-      token,
-      user: sanitizeUser(emailUser),
-      hospital,
+  if (modeParam === 'email' || req.body?.email || /[a-zA-Z@]/.test(rawPhone)) {
+    return res.status(400).json({
+      error: 'Email login is disabled. Please sign in with your registered phone number and password.',
     });
   }
 
-  if (!isValidPhoneNumber(rawIdentifier, countryCode)) {
+  if (!rawPhone || !password) {
+    return res.status(400).json({ error: 'Phone number and password are required.' });
+  }
+
+  if (!isValidPhoneNumber(rawPhone, countryCode)) {
     return res.status(400).json({ error: 'Please enter a valid phone number.' });
   }
 
-  const cleanPhone = normalizePhoneNumber(rawIdentifier, countryCode);
+  const users = (db.users || []) as StoredUser[];
+  const cleanPhone = normalizePhoneNumber(rawPhone, countryCode);
 
   // 1. Verify via Supabase hms_user_profiles or Supabase Auth
   const supaPhoneResult = await authenticateWithSupabase(
@@ -2399,7 +2312,7 @@ app.post('/api/auth/login', async (req, res) => {
         id: 'usr-admin-env-master',
         name: 'Master Admin',
         phone: cleanPhone,
-        email: ENV_ADMIN_EMAIL,
+        email: '',
         role: 'admin',
         hospitalId: null,
         status: 'active',
@@ -2451,93 +2364,15 @@ app.post('/api/auth/login', async (req, res) => {
   });
 });
 
-app.post('/api/auth/forgot-password', async (req, res) => {
-  const email = String(req.body?.email || '').trim().toLowerCase();
-  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    return res.status(400).json({ error: 'Please enter a valid email address.' });
-  }
-
-  const authClient = createStatelessSupabaseAuthClient(false, req.headers) || supabasePublic || supabaseAdmin;
-  if (!authClient) {
-    return res.status(503).json({
-      error: 'Password reset emails require Supabase Auth configuration. Please contact your Master Admin.',
-    });
-  }
-
-  const forwardedHost = req.get('x-forwarded-host') || req.get('host');
-  const forwardedProto = (req.get('x-forwarded-proto') || req.protocol || 'https').split(',')[0].trim();
-  const requestOrigin =
-    req.get('origin') ||
-    (forwardedHost ? `${forwardedProto}://${forwardedHost}` : '') ||
-    (process.env.APP_URL || '').trim();
-  const redirectTo = requestOrigin ? `${requestOrigin.replace(/\/+$/, '')}/login` : undefined;
-
-  const { error } = await authClient.auth.resetPasswordForEmail(
-    email,
-    redirectTo ? { redirectTo } : undefined
-  );
-
-  if (error) {
-    return res.status(400).json({ error: error.message || 'Unable to send password reset email.' });
-  }
-
-  return res.json({
-    success: true,
-    message: 'If an account is registered with that email address, a password reset link has been sent.',
+app.post('/api/auth/forgot-password', (_req, res) => {
+  return res.status(400).json({
+    error: 'Email password reset is disabled. Contact your Master Admin to reset your password.',
   });
 });
 
-app.post('/api/auth/reset-password', async (req, res) => {
-  const accessToken = String(req.body?.accessToken || '').trim();
-  const refreshToken = String(req.body?.refreshToken || '').trim();
-  const newPassword = String(req.body?.password || '');
-
-  if (!accessToken) {
-    return res.status(400).json({ error: 'Valid recovery session token is required.' });
-  }
-  if (newPassword.length < 6) {
-    return res.status(400).json({ error: 'New password must be at least 6 characters.' });
-  }
-
-  const authClient = createStatelessSupabaseAuthClient(false, req.headers) || supabasePublic || supabaseAdmin;
-  if (!authClient) {
-    return res.status(503).json({
-      error: 'Supabase Auth service is not configured on the server.',
-    });
-  }
-
-  const { data: userData, error: userErr } = await authClient.auth.getUser(accessToken);
-  if (userErr || !userData?.user) {
-    return res.status(401).json({ error: 'Recovery link is invalid or has expired. Request a new reset link.' });
-  }
-
-  if (supabaseAdmin && !req.headers['x-supabase-url']) {
-    const { error: updateErr } = await supabaseAdmin.auth.admin.updateUserById(userData.user.id, {
-      password: newPassword,
-    });
-    if (updateErr) {
-      return res.status(400).json({ error: updateErr.message || 'Unable to update password.' });
-    }
-    return res.json({ success: true, message: 'Password updated successfully. You can now sign in.' });
-  }
-
-  if (refreshToken) {
-    const { error: sessionErr } = await authClient.auth.setSession({
-      access_token: accessToken,
-      refresh_token: refreshToken,
-    });
-    if (sessionErr) {
-      return res.status(401).json({ error: sessionErr.message || 'Recovery session expired.' });
-    }
-    const { error: updateErr } = await authClient.auth.updateUser({ password: newPassword });
-    if (updateErr) {
-      return res.status(400).json({ error: updateErr.message || 'Unable to update password.' });
-    }
-    return res.json({ success: true, message: 'Password updated successfully. You can now sign in.' });
-  }
-
-  return res.status(503).json({
-    error: 'Supabase Auth admin service is not configured on the server. Set SUPABASE_SERVICE_ROLE_KEY or open the full recovery link from your email.',
+app.post('/api/auth/reset-password', (_req, res) => {
+  return res.status(400).json({
+    error: 'Email password recovery is disabled. Contact your Master Admin to reset your password.',
   });
 });
 
@@ -2691,12 +2526,14 @@ async function loadMergedHospitals(reqHeaders?: any): Promise<any[]> {
     if (error || !Array.isArray(data)) return localHospitals;
 
     let treatmentsByHosp = new Map<string, any[]>();
+    let trtQuerySucceeded = false;
     try {
-      const { data: trtRows } = await client
+      const { data: trtRows, error: trtError } = await client
         .schema('public')
         .from('hms_hospital_treatments')
         .select('*');
-      if (Array.isArray(trtRows)) {
+      if (!trtError && Array.isArray(trtRows)) {
+        trtQuerySucceeded = true;
         for (const tr of trtRows) {
           if (!tr || !tr.hospital_id) continue;
           const hid = String(tr.hospital_id).trim();
@@ -2727,15 +2564,20 @@ async function loadMergedHospitals(reqHeaders?: any): Promise<any[]> {
 
       const remoteTrts = treatmentsByHosp.get(rowId) || [];
       const localTrts = existingIdx >= 0 && Array.isArray(merged[existingIdx].treatments) ? merged[existingIdx].treatments : [];
-      const mergedTrts = [...localTrts];
-      for (const rt of remoteTrts) {
-        const tIdx = mergedTrts.findIndex(
-          (lt: any) => lt.id === rt.id || (lt.name.toLowerCase() === rt.name.toLowerCase() && lt.department.toLowerCase() === rt.department.toLowerCase())
-        );
-        if (tIdx >= 0) {
-          mergedTrts[tIdx] = { ...mergedTrts[tIdx], ...rt };
-        } else {
-          mergedTrts.push(rt);
+      let mergedTrts: any[];
+      if (trtQuerySucceeded && isValidUuid(rowId)) {
+        mergedTrts = [...remoteTrts];
+      } else {
+        mergedTrts = [...localTrts];
+        for (const rt of remoteTrts) {
+          const tIdx = mergedTrts.findIndex(
+            (lt: any) => lt.id === rt.id || (lt.name.toLowerCase() === rt.name.toLowerCase() && lt.department.toLowerCase() === rt.department.toLowerCase())
+          );
+          if (tIdx >= 0) {
+            mergedTrts[tIdx] = { ...mergedTrts[tIdx], ...rt };
+          } else {
+            mergedTrts.push(rt);
+          }
         }
       }
 
@@ -2815,18 +2657,44 @@ async function loadMergedDoctors(reqHeaders?: any): Promise<any[]> {
     if (error || !Array.isArray(data)) return localDoctors;
 
     const schedulesByDoc = new Map<string, any[]>();
+    const docsWithAnyScheduleRow = new Set<string>();
+    let schedQuerySucceeded = false;
     try {
-      const { data: schedRows } = await client.schema('public').from('hms_doctor_schedules').select('*');
-      if (Array.isArray(schedRows)) {
+      const { data: schedRows, error: schedError } = await client
+        .schema('public')
+        .from('hms_doctor_schedules')
+        .select('*');
+      if (!schedError && Array.isArray(schedRows)) {
+        schedQuerySucceeded = true;
         for (const sr of schedRows) {
-          if (!sr || !sr.doctor_id || sr.is_active === false) continue;
+          if (!sr || !sr.doctor_id) continue;
           const did = String(sr.doctor_id).trim();
+          docsWithAnyScheduleRow.add(did);
+          if (sr.is_active === false) continue;
+          const normDay = normalizeWeekdayShort(sr.day_of_week || sr.day || '');
+          const normStart = normalizeTimeStr12h(sr.start_time || sr.startTime || '');
+          const normEnd = normalizeTimeStr12h(sr.end_time || sr.endTime || '');
+          if (!normDay || !normStart || !normEnd) continue;
+
+          const rawDur = Number(
+            sr.slot_duration ?? sr.consultation_duration ?? sr.interval_minutes ?? sr.slotDuration
+          );
+          const rawBreakStart = sr.break_start || sr.breakStart || '';
+          const rawBreakEnd = sr.break_end || sr.breakEnd || '';
+          const normBreakStart = rawBreakStart ? normalizeTimeStr12h(rawBreakStart) : '';
+          const normBreakEnd = rawBreakEnd ? normalizeTimeStr12h(rawBreakEnd) : '';
+
           const list = schedulesByDoc.get(did) || [];
           list.push({
             id: String(sr.id || ''),
-            day: String(sr.day_of_week || '').trim(),
-            startTime: String(sr.start_time || '').trim(),
-            endTime: String(sr.end_time || '').trim(),
+            day: normDay,
+            startTime: normStart,
+            endTime: normEnd,
+            ...(Number.isFinite(rawDur) && rawDur >= 5 && rawDur <= 240
+              ? { slotDuration: Math.round(rawDur) }
+              : {}),
+            ...(normBreakStart ? { breakStart: normBreakStart } : {}),
+            ...(normBreakEnd ? { breakEnd: normBreakEnd } : {}),
           });
           schedulesByDoc.set(did, list);
         }
@@ -2836,9 +2704,14 @@ async function loadMergedDoctors(reqHeaders?: any): Promise<any[]> {
     }
 
     const leavesByDoc = new Map<string, any[]>();
+    let leaveQuerySucceeded = false;
     try {
-      const { data: leaveRows } = await client.schema('public').from('hms_doctor_long_leaves').select('*');
-      if (Array.isArray(leaveRows)) {
+      const { data: leaveRows, error: leaveError } = await client
+        .schema('public')
+        .from('hms_doctor_long_leaves')
+        .select('*');
+      if (!leaveError && Array.isArray(leaveRows)) {
+        leaveQuerySucceeded = true;
         for (const lr of leaveRows) {
           if (!lr || !lr.doctor_id) continue;
           const did = String(lr.doctor_id).trim();
@@ -2868,6 +2741,36 @@ async function loadMergedDoctors(reqHeaders?: any): Promise<any[]> {
       const remoteSchedules = schedulesByDoc.get(rowId);
       const remoteLeaves = leavesByDoc.get(rowId);
 
+      const docSlotDurationRaw = Number(
+        row.slot_duration ?? row.consultation_duration ?? row.interval_minutes
+      );
+      const docBreakStart = row.break_start ? normalizeTimeStr12h(row.break_start) : '';
+      const docBreakEnd = row.break_end ? normalizeTimeStr12h(row.break_end) : '';
+
+      const fallbackWorkingDaysRaw = Array.isArray(row.working_days)
+        ? row.working_days
+        : typeof row.working_days === 'string' && row.working_days.trim()
+          ? row.working_days.split(',').map((s: string) => s.trim())
+          : [];
+      const docStart = row.start_time ? normalizeTimeStr12h(row.start_time) : '';
+      const docEnd = row.end_time ? normalizeTimeStr12h(row.end_time) : '';
+      const docLevelSchedules =
+        fallbackWorkingDaysRaw.length > 0 && docStart && docEnd
+          ? fallbackWorkingDaysRaw
+              .map((wd: string) => normalizeWeekdayShort(wd))
+              .filter((wd: string | null): wd is string => Boolean(wd))
+              .map((wd: string) => ({
+                id: `doc-${rowId}-${wd.toLowerCase()}`,
+                day: wd,
+                startTime: docStart,
+                endTime: docEnd,
+              }))
+          : [];
+
+      const hasExplicitEmptySchedule =
+        schedQuerySucceeded &&
+        (docsWithAnyScheduleRow.has(rowId) || Boolean(row.availability_updated_at));
+
       const supaDoc: any = {
         id: rowId,
         hospitalId: String(row.hospital_id || row.hospitalId || ''),
@@ -2876,8 +2779,25 @@ async function loadMergedDoctors(reqHeaders?: any): Promise<any[]> {
         specialization: String(row.specialization || ''),
         phone: String(row.phone || ''),
         ...(row.availability_status ? { availabilityStatus: String(row.availability_status) } : {}),
-        ...(remoteSchedules && remoteSchedules.length > 0 ? { availability: remoteSchedules } : {}),
-        ...(remoteLeaves && remoteLeaves.length > 0 ? { longLeaves: remoteLeaves } : {}),
+        ...(Number.isFinite(docSlotDurationRaw) &&
+        docSlotDurationRaw >= 5 &&
+        docSlotDurationRaw <= 240
+          ? { slotDuration: Math.round(docSlotDurationRaw) }
+          : {}),
+        ...(docBreakStart ? { breakStart: docBreakStart } : {}),
+        ...(docBreakEnd ? { breakEnd: docBreakEnd } : {}),
+        ...(remoteSchedules && remoteSchedules.length > 0
+          ? { availability: remoteSchedules }
+          : docLevelSchedules.length > 0
+            ? { availability: docLevelSchedules }
+            : hasExplicitEmptySchedule
+              ? { availability: [] }
+              : {}),
+        ...(leaveQuerySucceeded && isValidUuid(rowId)
+          ? { longLeaves: remoteLeaves || [] }
+          : remoteLeaves && remoteLeaves.length > 0
+            ? { longLeaves: remoteLeaves }
+            : {}),
       };
 
       if (existingIdx >= 0) {
@@ -3104,6 +3024,7 @@ function mapSupabaseAppointmentRow(row: any): any {
     packageRemarks: row.package_remarks ?? row.packageRemarks ?? '',
     packageUpdatedAt: row.package_updated_at ?? row.packageUpdatedAt ?? '',
     finalSurgeryAmount: row.final_surgery_amount != null ? Number(row.final_surgery_amount) : (row.finalSurgeryAmount ?? null),
+    surgeryCompletedDate: row.surgery_completed_date ? String(row.surgery_completed_date).slice(0, 10) : (row.surgeryCompletedDate ?? ''),
     cancellationReason: row.cancellation_reason ?? row.cancellationReason ?? '',
     surgeryCancelledAt: row.surgery_cancelled_at ?? row.surgeryCancelledAt ?? '',
     surgeryCancelledBy: row.surgery_cancelled_by ?? row.surgeryCancelledBy ?? '',
@@ -3514,6 +3435,7 @@ async function syncAppointmentToSupabase(apt: any, reqHeaders?: any): Promise<{ 
       package_remarks: apt.packageRemarks || null,
       package_updated_at: apt.packageUpdatedAt || null,
       final_surgery_amount: apt.finalSurgeryAmount != null ? Number(apt.finalSurgeryAmount) : null,
+      surgery_completed_date: apt.surgeryCompletedDate ? String(apt.surgeryCompletedDate).slice(0, 10) : null,
       revenue: apt.revenue != null ? Number(apt.revenue) : null,
       cancellation_reason: apt.cancellationReason || null,
       surgery_cancelled_at: apt.surgeryCancelledAt || null,
@@ -3725,7 +3647,7 @@ async function findExistingFrontDeskForHospital(
 
 async function findDuplicateUserIdentity(
   cleanPhone: string,
-  email: string,
+  _email: string,
   excludeUserId?: string,
   reqHeaders?: any
 ): Promise<string | null> {
@@ -3737,14 +3659,6 @@ async function findDuplicateUserIdentity(
     )
   ) {
     return 'A user with this phone number already exists.';
-  }
-  if (
-    email &&
-    localUsers.some(
-      (u) => u.id !== excludeUserId && (u.email || '').trim().toLowerCase() === email
-    )
-  ) {
-    return 'A user with this email address already exists.';
   }
 
   const { dataClient: client } = resolveSupabaseTargetClients(reqHeaders);
@@ -3760,16 +3674,6 @@ async function findDuplicateUserIdentity(
           return 'A user with this phone number already exists.';
         }
       }
-      if (email) {
-        const { data: emailRows } = await client
-          .schema('public')
-          .from('hms_user_profiles')
-          .select('*')
-          .ilike('email', email);
-        if (Array.isArray(emailRows) && emailRows.some((r) => r.id !== excludeUserId)) {
-          return 'A user with this email address already exists.';
-        }
-      }
     } catch {
       // fall through to local duplicate validation
     }
@@ -3782,7 +3686,7 @@ async function provisionSupabaseUserAccount(
     id: string;
     name: string;
     cleanPhone: string;
-    email: string;
+    email?: string;
     password: string;
     role: UserRole;
     hospitalId: string | null;
@@ -3799,26 +3703,24 @@ async function provisionSupabaseUserAccount(
 
   let authUserId: string | null = null;
   try {
-    if (adminClient) {
-      const createPayload: Record<string, unknown> = {
-        password: params.password,
-        user_metadata: {
-          name: params.name,
-          role: params.role,
-          hospital_id: params.hospitalId,
+    if (adminClient && params.cleanPhone) {
+      try {
+        const createPayload: Record<string, unknown> = {
           phone: params.cleanPhone,
-        },
-      };
-      if (params.email) {
-        createPayload.email = params.email;
-        createPayload.email_confirm = true;
-      } else if (params.cleanPhone) {
-        createPayload.phone = params.cleanPhone;
-        createPayload.phone_confirm = true;
+          phone_confirm: true,
+          password: params.password,
+          user_metadata: {
+            name: params.name,
+            role: params.role,
+            hospital_id: params.hospitalId,
+            phone: params.cleanPhone,
+          },
+        };
+        const { data: authData } = await adminClient.auth.admin.createUser(createPayload as any);
+        authUserId = authData?.user?.id || null;
+      } catch {
+        // Proceed with profile-based scrypt authentication if phone auth is disabled in Supabase Auth
       }
-
-      const { data: authData } = await adminClient.auth.admin.createUser(createPayload as any);
-      authUserId = authData?.user?.id || null;
     }
 
     const { error: profileErr } = await upsertSupabaseUserProfileRow(targetClient, {
@@ -3973,7 +3875,7 @@ app.post('/api/users', requireAuth, requireRoles(['admin']), async (req: Authent
   const countryCode = String(req.body?.countryCode || '+91').trim() || '+91';
   const rawPhone = String(req.body?.phone || '').trim();
   const cleanPhone = normalizePhoneNumber(rawPhone, countryCode);
-  const email = String(req.body?.email || '').trim().toLowerCase();
+  const email = '';
   const password = String(req.body?.password || '');
   const roleInput = req.body?.role;
   const statusInput: UserStatus = req.body?.status === 'inactive' ? 'inactive' : 'active';
@@ -3982,12 +3884,6 @@ app.post('/api/users', requireAuth, requireRoles(['admin']), async (req: Authent
   if (!name) return res.status(400).json({ error: 'Full name is required.' });
   if (!rawPhone || !isValidPhoneNumber(rawPhone, countryCode)) {
     return res.status(400).json({ error: 'Valid phone number is required.' });
-  }
-  if ((roleInput === 'front_desk' || roleInput === 'sales') && !email) {
-    return res.status(400).json({ error: 'Email address is required.' });
-  }
-  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    return res.status(400).json({ error: 'Valid email address is required.' });
   }
   if (password.length < 6) {
     return res.status(400).json({ error: 'Password must be at least 6 characters.' });
@@ -4088,8 +3984,7 @@ app.put('/api/users/:id', requireAuth, requireRoles(['admin']), async (req: Auth
   const countryCode = String(req.body?.countryCode || '+91').trim() || '+91';
   const rawNextPhone = req.body?.phone !== undefined ? String(req.body.phone).trim() : target.phone;
   const nextPhone = normalizePhoneNumber(rawNextPhone, countryCode);
-  const nextEmail =
-    req.body?.email !== undefined ? String(req.body.email).trim().toLowerCase() : target.email || '';
+  const nextEmail = '';
   const nextRole = req.body?.role !== undefined ? req.body.role : target.role;
   const nextStatus: UserStatus =
     req.body?.status !== undefined
@@ -4102,14 +3997,11 @@ app.put('/api/users/:id', requireAuth, requireRoles(['admin']), async (req: Auth
   if (!rawNextPhone || !isValidPhoneNumber(rawNextPhone, countryCode)) {
     return res.status(400).json({ error: 'Valid phone number is required.' });
   }
-  if (nextEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextEmail)) {
-    return res.status(400).json({ error: 'Valid email address is required.' });
-  }
   if (!isValidUserRole(nextRole)) {
     return res.status(400).json({ error: 'Invalid role selected.' });
   }
 
-  const dupError = await findDuplicateUserIdentity(nextPhone, nextEmail, id, req.headers);
+  const dupError = await findDuplicateUserIdentity(nextPhone, '', id, req.headers);
   if (dupError) {
     return res.status(409).json({ error: dupError });
   }
@@ -4265,17 +4157,25 @@ app.get('/api/hospitals', requireAuth, async (req: AuthenticatedRequest, res) =>
 app.post('/api/hospitals', requireAuth, requireRoles(['admin']), async (req: AuthenticatedRequest, res) => {
   const name = String(req.body.name || '').trim();
   const phone = String(req.body.phone || '').trim();
-  const email = String(req.body.email || '').trim().toLowerCase();
-  const adminEmail = String(req.body.adminEmail || '').trim().toLowerCase();
   const adminPassword = String(req.body.adminPassword || '');
   const adminName = String(req.body.adminName || `${name} Admin`).trim();
   const adminPhone = String(req.body.adminPhone || phone).trim();
 
   if (!name) return res.status(400).json({ error: 'Hospital name is required.' });
-  if (!phone) return res.status(400).json({ error: 'Hospital mobile number is required.' });
+  if (!phone || !isValidPhoneNumber(phone, '+91')) {
+    return res.status(400).json({ error: 'Valid hospital mobile number is required.' });
+  }
 
+  const normHospitalPhone = normalizePhoneNumber(phone, '+91');
   const hospitals = await loadMergedHospitals(req.headers);
-  if (hospitals.some((h) => h.name.toLowerCase() === name.toLowerCase() || h.phone === phone)) {
+  if (
+    hospitals.some(
+      (h) =>
+        h.name.toLowerCase() === name.toLowerCase() ||
+        h.phone === phone ||
+        normalizePhoneNumber(h.phone || '', '+91') === normHospitalPhone
+    )
+  ) {
     return res.status(409).json({ error: 'A hospital with this name or mobile number already exists.' });
   }
 
@@ -4292,7 +4192,8 @@ app.post('/api/hospitals', requireAuth, requireRoles(['admin']), async (req: Aut
           remoteHospitals.some(
             (h) =>
               String(h.name || '').trim().toLowerCase() === name.toLowerCase() ||
-              String(h.phone || '').trim() === phone
+              String(h.phone || '').trim() === phone ||
+              normalizePhoneNumber(String(h.phone || ''), '+91') === normHospitalPhone
           )
         ) {
           return res.status(409).json({ error: 'A hospital with this name or mobile number already exists.' });
@@ -4302,14 +4203,14 @@ app.post('/api/hospitals', requireAuth, requireRoles(['admin']), async (req: Aut
   }
 
   const normAdminPhone = normalizePhoneNumber(adminPhone || phone, '+91');
-  if (adminEmail) {
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(adminEmail)) {
-      return res.status(400).json({ error: 'Valid Hospital Admin email is required.' });
+  if (adminPassword) {
+    if (!normAdminPhone || !isValidPhoneNumber(adminPhone || phone, '+91')) {
+      return res.status(400).json({ error: 'Valid Hospital Admin mobile number is required.' });
     }
-    if (!adminPassword || adminPassword.length < 6) {
+    if (adminPassword.length < 6) {
       return res.status(400).json({ error: 'Hospital Admin password must be at least 6 characters.' });
     }
-    const dupErr = await findDuplicateUserIdentity(normAdminPhone, adminEmail, undefined, req.headers);
+    const dupErr = await findDuplicateUserIdentity(normAdminPhone, '', undefined, req.headers);
     if (dupErr) {
       return res.status(409).json({ error: dupErr });
     }
@@ -4322,8 +4223,8 @@ app.post('/api/hospitals', requireAuth, requireRoles(['admin']), async (req: Aut
     name,
     code: req.body.code || name.slice(0, 3).toUpperCase() + '-' + Math.floor(100 + Math.random() * 900),
     address: req.body.address || '',
-    phone,
-    email: email || adminEmail,
+    phone: normHospitalPhone || phone,
+    email: '',
     contactPerson: req.body.contactPerson || adminName,
     status: req.body.status || 'active',
     treatments: [],
@@ -4349,14 +4250,14 @@ app.post('/api/hospitals', requireAuth, requireRoles(['admin']), async (req: Aut
 
   let createdAdminUser: any = null;
   let adminUserToStore: StoredUser | null = null;
-  if (adminEmail && adminPassword) {
+  if (normAdminPhone && adminPassword) {
     const adminUserId = crypto.randomUUID();
     const supaProvision = await provisionSupabaseUserAccount(
       {
         id: adminUserId,
         name: adminName,
-        cleanPhone: normAdminPhone || '+919999988888',
-        email: adminEmail,
+        cleanPhone: normAdminPhone,
+        email: '',
         password: adminPassword,
         role: 'hospital_admin',
         hospitalId: hospId,
@@ -4380,8 +4281,8 @@ app.post('/api/hospitals', requireAuth, requireRoles(['admin']), async (req: Aut
       id: adminUserId,
       authUserId: supaProvision.authUserId,
       name: adminName,
-      phone: normAdminPhone || '+919999988888',
-      email: adminEmail,
+      phone: normAdminPhone,
+      email: '',
       role: 'hospital_admin',
       hospitalId: hospId,
       status: 'active',
@@ -4439,8 +4340,11 @@ app.get('/api/hospitals/:id/treatments', requireAuth, async (req: AuthenticatedR
   const hospital = hospitals.find(h => h.id === id);
   if (!hospital) return res.status(404).json({ error: 'Hospital not found' });
   const treatments = Array.isArray(hospital.treatments)
-    ? hospital.treatments.filter((t: any) => !t.hospitalId || t.hospitalId === id)
+    ? hospital.treatments
+        .filter((t: any) => Boolean(t && String(t.name || '').trim()) && (!t.hospitalId || t.hospitalId === id))
+        .map((t: any) => ({ ...t, hospitalId: id }))
     : [];
+  res.setHeader('Cache-Control', 'no-store');
   res.json(treatments);
 });
 
@@ -4566,6 +4470,7 @@ app.delete('/api/hospitals/:hospitalId/treatments/:treatmentId', requireAuth, re
 
 // Doctors
 app.get('/api/doctors', requireAuth, async (req: AuthenticatedRequest, res) => {
+  res.setHeader('Cache-Control', 'no-store');
   const user = req.authUser!;
   const { hospitalId } = req.query;
   const doctors = await loadMergedDoctors(req.headers);
@@ -4640,16 +4545,82 @@ function getIsoWeekdayShort(val: string): string | null {
   return ISO_WEEK_DAYS[dt.getUTCDay()] || null;
 }
 
+function normalizeWeekdayShort(day: unknown): string | null {
+  const clean = String(day || '').trim().toLowerCase();
+  if (!clean) return null;
+  const map: Record<string, string> = {
+    mon: 'Mon',
+    monday: 'Mon',
+    tue: 'Tue',
+    tuesday: 'Tue',
+    wed: 'Wed',
+    wednesday: 'Wed',
+    thu: 'Thu',
+    thursday: 'Thu',
+    fri: 'Fri',
+    friday: 'Fri',
+    sat: 'Sat',
+    saturday: 'Sat',
+    sun: 'Sun',
+    sunday: 'Sun',
+  };
+  return map[clean] || null;
+}
+
 function parseTimeToMinutes(timeStr: string): number | null {
-  const m = /^(\d{1,2}):(\d{2})\s*(AM|PM)$/i.exec((timeStr || '').trim());
-  if (!m) return null;
-  let hour = Number(m[1]);
-  const minute = Number(m[2]);
-  if (hour < 1 || hour > 12 || minute < 0 || minute > 59) return null;
-  const period = m[3].toUpperCase();
-  if (period === 'PM' && hour !== 12) hour += 12;
-  if (period === 'AM' && hour === 12) hour = 0;
-  return hour * 60 + minute;
+  const raw = String(timeStr || '').trim();
+  if (!raw) return null;
+
+  const ampmMatch = /^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)$/i.exec(raw);
+  if (ampmMatch) {
+    let hour = Number(ampmMatch[1]);
+    const minute = Number(ampmMatch[2]);
+    if (hour < 1 || hour > 12 || minute < 0 || minute > 59) return null;
+    const period = ampmMatch[4].toUpperCase();
+    if (period === 'PM' && hour !== 12) hour += 12;
+    if (period === 'AM' && hour === 12) hour = 0;
+    return hour * 60 + minute;
+  }
+
+  const h24Match = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(raw);
+  if (h24Match) {
+    const hour = Number(h24Match[1]);
+    const minute = Number(h24Match[2]);
+    if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
+    return hour * 60 + minute;
+  }
+
+  return null;
+}
+
+function normalizeTimeStr12h(timeStr: unknown): string {
+  const raw = String(timeStr || '').trim();
+  const mins = parseTimeToMinutes(raw);
+  if (mins === null) return raw;
+  const hour24 = Math.floor(mins / 60);
+  const minute = mins % 60;
+  const period = hour24 >= 12 ? 'PM' : 'AM';
+  const hour12 = hour24 % 12 === 0 ? 12 : hour24 % 12;
+  return `${String(hour12).padStart(2, '0')}:${String(minute).padStart(2, '0')} ${period}`;
+}
+
+function isTimeWithinDoctorDaySlots(daySlots: any[], targetMins: number, doctor?: any): boolean {
+  const docBreakStart = doctor?.breakStart ? parseTimeToMinutes(doctor.breakStart) : null;
+  const docBreakEnd = doctor?.breakEnd ? parseTimeToMinutes(doctor.breakEnd) : null;
+
+  return daySlots.some((s: any) => {
+    const sStart = parseTimeToMinutes(s.startTime);
+    const sEnd = parseTimeToMinutes(s.endTime);
+    if (sStart === null || sEnd === null || targetMins < sStart || targetMins > sEnd) {
+      return false;
+    }
+    const bStart = s.breakStart ? parseTimeToMinutes(s.breakStart) : docBreakStart;
+    const bEnd = s.breakEnd ? parseTimeToMinutes(s.breakEnd) : docBreakEnd;
+    if (bStart !== null && bEnd !== null && bEnd > bStart && targetMins >= bStart && targetMins < bEnd) {
+      return false;
+    }
+    return true;
+  });
 }
 
 app.put('/api/doctors/:id/availability', requireAuth, requireRoles(['hospital_admin']), async (req: AuthenticatedRequest, res) => {
@@ -4899,7 +4870,7 @@ app.post('/api/patients', requireAuth, requireRoles(['admin', 'hospital_admin', 
     age: Number(req.body.age) || 30,
     gender: req.body.gender || 'Other',
     address: req.body.address || '',
-    email: req.body.email || '',
+    email: '',
     bloodGroup: req.body.bloodGroup || 'O+',
     medicalHistory: req.body.medicalHistory || '',
     hospitalId: isHospitalScopedRole(user.role) ? user.hospitalId : reqHospitalId || undefined,
@@ -5356,7 +5327,7 @@ app.post('/api/appointments', requireAuth, async (req: AuthenticatedRequest, res
       age: parsedAge !== null && !Number.isNaN(parsedAge) ? parsedAge : (null as unknown as number),
       gender: req.body.gender ? String(req.body.gender).trim() : '',
       address: req.body.address || '',
-      email: req.body.email || '',
+      email: '',
       bloodGroup: req.body.bloodGroup || '',
       medicalHistory: req.body.medicalHistory || '',
       hospitalId: cleanHospitalId,
@@ -5382,10 +5353,13 @@ app.post('/api/appointments', requireAuth, async (req: AuthenticatedRequest, res
     return res.status(400).json({ error: 'Final Surgery Amount is required after surgery completion.' });
   }
 
-  const targetDate = req.body.appointmentDate || new Date().toISOString().split('T')[0];
-  const targetTime = req.body.appointmentTime || '10:00 AM';
+  const targetDate = String(req.body.appointmentDate || new Date().toISOString().split('T')[0]).trim();
+  const targetTime = String(req.body.appointmentTime || '').trim();
+  if (!targetTime) {
+    return res.status(400).json({ error: 'Appointment time slot is required.' });
+  }
 
-  // Respect doctor availability, multiple time slots, and long leave dates on server booking
+  // Respect doctor availability, multiple time slots, break windows, and long leave dates on server booking
   const matchedDoctor = doctors.find(
     (d) =>
       d.name === req.body.doctorName &&
@@ -5420,34 +5394,13 @@ app.post('/api/appointments', requireAuth, async (req: AuthenticatedRequest, res
       }
       const targetMins = parseTimeToMinutes(targetTime);
       if (weekday && targetMins !== null) {
-        const fitsSlot = daySlots.some((s: any) => {
-          const sStart = parseTimeToMinutes(s.startTime);
-          const sEnd = parseTimeToMinutes(s.endTime);
-          return sStart !== null && sEnd !== null && targetMins >= sStart && targetMins <= sEnd;
-        });
-        if (!fitsSlot) {
+        if (!isTimeWithinDoctorDaySlots(daySlots, targetMins, matchedDoctor)) {
           return res.status(400).json({
             error: `${matchedDoctor.name} is unavailable at ${targetTime} on ${weekday}.`,
           });
         }
       }
     }
-  }
-
-  const normalizedMobile = String(patient.mobile || '').trim().toLowerCase();
-  const duplicateApt = existingAppointments.find(
-    (a) =>
-      a.hospitalId === cleanHospitalId &&
-      String(a.patientMobile || '').trim().toLowerCase() === normalizedMobile &&
-      a.appointmentDate === targetDate &&
-      a.appointmentTime === targetTime &&
-      a.status !== 'Cancelled' &&
-      a.status !== 'Not Arrived'
-  );
-  if (duplicateApt) {
-    return res.status(409).json({
-      error: 'This patient already has an active appointment at this date and time.'
-    });
   }
 
   const nowIso = new Date().toISOString();
@@ -5653,23 +5606,6 @@ app.put('/api/appointments/:id/reschedule', requireAuth, async (req: Authenticat
   }
   if (nextDate === current.appointmentDate && nextTime === current.appointmentTime) {
     return res.status(400).json({ error: 'Select a different date or time slot to reschedule.' });
-  }
-
-  const normalizedMobile = String(current.patientMobile || '').trim().toLowerCase();
-  const collision = db.appointments.find(
-    (a) =>
-      a.id !== current.id &&
-      a.hospitalId === current.hospitalId &&
-      String(a.patientMobile || '').trim().toLowerCase() === normalizedMobile &&
-      a.appointmentDate === nextDate &&
-      a.appointmentTime === nextTime &&
-      a.status !== 'Cancelled' &&
-      a.status !== 'Not Arrived'
-  );
-  if (collision) {
-    return res.status(409).json({
-      error: 'This patient already has another active appointment at the selected date and time.'
-    });
   }
 
   const now = new Date().toISOString();
@@ -6150,11 +6086,7 @@ app.put('/api/appointments/:id/edit', requireAuth, async (req: AuthenticatedRequ
     return res.status(400).json({ error: 'Please select a valid gender.' });
   }
 
-  const cleanEmail =
-    req.body?.email !== undefined ? String(req.body.email || '').trim() : undefined;
-  if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-    return res.status(400).json({ error: 'Enter a valid email address.' });
-  }
+  const cleanEmail = '';
 
   const cleanAddress =
     req.body?.address !== undefined ? String(req.body.address || '').trim() : undefined;
@@ -6280,35 +6212,13 @@ app.put('/api/appointments/:id/edit', requireAuth, async (req: AuthenticatedRequ
       }
       const targetMins = parseTimeToMinutes(cleanTime);
       if (weekday && targetMins !== null) {
-        const fitsSlot = daySlots.some((s: any) => {
-          const sStart = parseTimeToMinutes(s.startTime);
-          const sEnd = parseTimeToMinutes(s.endTime);
-          return sStart !== null && sEnd !== null && targetMins >= sStart && targetMins <= sEnd;
-        });
-        if (!fitsSlot) {
+        if (!isTimeWithinDoctorDaySlots(daySlots, targetMins, matchedDoctor)) {
           return res.status(400).json({
             error: `${matchedDoctor.name} is unavailable at ${cleanTime} on ${weekday}.`,
           });
         }
       }
     }
-  }
-
-  const normalizedMobile = cleanMobile.toLowerCase();
-  const duplicateApt = (db.appointments as any[]).find(
-    (a) =>
-      a.id !== current.id &&
-      a.hospitalId === current.hospitalId &&
-      String(a.patientMobile || '').trim().toLowerCase() === normalizedMobile &&
-      a.appointmentDate === cleanDate &&
-      a.appointmentTime === cleanTime &&
-      a.status !== 'Cancelled' &&
-      a.status !== 'Not Arrived'
-  );
-  if (duplicateApt) {
-    return res.status(409).json({
-      error: 'This patient already has another active appointment at this date and time.',
-    });
   }
 
   const now = new Date().toISOString();
@@ -6499,11 +6409,7 @@ app.put('/api/patients/:patientId/edit', requireAuth, async (req: AuthenticatedR
     return res.status(400).json({ error: 'Please select a valid gender.' });
   }
 
-  const cleanEmail =
-    req.body?.email !== undefined ? String(req.body.email || '').trim() : String(currentPat.email || '').trim();
-  if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-    return res.status(400).json({ error: 'Enter a valid email address.' });
-  }
+  const cleanEmail = '';
 
   const cleanAddress =
     req.body?.address !== undefined ? String(req.body.address || '').trim() : String(currentPat.address || '').trim();
@@ -6601,22 +6507,6 @@ app.put('/api/patients/:patientId/edit', requireAuth, async (req: AuthenticatedR
       });
     }
 
-    const duplicateApt = allApts.find(
-      (a) =>
-        a.id !== targetApt.id &&
-        a.hospitalId === targetApt.hospitalId &&
-        String(a.patientMobile || '').trim().toLowerCase() === nextMobNorm &&
-        a.appointmentDate === nextAptDate &&
-        a.appointmentTime === nextAptTime &&
-        a.status !== 'Cancelled' &&
-        a.status !== 'Not Arrived'
-    );
-    if (duplicateApt) {
-      return res.status(409).json({
-        error: 'This patient already has another active appointment at this date and time.',
-      });
-    }
-
     const matchedDoc = (db.doctors as any[]).find(
       (d) => d.name === nextAptDoctor && (!targetApt.hospitalId || d.hospitalId === targetApt.hospitalId)
     );
@@ -6649,12 +6539,7 @@ app.put('/api/patients/:patientId/edit', requireAuth, async (req: AuthenticatedR
         }
         const targetMins = parseTimeToMinutes(nextAptTime);
         if (weekday && targetMins !== null) {
-          const fitsSlot = daySlots.some((s: any) => {
-            const sStart = parseTimeToMinutes(s.startTime);
-            const sEnd = parseTimeToMinutes(s.endTime);
-            return sStart !== null && sEnd !== null && targetMins >= sStart && targetMins <= sEnd;
-          });
-          if (!fitsSlot) {
+          if (!isTimeWithinDoctorDaySlots(daySlots, targetMins, matchedDoc)) {
             return res.status(400).json({
               error: `${matchedDoc.name} is unavailable at ${nextAptTime} on ${weekday}.`,
             });
@@ -6819,6 +6704,10 @@ app.put('/api/appointments/:id', requireAuth, async (req: AuthenticatedRequest, 
       : (current.packageAmount ?? current.surgeryBudget ?? null);
   const nextFinalSurgeryAmount =
     parsedFinal.value !== undefined ? parsedFinal.value : (current.finalSurgeryAmount ?? null);
+  const nextSurgeryCompletedDate =
+    req.body.surgeryCompletedDate !== undefined
+      ? String(req.body.surgeryCompletedDate).trim().slice(0, 10)
+      : String(current.surgeryCompletedDate || '').trim();
   const nextSurgeryName =
     req.body.surgeryName !== undefined
       ? String(req.body.surgeryName).trim()
@@ -6898,8 +6787,13 @@ app.put('/api/appointments/:id', requireAuth, async (req: AuthenticatedRequest, 
     return res.status(400).json({ error: 'Please select a mandatory Cancellation Reason.' });
   }
 
-  if (newStatus === 'Surgery Completed' && nextFinalSurgeryAmount === null) {
-    return res.status(400).json({ error: 'Discharge Total Amount is required after surgery completion.' });
+  if (newStatus === 'Surgery Completed') {
+    if (!nextSurgeryCompletedDate || !isValidIsoDateString(nextSurgeryCompletedDate)) {
+      return res.status(400).json({ error: 'Surgery Completed Date is required after surgery completion.' });
+    }
+    if (nextFinalSurgeryAmount === null) {
+      return res.status(400).json({ error: 'Discharge Total Amount is required after surgery completion.' });
+    }
   }
 
   const now = new Date().toISOString();
@@ -6928,7 +6822,7 @@ app.put('/api/appointments/:id', requireAuth, async (req: AuthenticatedRequest, 
   if (newStatus !== current.status || effectiveRemarks !== current.remarks || req.body.forceHistory) {
     const historyNote =
       newStatus === 'Surgery Completed'
-        ? `Surgery Completed (Discharge Total: $${nextFinalSurgeryAmount}) — Lead automatically marked Closed`
+        ? `Surgery Completed on ${nextSurgeryCompletedDate} (Discharge Total: $${nextFinalSurgeryAmount}) — Lead automatically marked Closed`
         : newStatus === 'Package Proposal'
           ? `Package Proposal ($${nextPackageAmount}${nextSurgeryName ? ` · ${nextSurgeryName}` : ''}): ${effectivePackageRemarks}`
           : newStatus === 'Surgery Recommended'
@@ -7269,34 +7163,13 @@ app.post('/api/patients/:patientId/revisit', requireAuth, async (req: Authentica
       }
       const targetMins = parseTimeToMinutes(targetTime);
       if (weekday && targetMins !== null) {
-        const fitsSlot = daySlots.some((s) => {
-          const sStart = parseTimeToMinutes(s.startTime);
-          const sEnd = parseTimeToMinutes(s.endTime);
-          return sStart !== null && sEnd !== null && targetMins >= sStart && targetMins <= sEnd;
-        });
-        if (!fitsSlot) {
+        if (!isTimeWithinDoctorDaySlots(daySlots, targetMins, matchedDoctor)) {
           return res.status(400).json({
             error: `${matchedDoctor.name} is unavailable at ${targetTime} on ${weekday}.`,
           });
         }
       }
     }
-  }
-
-  const normalizedMobile = String(patient.mobile || '').trim().toLowerCase();
-  const duplicateApt = db.appointments.find(
-    a =>
-      a.hospitalId === cleanHospitalId &&
-      String(a.patientMobile || '').trim().toLowerCase() === normalizedMobile &&
-      a.appointmentDate === targetDate &&
-      a.appointmentTime === targetTime &&
-      a.status !== 'Cancelled' &&
-      a.status !== 'Not Arrived'
-  );
-  if (duplicateApt) {
-    return res.status(409).json({
-      error: 'This patient already has an active appointment at this date and time.',
-    });
   }
 
   // Optional revisit registration completion fields (only validate/update when provided)
@@ -7343,6 +7216,7 @@ app.post('/api/patients/:patientId/revisit', requireAuth, async (req: Authentica
   const revisitNotes = String(req.body.remarks || '').trim();
   const previousAppointmentId = String(req.body.previousAppointmentId || '').trim();
 
+  const normalizedMobile = String(patient.mobile || '').trim().toLowerCase();
   const patientPastApts = (db.appointments as any[])
     .filter(
       (a) =>

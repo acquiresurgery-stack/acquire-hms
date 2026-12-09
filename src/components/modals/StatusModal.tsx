@@ -61,6 +61,7 @@ export const StatusModal: React.FC<StatusModalProps> = ({
     cancellationReason: '',
     otherCancellationReason: '',
     finalSurgeryAmount: '',
+    surgeryCompletedDate: '',
   });
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -113,6 +114,7 @@ export const StatusModal: React.FC<StatusModalProps> = ({
           appointment.finalSurgeryAmount != null
             ? String(appointment.finalSurgeryAmount)
             : '',
+        surgeryCompletedDate: appointment.surgeryCompletedDate || '',
       });
       setErrors({});
       setSubmitError(null);
@@ -184,6 +186,7 @@ export const StatusModal: React.FC<StatusModalProps> = ({
       cancellationReason: isSurgeryCancelled ? form.cancellationReason : undefined,
       otherCancellationReason: isSurgeryCancelled ? form.otherCancellationReason : undefined,
       finalSurgeryAmount: isSurgeryCompleted ? form.finalSurgeryAmount : undefined,
+      surgeryCompletedDate: isSurgeryCompleted ? form.surgeryCompletedDate : undefined,
     });
     if (Object.keys(validationErrors).length > 0) {
       setErrors(validationErrors);
@@ -234,6 +237,7 @@ export const StatusModal: React.FC<StatusModalProps> = ({
         payload.cancellationReason = finalCancellationReason;
       } else if (isSurgeryCompleted) {
         payload.finalSurgeryAmount = parsedFinal.amount;
+        payload.surgeryCompletedDate = form.surgeryCompletedDate.trim();
       } else if (isPureFollowUp) {
         payload.followUpDate = form.followUpDate.trim();
         payload.followUpTime = form.followUpTime.trim();
@@ -810,37 +814,65 @@ export const StatusModal: React.FC<StatusModalProps> = ({
             </div>
           )}
 
-          {/* 5. Surgery Completed – Discharge Total Amount ONLY */}
+          {/* 5. Surgery Completed – Surgery Completed Date & Discharge Total Amount */}
           {isSurgeryCompleted && (
-            <div className="space-y-1.5">
-              <label
-                htmlFor="status-discharge-total-amount"
-                className="block text-xs font-semibold text-slate-800"
-              >
-                Discharge Total Amount <span className="text-rose-600">*</span>
-              </label>
-              <div className="relative">
-                <IndianRupee className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <div className="space-y-3.5">
+              <div>
+                <label
+                  htmlFor="status-surgery-completed-date"
+                  className="block text-xs font-semibold text-slate-800 mb-1"
+                >
+                  Surgery Completed Date <span className="text-rose-600">*</span>
+                </label>
                 <input
-                  id="status-discharge-total-amount"
-                  type="text"
-                  inputMode="decimal"
+                  id="status-surgery-completed-date"
+                  type="date"
                   required
-                  placeholder="Enter discharge total amount (e.g. 3200)"
-                  value={form.finalSurgeryAmount}
+                  value={form.surgeryCompletedDate}
                   onChange={(e) => {
-                    setForm((prev) => ({ ...prev, finalSurgeryAmount: e.target.value }));
-                    setErrors((prev) => ({ ...prev, finalSurgeryAmount: '' }));
+                    setForm((prev) => ({ ...prev, surgeryCompletedDate: e.target.value }));
+                    setErrors((prev) => ({ ...prev, surgeryCompletedDate: '' }));
                     setSubmitError(null);
                   }}
-                  className={`w-full h-10 pl-8 pr-3 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600 tabular-nums ${
-                    errors.finalSurgeryAmount ? 'border-rose-400' : 'border-slate-300'
+                  className={`w-full h-10 px-3 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600 tabular-nums ${
+                    errors.surgeryCompletedDate ? 'border-rose-400' : 'border-slate-300'
                   }`}
                 />
+                {errors.surgeryCompletedDate && (
+                  <p className="text-xs text-rose-600 mt-1">{errors.surgeryCompletedDate}</p>
+                )}
               </div>
-              {errors.finalSurgeryAmount && (
-                <p className="text-xs text-rose-600 mt-1">{errors.finalSurgeryAmount}</p>
-              )}
+
+              <div>
+                <label
+                  htmlFor="status-discharge-total-amount"
+                  className="block text-xs font-semibold text-slate-800 mb-1"
+                >
+                  Discharge Total Amount <span className="text-rose-600">*</span>
+                </label>
+                <div className="relative">
+                  <IndianRupee className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    id="status-discharge-total-amount"
+                    type="text"
+                    inputMode="decimal"
+                    required
+                    placeholder="Enter discharge total amount (e.g. 3200)"
+                    value={form.finalSurgeryAmount}
+                    onChange={(e) => {
+                      setForm((prev) => ({ ...prev, finalSurgeryAmount: e.target.value }));
+                      setErrors((prev) => ({ ...prev, finalSurgeryAmount: '' }));
+                      setSubmitError(null);
+                    }}
+                    className={`w-full h-10 pl-8 pr-3 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600 tabular-nums ${
+                      errors.finalSurgeryAmount ? 'border-rose-400' : 'border-slate-300'
+                    }`}
+                  />
+                </div>
+                {errors.finalSurgeryAmount && (
+                  <p className="text-xs text-rose-600 mt-1">{errors.finalSurgeryAmount}</p>
+                )}
+              </div>
             </div>
           )}
 

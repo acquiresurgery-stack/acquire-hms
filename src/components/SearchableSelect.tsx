@@ -13,6 +13,7 @@ interface SearchableSelectProps {
   onChange: (value: string) => void;
   placeholder?: string;
   searchPlaceholder?: string;
+  emptyMessage?: string;
   searchable?: boolean;
   ariaLabel?: string;
   error?: boolean;
@@ -26,6 +27,7 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
   onChange,
   placeholder = 'Select an option',
   searchPlaceholder = 'Search...',
+  emptyMessage,
   searchable,
   ariaLabel,
   error = false,
@@ -103,11 +105,13 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
     document.addEventListener('keydown', handleKey);
     window.addEventListener('scroll', handleScrollOrResize, true);
     window.addEventListener('resize', handleScrollOrResize);
+    window.visualViewport?.addEventListener('resize', handleScrollOrResize);
     return () => {
       document.removeEventListener('mousedown', handleOutside);
       document.removeEventListener('keydown', handleKey);
       window.removeEventListener('scroll', handleScrollOrResize, true);
       window.removeEventListener('resize', handleScrollOrResize);
+      window.visualViewport?.removeEventListener('resize', handleScrollOrResize);
     };
   }, [open, showSearch]);
 
@@ -171,8 +175,10 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
 
           <div className="max-h-56 overflow-y-auto py-1">
             {filteredOptions.length === 0 ? (
-              <div className="px-3 py-4 text-xs text-slate-400 text-center">
-                No matching options
+              <div className="px-3 py-4 text-xs text-slate-500 text-center">
+                {query.trim()
+                  ? 'No matching options'
+                  : emptyMessage || 'No options available'}
               </div>
             ) : (
               filteredOptions.map((opt) => {
