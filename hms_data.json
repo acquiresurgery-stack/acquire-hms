@@ -20,7 +20,17 @@
       "name": "Dr. Sarah Smith",
       "department": "Cardiology",
       "specialization": "Cardiologist",
-      "phone": "+919876543210"
+      "phone": "+919876543210",
+      "availabilityStatus": "Available"
+    },
+    {
+      "id": "bd44335c-2fbf-4620-9045-9694b3aa556f",
+      "hospitalId": "4b1dd6f8-d711-4b39-ab31-52d19652080e",
+      "name": "test",
+      "department": "Cardiology",
+      "specialization": "wqdasa",
+      "phone": "999999990",
+      "availabilityStatus": "Available"
     }
   ],
   "departments": [

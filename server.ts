@@ -2690,6 +2690,32 @@ async function loadMergedHospitals(reqHeaders?: any): Promise<any[]> {
 
     if (error || !Array.isArray(data)) return localHospitals;
 
+    let treatmentsByHosp = new Map<string, any[]>();
+    try {
+      const { data: trtRows } = await client
+        .schema('public')
+        .from('hms_hospital_treatments')
+        .select('*');
+      if (Array.isArray(trtRows)) {
+        for (const tr of trtRows) {
+          if (!tr || !tr.hospital_id) continue;
+          const hid = String(tr.hospital_id).trim();
+          const list = treatmentsByHosp.get(hid) || [];
+          list.push({
+            id: String(tr.id || ''),
+            hospitalId: hid,
+            name: String(tr.name || '').trim(),
+            department: String(tr.department || 'General Surgery').trim(),
+            description: String(tr.description || '').trim(),
+            price: tr.price != null ? Number(tr.price) : 0,
+          });
+          treatmentsByHosp.set(hid, list);
+        }
+      }
+    } catch {
+      // Non-blocking fallback
+    }
+
     const merged = [...localHospitals];
     for (const row of data) {
       const rowId = String(row.id || '').trim();
@@ -2698,6 +2724,20 @@ async function loadMergedHospitals(reqHeaders?: any): Promise<any[]> {
       const existingIdx = merged.findIndex(
         (h) => h.id === rowId || (rowName && h.name.toLowerCase() === rowName.toLowerCase())
       );
+
+      const remoteTrts = treatmentsByHosp.get(rowId) || [];
+      const localTrts = existingIdx >= 0 && Array.isArray(merged[existingIdx].treatments) ? merged[existingIdx].treatments : [];
+      const mergedTrts = [...localTrts];
+      for (const rt of remoteTrts) {
+        const tIdx = mergedTrts.findIndex(
+          (lt: any) => lt.id === rt.id || (lt.name.toLowerCase() === rt.name.toLowerCase() && lt.department.toLowerCase() === rt.department.toLowerCase())
+        );
+        if (tIdx >= 0) {
+          mergedTrts[tIdx] = { ...mergedTrts[tIdx], ...rt };
+        } else {
+          mergedTrts.push(rt);
+        }
+      }
 
       const supaHospital = {
         id: rowId,
@@ -2708,7 +2748,7 @@ async function loadMergedHospitals(reqHeaders?: any): Promise<any[]> {
         email: String(row.email || ''),
         contactPerson: String(row.contact_person || row.contactPerson || ''),
         status: String(row.status || 'active'),
-        treatments: existingIdx >= 0 ? merged[existingIdx].treatments || [] : [],
+        treatments: mergedTrts,
         createdAt: row.created_at || row.createdAt || (existingIdx >= 0 ? merged[existingIdx].createdAt : new Date().toISOString()),
       };
 
@@ -2726,6 +2766,40 @@ async function loadMergedHospitals(reqHeaders?: any): Promise<any[]> {
   }
 }
 
+async function syncTreatmentToSupabase(treatment: any, reqHeaders?: any): Promise<void> {
+  const { dataClient, adminClient } = resolveSupabaseTargetClients(reqHeaders);
+  const client = adminClient || dataClient;
+  if (!client || !treatment?.hospitalId) return;
+  try {
+    const hospId = String(treatment.hospitalId).trim();
+    if (!isValidUuid(hospId)) return;
+    const rawId = String(treatment.id || '').trim();
+    const trtId = isValidUuid(rawId) ? rawId : crypto.randomUUID();
+    treatment.id = trtId;
+    await client.schema('public').from('hms_hospital_treatments').upsert({
+      id: trtId,
+      hospital_id: hospId,
+      name: String(treatment.name || '').trim(),
+      department: String(treatment.department || 'General Surgery').trim(),
+      description: String(treatment.description || '').trim(),
+      price: treatment.price != null ? Number(treatment.price) : 0,
+    }, { onConflict: 'id' });
+  } catch {
+    // Non-blocking fallback
+  }
+}
+
+async function deleteTreatmentFromSupabase(treatmentId: string, reqHeaders?: any): Promise<void> {
+  const { dataClient, adminClient } = resolveSupabaseTargetClients(reqHeaders);
+  const client = adminClient || dataClient;
+  if (!client || !isValidUuid(treatmentId)) return;
+  try {
+    await client.schema('public').from('hms_hospital_treatments').delete().eq('id', treatmentId);
+  } catch {
+    // Non-blocking fallback
+  }
+}
+
 async function loadMergedDoctors(reqHeaders?: any): Promise<any[]> {
   const localDoctors = ((db.doctors || []) as any[]).map((d) => ({ ...d }));
   const { dataClient, adminClient } = resolveSupabaseTargetClients(reqHeaders);
@@ -2740,6 +2814,48 @@ async function loadMergedDoctors(reqHeaders?: any): Promise<any[]> {
 
     if (error || !Array.isArray(data)) return localDoctors;
 
+    const schedulesByDoc = new Map<string, any[]>();
+    try {
+      const { data: schedRows } = await client.schema('public').from('hms_doctor_schedules').select('*');
+      if (Array.isArray(schedRows)) {
+        for (const sr of schedRows) {
+          if (!sr || !sr.doctor_id || sr.is_active === false) continue;
+          const did = String(sr.doctor_id).trim();
+          const list = schedulesByDoc.get(did) || [];
+          list.push({
+            id: String(sr.id || ''),
+            day: String(sr.day_of_week || '').trim(),
+            startTime: String(sr.start_time || '').trim(),
+            endTime: String(sr.end_time || '').trim(),
+          });
+          schedulesByDoc.set(did, list);
+        }
+      }
+    } catch {
+      // Non-blocking fallback
+    }
+
+    const leavesByDoc = new Map<string, any[]>();
+    try {
+      const { data: leaveRows } = await client.schema('public').from('hms_doctor_long_leaves').select('*');
+      if (Array.isArray(leaveRows)) {
+        for (const lr of leaveRows) {
+          if (!lr || !lr.doctor_id) continue;
+          const did = String(lr.doctor_id).trim();
+          const list = leavesByDoc.get(did) || [];
+          list.push({
+            id: String(lr.id || ''),
+            startDate: lr.start_date ? String(lr.start_date).slice(0, 10) : '',
+            endDate: lr.end_date ? String(lr.end_date).slice(0, 10) : '',
+            reason: String(lr.reason || '').trim(),
+          });
+          leavesByDoc.set(did, list);
+        }
+      }
+    } catch {
+      // Non-blocking fallback
+    }
+
     const merged = [...localDoctors];
     for (const row of data) {
       const rowId = String(row.id || '').trim();
@@ -2749,13 +2865,19 @@ async function loadMergedDoctors(reqHeaders?: any): Promise<any[]> {
         (d) => d.id === rowId || (rowName && d.name.toLowerCase() === rowName.toLowerCase() && d.hospitalId === String(row.hospital_id || ''))
       );
 
-      const supaDoc = {
+      const remoteSchedules = schedulesByDoc.get(rowId);
+      const remoteLeaves = leavesByDoc.get(rowId);
+
+      const supaDoc: any = {
         id: rowId,
         hospitalId: String(row.hospital_id || row.hospitalId || ''),
         name: rowName || 'Doctor',
         department: String(row.department || 'General'),
         specialization: String(row.specialization || ''),
         phone: String(row.phone || ''),
+        ...(row.availability_status ? { availabilityStatus: String(row.availability_status) } : {}),
+        ...(remoteSchedules && remoteSchedules.length > 0 ? { availability: remoteSchedules } : {}),
+        ...(remoteLeaves && remoteLeaves.length > 0 ? { longLeaves: remoteLeaves } : {}),
       };
 
       if (existingIdx >= 0) {
@@ -2768,6 +2890,63 @@ async function loadMergedDoctors(reqHeaders?: any): Promise<any[]> {
     return merged;
   } catch {
     return localDoctors;
+  }
+}
+
+async function syncDoctorAvailabilityToSupabase(doctor: any, reqHeaders?: any): Promise<void> {
+  const { dataClient, adminClient } = resolveSupabaseTargetClients(reqHeaders);
+  const client = adminClient || dataClient;
+  if (!client || !doctor?.id || !isValidUuid(String(doctor.id))) return;
+
+  const docId = String(doctor.id).trim();
+  try {
+    await client.schema('public').from('hms_doctors').update({
+      availability_status: doctor.availabilityStatus || 'Available',
+      availability_updated_at: doctor.availabilityUpdatedAt || new Date().toISOString(),
+    }).eq('id', docId);
+  } catch {
+    // Non-blocking
+  }
+
+  try {
+    await client.schema('public').from('hms_doctor_schedules').delete().eq('doctor_id', docId);
+    if (Array.isArray(doctor.availability) && doctor.availability.length > 0) {
+      const schedPayload = doctor.availability.map((s: any) => {
+        const sid = isValidUuid(String(s.id || '')) ? String(s.id) : crypto.randomUUID();
+        s.id = sid;
+        return {
+          id: sid,
+          doctor_id: docId,
+          day_of_week: String(s.day || ''),
+          start_time: String(s.startTime || ''),
+          end_time: String(s.endTime || ''),
+          is_active: true,
+        };
+      });
+      await client.schema('public').from('hms_doctor_schedules').insert(schedPayload);
+    }
+  } catch {
+    // Non-blocking
+  }
+
+  try {
+    await client.schema('public').from('hms_doctor_long_leaves').delete().eq('doctor_id', docId);
+    if (Array.isArray(doctor.longLeaves) && doctor.longLeaves.length > 0) {
+      const leavePayload = doctor.longLeaves.map((l: any) => {
+        const lid = isValidUuid(String(l.id || '')) ? String(l.id) : crypto.randomUUID();
+        l.id = lid;
+        return {
+          id: lid,
+          doctor_id: docId,
+          start_date: String(l.startDate || '').slice(0, 10),
+          end_date: String(l.endDate || '').slice(0, 10),
+          reason: String(l.reason || ''),
+        };
+      });
+      await client.schema('public').from('hms_doctor_long_leaves').insert(leavePayload);
+    }
+  } catch {
+    // Non-blocking
   }
 }
 
@@ -2824,6 +3003,682 @@ async function syncDoctorToSupabase(doctor: any, reqHeaders?: any): Promise<{ er
       return { error: null };
     }
     return { error: err };
+  }
+}
+
+function normalizeAppointmentStatus(val: unknown): string {
+  const raw = String(val || '').trim();
+  if (!raw) return 'Scheduled';
+  const lower = raw.toLowerCase();
+  if (lower === 'scheduled') return 'Scheduled';
+  if (lower === 'arrived') return 'Arrived';
+  if (lower === 'not arrived') return 'Not Arrived';
+  if (lower === 'follow up' || lower === 'follow-up') return 'Follow Up';
+  if (lower === 'medication done') return 'Medication Done';
+  if (lower === 'package proposal') return 'Package Proposal';
+  if (lower === 'surgery recommended') return 'Surgery Recommended';
+  if (lower === 'surgery scheduled') return 'Surgery Scheduled';
+  if (lower === 'follow-up surgery') return 'Follow-Up Surgery';
+  if (lower === 'surgery completed') return 'Surgery Completed';
+  if (lower === 'surgery cancelled') return 'Surgery Cancelled';
+  if (lower === 'cancelled') return 'Cancelled';
+  if (lower === 'revisit') return 'Revisit';
+  return raw;
+}
+
+function mapSupabaseAppointmentRow(row: any): any {
+  if (!row || typeof row !== 'object') return row;
+  const normalizedStatus = normalizeAppointmentStatus(row.booking_status || row.status || 'Scheduled');
+  const resolvedPatientId =
+    row.patient_code ||
+    (!isValidUuid(String(row.patient_id || '')) ? row.patient_id : '') ||
+    row.patientId ||
+    row.patient_id ||
+    '';
+  const rawAge = row.age;
+  const parsedAge =
+    rawAge != null && String(rawAge).trim() !== '' && !Number.isNaN(Number(rawAge))
+      ? Number(rawAge)
+      : null;
+
+  const rawClinicalStage = String(row.clinical_stage || '').trim();
+  const fallbackComplaint =
+    rawClinicalStage &&
+    rawClinicalStage.toLowerCase() !== 'opd' &&
+    rawClinicalStage.toLowerCase() !== normalizedStatus.toLowerCase()
+      ? rawClinicalStage
+      : '';
+
+  return {
+    id: String(row.id || ''),
+    hospitalId: row.hospital_id ?? row.hospitalId ?? '',
+    patientId: String(resolvedPatientId || ''),
+    patientName: row.patient_name ?? row.patientName ?? '',
+    patientMobile: row.patient_mobile ?? row.patientMobile ?? row.phone ?? '',
+    age: parsedAge,
+    gender: row.gender ?? '',
+    department: row.department ?? 'General Medicine',
+    doctorName: row.doctor_name ?? row.doctorName ?? '',
+    appointmentDate: row.appointment_date ? String(row.appointment_date).slice(0, 10) : (row.appointmentDate ?? ''),
+    appointmentTime: row.appointment_time ?? row.appointmentTime ?? '10:00 AM',
+    bookingSource: row.booking_source ?? row.bookingSource ?? 'Walk-in',
+    sourceDetails: row.source_details ?? row.sourceDetails ?? '',
+    status: normalizedStatus,
+    confirmationStatus: row.confirmation_status ?? row.confirmationStatus ?? 'Pending Confirmation',
+    confirmationTimestamp: row.confirmation_timestamp ?? row.confirmationTimestamp ?? '',
+    confirmedBy: row.confirmed_by ?? row.confirmedBy ?? '',
+    confirmationNotes: row.confirmation_notes ?? row.confirmationNotes ?? '',
+    notArrivedReason: row.not_arrived_reason ?? row.notArrivedReason ?? '',
+    notArrivedUpdatedBy: row.not_arrived_updated_by ?? row.notArrivedUpdatedBy ?? '',
+    notArrivedAt: row.not_arrived_at ?? row.notArrivedAt ?? '',
+    rescheduledFrom: row.rescheduled_from ?? row.rescheduledFrom ?? null,
+    rescheduleHistory: Array.isArray(row.reschedule_history)
+      ? row.reschedule_history
+      : Array.isArray(row.rescheduleHistory)
+        ? row.rescheduleHistory
+        : [],
+    chiefComplaint: row.chief_complaint ?? row.chiefComplaint ?? fallbackComplaint,
+    remarks: row.remarks ?? '',
+    followUpDate: row.follow_up_date ? String(row.follow_up_date).slice(0, 10) : (row.followUpDate ?? ''),
+    followUpTime: row.follow_up_time ?? row.followUpTime ?? '',
+    nextFollowUpDate: row.next_follow_up_date ? String(row.next_follow_up_date).slice(0, 10) : (row.nextFollowUpDate ?? ''),
+    nextFollowUpTime: row.next_follow_up_time ?? row.nextFollowUpTime ?? '',
+    lastFollowUpDate: row.last_follow_up_date ? String(row.last_follow_up_date).slice(0, 10) : (row.lastFollowUpDate ?? ''),
+    lastFollowUpTime: row.last_follow_up_time ?? row.lastFollowUpTime ?? '',
+    followUpRemarks: row.follow_up_remarks ?? row.followUpRemarks ?? '',
+    followUpNotes: row.follow_up_notes ?? row.followUpNotes ?? '',
+    followUpConversationNotes: row.follow_up_conversation_notes ?? row.followUpConversationNotes ?? '',
+    followUpStatus: row.follow_up_status ?? row.followUpStatus ?? undefined,
+    followUpCompletedAt: row.follow_up_completed_at ?? row.followUpCompletedAt ?? '',
+    followUpCompletedBy: row.follow_up_completed_by ?? row.followUpCompletedBy ?? '',
+    followUpHistory: Array.isArray(row.follow_up_history)
+      ? row.follow_up_history
+      : Array.isArray(row.followUpHistory)
+        ? row.followUpHistory
+        : [],
+    surgeryDate: row.surgery_date ? String(row.surgery_date).slice(0, 10) : (row.surgeryDate ?? ''),
+    surgeryName: row.surgery_name ?? row.surgeryName ?? '',
+    surgeonName: row.surgeon_name ?? row.surgeonName ?? '',
+    surgeryBudget: row.surgery_budget != null ? Number(row.surgery_budget) : (row.surgeryBudget ?? null),
+    packageAmount: row.package_amount != null ? Number(row.package_amount) : (row.packageAmount ?? null),
+    packageRemarks: row.package_remarks ?? row.packageRemarks ?? '',
+    packageUpdatedAt: row.package_updated_at ?? row.packageUpdatedAt ?? '',
+    finalSurgeryAmount: row.final_surgery_amount != null ? Number(row.final_surgery_amount) : (row.finalSurgeryAmount ?? null),
+    cancellationReason: row.cancellation_reason ?? row.cancellationReason ?? '',
+    surgeryCancelledAt: row.surgery_cancelled_at ?? row.surgeryCancelledAt ?? '',
+    surgeryCancelledBy: row.surgery_cancelled_by ?? row.surgeryCancelledBy ?? '',
+    leadStatus: row.lead_status ?? row.leadStatus ?? 'Open',
+    leadClosedAt: row.lead_closed_at ?? row.leadClosedAt ?? '',
+    leadClosedBy: row.lead_closed_by ?? row.leadClosedBy ?? '',
+    isRevisit: row.is_revisit ?? row.isRevisit ?? false,
+    visitType: row.visit_type ?? row.visitType ?? (row.is_revisit ? 'Revisit' : 'New'),
+    previousAppointmentId: row.previous_appointment_id ?? row.previousAppointmentId ?? undefined,
+    occupation: row.occupation ?? '',
+    hasInsurance: row.has_insurance ?? row.hasInsurance ?? undefined,
+    insuranceCompany: row.insurance_company ?? row.insuranceCompany ?? '',
+    registrationCompleted: Boolean(row.registration_completed),
+    registeredAt: row.registered_at ?? row.registeredAt ?? '',
+    registeredBy: row.registered_by ?? row.registeredBy ?? '',
+    arrivalDate: row.arrival_date ? String(row.arrival_date).slice(0, 10) : (row.arrivalDate ?? ''),
+    arrivedAt: row.arrived_at ?? row.arrivedAt ?? '',
+    bookedBy: row.booked_by ?? row.bookedBy ?? '',
+    bookedByUserId: row.booked_by_user_id ?? row.bookedByUserId ?? '',
+    bookedByRole: row.booked_by_role ?? row.bookedByRole ?? '',
+    originalBookedBy: row.original_booked_by ?? row.originalBookedBy ?? '',
+    originalBookedByUserId: row.original_booked_by_user_id ?? row.originalBookedByUserId ?? '',
+    salespersonName: row.salesperson_name ?? row.salespersonName ?? '',
+    salesPersonName: row.sales_person_name ?? row.salesPersonName ?? '',
+    acquireOpdMemberName: row.acquire_opd_member_name ?? row.acquireOpdMemberName ?? '',
+    bookingDate: row.booking_date ? String(row.booking_date).slice(0, 10) : (row.bookingDate ?? ''),
+    statusHistory: Array.isArray(row.status_history)
+      ? row.status_history
+      : Array.isArray(row.statusHistory)
+        ? row.statusHistory
+        : [],
+    createdAt: row.created_at ?? row.createdAt ?? '',
+  };
+}
+
+async function syncPatientToSupabase(patient: any, reqHeaders?: any): Promise<{ error: any | null }> {
+  const { dataClient, adminClient } = resolveSupabaseTargetClients(reqHeaders);
+  const client = adminClient || dataClient;
+  if (!client || !patient) return { error: null };
+
+  try {
+    const rawHospId = String(patient.hospitalId || '').trim();
+    const cleanHospId = rawHospId.startsWith('hosp-') ? rawHospId.slice(5) : rawHospId;
+    const hospId = isValidUuid(cleanHospId) ? cleanHospId : (isValidUuid(rawHospId) ? rawHospId : null);
+    if (!hospId) {
+      return { error: null };
+    }
+
+    const rawId = String(patient.id || '').trim();
+    const cleanId = rawId.startsWith('pat-') ? rawId.slice(4) : rawId;
+    let patId = isValidUuid(cleanId) ? cleanId : (isValidUuid(rawId) ? rawId : null);
+
+    const cleanMobile = String(patient.mobile || '').trim();
+    const digitsOnly = cleanMobile.replace(/\D/g, '');
+    const normVariants = new Set<string>();
+    if (cleanMobile) normVariants.add(cleanMobile);
+    if (digitsOnly.length >= 10) {
+      const last10 = digitsOnly.slice(-10);
+      normVariants.add(last10);
+      normVariants.add(`+91${last10}`);
+      normVariants.add(`+${digitsOnly}`);
+    }
+
+    // Check if patient already exists in hms_patients by mobile or mobile_normalized to avoid unique constraint violations
+    if (normVariants.size > 0) {
+      const variantList = Array.from(normVariants);
+      const { data: existingByMob } = await client
+        .schema('public')
+        .from('hms_patients')
+        .select('id, patient_code')
+        .in('mobile', variantList)
+        .limit(1);
+
+      let matchedRow = Array.isArray(existingByMob) && existingByMob.length > 0 ? existingByMob[0] : null;
+      if (!matchedRow) {
+        const { data: existingByNorm } = await client
+          .schema('public')
+          .from('hms_patients')
+          .select('id, patient_code')
+          .in('mobile_normalized', variantList)
+          .limit(1);
+        matchedRow = Array.isArray(existingByNorm) && existingByNorm.length > 0 ? existingByNorm[0] : null;
+      }
+
+      if (matchedRow?.id) {
+        patId = matchedRow.id;
+        if (!patient.patientId && matchedRow.patient_code) {
+          patient.patientId = matchedRow.patient_code;
+        }
+      }
+    }
+
+    if (!patId) {
+      patId = crypto.randomUUID();
+    }
+    if (patient.id !== patId) {
+      patient.id = patId;
+    }
+
+    const rawAge = patient.age;
+    const ageNum =
+      rawAge != null && String(rawAge).trim() !== '' && !Number.isNaN(Number(rawAge))
+        ? Math.round(Number(rawAge))
+        : null;
+
+    const payload: any = {
+      id: patId,
+      hospital_id: hospId,
+      patient_code: patient.patientId || ('PID-' + Math.floor(1000 + Math.random() * 9000)),
+      case_number: patient.caseNumber || patient.patientId || null,
+      name: String(patient.name || 'Patient').trim(),
+      mobile: cleanMobile,
+      age: ageNum,
+      gender: String(patient.gender || '').trim(),
+      address: String(patient.address || '').trim(),
+      email: String(patient.email || '').trim(),
+      blood_group: String(patient.bloodGroup || '').trim(),
+      medical_history: String(patient.medicalHistory || '').trim(),
+      condition: String(patient.condition || '').trim(),
+      occupation: String(patient.occupation || '').trim(),
+      assigned_doctor: String(patient.assignedDoctor || '').trim(),
+      how_did_you_hear_about_us: String(patient.howDidYouHearAboutUs || '').trim(),
+      has_insurance: String(patient.hasInsurance || 'No'),
+      insurance_company: String(patient.insuranceCompany || '').trim(),
+      source_details: String(patient.sourceDetails || '').trim(),
+      registration_completed: Boolean(patient.registrationCompleted),
+      registered_at: patient.registeredAt || null,
+      registered_by: patient.registeredBy || null,
+      lead_status: patient.leadStatus || 'Open',
+      lead_closed_at: patient.leadClosedAt || null,
+      lead_closed_by: patient.leadClosedBy || null,
+      package_amount: patient.packageAmount != null && !Number.isNaN(Number(patient.packageAmount)) ? Number(patient.packageAmount) : null,
+      package_remarks: patient.packageRemarks || null,
+      cancellation_reason: patient.cancellationReason || null,
+      booked_by: patient.bookedBy || null,
+      booked_by_role: patient.bookedByRole || null,
+      original_booked_by: patient.originalBookedBy || null,
+    };
+
+    if (isValidUuid(patient.appointmentId)) {
+      payload.appointment_id = patient.appointmentId;
+    }
+    if (Array.isArray(patient.registeredAppointmentIds)) {
+      payload.registered_appointment_ids = patient.registeredAppointmentIds;
+    }
+    if (isValidUuid(patient.bookedByUserId)) {
+      payload.booked_by_user_id = patient.bookedByUserId;
+    }
+    if (isValidUuid(patient.originalBookedByUserId)) {
+      payload.original_booked_by_user_id = patient.originalBookedByUserId;
+    }
+
+    let res = await client
+      .schema('public')
+      .from('hms_patients')
+      .upsert(payload, { onConflict: 'id' });
+
+    // Handle optional FK user constraint if user profile ID isn't in hms_user_profiles
+    if (res.error && String(res.error.code || '') === '23503') {
+      const stripped = { ...payload };
+      delete stripped.booked_by_user_id;
+      delete stripped.original_booked_by_user_id;
+      res = await client
+        .schema('public')
+        .from('hms_patients')
+        .upsert(stripped, { onConflict: 'id' });
+    }
+
+    // Handle duplicate mobile_normalized fallback cleanly
+    if (res.error && String(res.error.code || '') === '23505' && normVariants.size > 0) {
+      const { data: conflictRows } = await client
+        .schema('public')
+        .from('hms_patients')
+        .select('id')
+        .in('mobile_normalized', Array.from(normVariants))
+        .limit(1);
+      if (Array.isArray(conflictRows) && conflictRows[0]?.id) {
+        patId = conflictRows[0].id;
+        patient.id = patId;
+        const updatePayload = { ...payload, id: patId };
+        delete updatePayload.booked_by_user_id;
+        delete updatePayload.original_booked_by_user_id;
+        res = await client
+          .schema('public')
+          .from('hms_patients')
+          .update(updatePayload)
+          .eq('id', patId);
+      }
+    }
+
+    if (res.error) {
+      const msg = String(res.error.message || '');
+      const code = String(res.error.code || '');
+      if (code === 'PGRST205' || /relation "public\.hms_patients" does not exist|Could not find the table/i.test(msg)) {
+        return { error: null };
+      }
+      return { error: res.error };
+    }
+    return { error: null };
+  } catch (err: any) {
+    return { error: err };
+  }
+}
+
+async function loadMergedPatients(reqHeaders?: any): Promise<any[]> {
+  const localPatients = ((db.patients || []) as any[]).map((p) => ({ ...p }));
+  const { dataClient, adminClient } = resolveSupabaseTargetClients(reqHeaders);
+  const client = adminClient || dataClient;
+  if (!client) return localPatients;
+
+  try {
+    const { data, error } = await client
+      .schema('public')
+      .from('hms_patients')
+      .select('*');
+
+    if (error || !Array.isArray(data)) return localPatients;
+
+    const merged = [...localPatients];
+    const localById = new Map<string, number>();
+    const localByPid = new Map<string, number>();
+    const localByMobile = new Map<string, number>();
+
+    merged.forEach((p, idx) => {
+      if (p.id) localById.set(p.id, idx);
+      if (p.patientId) localByPid.set(p.patientId, idx);
+      if (p.mobile) localByMobile.set(String(p.mobile).trim().toLowerCase(), idx);
+    });
+
+    for (const row of data) {
+      if (!row || !row.id) continue;
+      const rowId = String(row.id).trim();
+      const patientId = String(row.patient_code || row.patientId || '').trim();
+      const mobile = String(row.mobile || '').trim().toLowerCase();
+
+      const mappedPatient = {
+        id: rowId,
+        patientId: patientId || ('PID-' + rowId.slice(0, 4)),
+        caseNumber: row.case_number || patientId || undefined,
+        name: String(row.name || 'Patient').trim(),
+        mobile: String(row.mobile || '').trim(),
+        age: row.age != null ? Number(row.age) : null,
+        gender: String(row.gender || '').trim(),
+        address: String(row.address || '').trim(),
+        email: String(row.email || '').trim(),
+        bloodGroup: String(row.blood_group || '').trim(),
+        medicalHistory: String(row.medical_history || '').trim(),
+        condition: String(row.condition || '').trim(),
+        occupation: String(row.occupation || '').trim(),
+        assignedDoctor: String(row.assigned_doctor || '').trim(),
+        howDidYouHearAboutUs: String(row.how_did_you_hear_about_us || '').trim(),
+        hasInsurance: row.has_insurance || 'No',
+        insuranceCompany: String(row.insurance_company || '').trim(),
+        sourceDetails: String(row.source_details || '').trim(),
+        registrationCompleted: Boolean(row.registration_completed),
+        registeredAt: row.registered_at || undefined,
+        registeredBy: row.registered_by || undefined,
+        hospitalId: row.hospital_id || undefined,
+        appointmentId: row.appointment_id || undefined,
+        registeredAppointmentIds: Array.isArray(row.registered_appointment_ids) ? row.registered_appointment_ids : undefined,
+        leadStatus: row.lead_status || 'Open',
+        leadClosedAt: row.lead_closed_at || undefined,
+        leadClosedBy: row.lead_closed_by || undefined,
+        packageAmount: row.package_amount != null ? Number(row.package_amount) : null,
+        packageRemarks: row.package_remarks || undefined,
+        cancellationReason: row.cancellation_reason || undefined,
+        bookedBy: row.booked_by || undefined,
+        bookedByUserId: row.booked_by_user_id || undefined,
+        bookedByRole: row.booked_by_role || undefined,
+        originalBookedBy: row.original_booked_by || undefined,
+        originalBookedByUserId: row.original_booked_by_user_id || undefined,
+        createdAt: row.created_at || new Date().toISOString(),
+      };
+
+      const existingIdx =
+        localById.get(rowId) ??
+        (patientId ? localByPid.get(patientId) : undefined) ??
+        (mobile ? localByMobile.get(mobile) : undefined);
+
+      if (existingIdx !== undefined) {
+        merged[existingIdx] = { ...merged[existingIdx], ...mappedPatient };
+      } else {
+        merged.push(mappedPatient);
+        localById.set(rowId, merged.length - 1);
+      }
+    }
+
+    db.patients = merged as any;
+    return merged;
+  } catch {
+    return localPatients;
+  }
+}
+
+async function syncAppointmentToSupabase(apt: any, reqHeaders?: any): Promise<{ error: any | null }> {
+  const { dataClient, adminClient } = resolveSupabaseTargetClients(reqHeaders);
+  const client = adminClient || dataClient;
+  if (!client || !apt) return { error: null };
+
+  try {
+    const rawHospId = String(apt.hospitalId || '').trim();
+    const cleanHospId = rawHospId.startsWith('hosp-') ? rawHospId.slice(5) : rawHospId;
+    const hospId = isValidUuid(cleanHospId) ? cleanHospId : (isValidUuid(rawHospId) ? rawHospId : null);
+    if (!hospId) {
+      return { error: null };
+    }
+
+    const rawId = String(apt.id || '').trim();
+    const cleanId = rawId.startsWith('apt-') ? rawId.slice(4) : rawId;
+    let aptId = isValidUuid(cleanId) ? cleanId : (isValidUuid(rawId) ? rawId : null);
+    if (!aptId) {
+      aptId = crypto.randomUUID();
+    }
+    if (apt.id !== aptId) {
+      apt.id = aptId;
+    }
+
+    const appointmentDate = apt.appointmentDate ? String(apt.appointmentDate).slice(0, 10) : null;
+    const followUpDate = apt.followUpDate ? String(apt.followUpDate).slice(0, 10) : null;
+    const nextFollowUpDate = apt.nextFollowUpDate ? String(apt.nextFollowUpDate).slice(0, 10) : (followUpDate || null);
+    const lastFollowUpDate = apt.lastFollowUpDate ? String(apt.lastFollowUpDate).slice(0, 10) : null;
+
+    // 1. Sync to public.hms_appointments
+    const hmsPayload: any = {
+      id: aptId,
+      hospital_id: hospId,
+      patient_id: apt.patientId || null,
+      patient_name: apt.patientName || '',
+      phone: apt.patientMobile || apt.phone || '',
+      age: apt.age != null && String(apt.age).trim() !== '' ? String(apt.age) : null,
+      gender: apt.gender || '',
+      appointment_date: appointmentDate,
+      appointment_time: apt.appointmentTime || null,
+      status: apt.status || 'Scheduled',
+      clinical_stage: apt.clinicalStage || apt.status || 'OPD',
+      follow_up_date: followUpDate,
+      follow_up_time: apt.followUpTime || null,
+      next_follow_up_date: nextFollowUpDate,
+      next_follow_up_time: apt.nextFollowUpTime || null,
+      last_follow_up_date: lastFollowUpDate,
+      last_follow_up_time: apt.lastFollowUpTime || null,
+      follow_up_remarks: apt.followUpRemarks || null,
+      follow_up_notes: apt.followUpNotes || null,
+      follow_up_conversation_notes: apt.followUpConversationNotes || null,
+      follow_up_status: apt.followUpStatus || null,
+      follow_up_completed_at: apt.followUpCompletedAt || null,
+      follow_up_completed_by: apt.followUpCompletedBy || null,
+      follow_up_history: Array.isArray(apt.followUpHistory) ? apt.followUpHistory : [],
+    };
+
+    const hmsRes = await client
+      .schema('public')
+      .from('hms_appointments')
+      .upsert(hmsPayload, { onConflict: 'id' });
+
+    let hmsHardError: any = null;
+    if (hmsRes.error) {
+      const msg = String(hmsRes.error.message || '');
+      const code = String(hmsRes.error.code || '');
+      if (code !== 'PGRST205' && !/relation "public\.hms_appointments" does not exist|Could not find the table/i.test(msg)) {
+        console.error('Error syncing to hms_appointments:', hmsRes.error);
+        hmsHardError = hmsRes.error;
+      }
+    }
+
+    // 2. Sync to public.himas_appointments (mirror with all rich details)
+    const himasBookingStatus = apt.status === 'Follow Up' ? 'Follow-Up' : apt.status || 'Scheduled';
+    const himasAge =
+      apt.age != null && String(apt.age).trim() !== '' && !Number.isNaN(Number(apt.age))
+        ? Math.round(Number(apt.age))
+        : null;
+
+    const himasPayload: any = {
+      id: aptId,
+      hospital_id: hospId,
+      patient_name: apt.patientName || '',
+      patient_mobile: apt.patientMobile || apt.phone || '',
+      patient_code: apt.patientId || null,
+      age: himasAge,
+      gender: apt.gender || null,
+      department: apt.department || null,
+      doctor_name: apt.doctorName || null,
+      appointment_date: appointmentDate,
+      appointment_time: apt.appointmentTime || null,
+      chief_complaint: apt.chiefComplaint || null,
+      booking_source: apt.bookingSource || null,
+      source_details: apt.sourceDetails || null,
+      visit_type: apt.visitType || (apt.isRevisit ? 'Revisit' : 'New'),
+      booking_status: himasBookingStatus,
+      is_revisit: Boolean(apt.isRevisit),
+      confirmation_status: apt.confirmationStatus || 'Pending Confirmation',
+      confirmation_timestamp: apt.confirmationTimestamp || null,
+      confirmed_by: apt.confirmedBy || null,
+      confirmation_notes: apt.confirmationNotes || null,
+      not_arrived_reason: apt.notArrivedReason || null,
+      not_arrived_updated_by: apt.notArrivedUpdatedBy || null,
+      not_arrived_at: apt.notArrivedAt || null,
+      rescheduled_from: apt.rescheduledFrom || null,
+      reschedule_history: Array.isArray(apt.rescheduleHistory) ? apt.rescheduleHistory : [],
+      status_history: Array.isArray(apt.statusHistory) ? apt.statusHistory : [],
+      remarks: apt.remarks || '',
+      follow_up_date: followUpDate,
+      surgery_date: apt.surgeryDate ? String(apt.surgeryDate).slice(0, 10) : null,
+      surgery_name: apt.surgeryName || null,
+      surgeon_name: apt.surgeonName || null,
+      surgery_budget: apt.surgeryBudget != null ? Number(apt.surgeryBudget) : null,
+      package_amount: apt.packageAmount != null ? Number(apt.packageAmount) : null,
+      package_remarks: apt.packageRemarks || null,
+      package_updated_at: apt.packageUpdatedAt || null,
+      final_surgery_amount: apt.finalSurgeryAmount != null ? Number(apt.finalSurgeryAmount) : null,
+      revenue: apt.revenue != null ? Number(apt.revenue) : null,
+      cancellation_reason: apt.cancellationReason || null,
+      surgery_cancelled_at: apt.surgeryCancelledAt || null,
+      surgery_cancelled_by: apt.surgeryCancelledBy || null,
+      lead_status: apt.leadStatus || 'Open',
+      lead_closed_at: apt.leadClosedAt || null,
+      lead_closed_by: apt.leadClosedBy || null,
+      occupation: apt.occupation || null,
+      has_insurance: apt.hasInsurance ? String(apt.hasInsurance) : 'No',
+      insurance_company: apt.insuranceCompany || null,
+      registration_completed: Boolean(apt.registrationCompleted),
+      registered_at: apt.registeredAt || null,
+      registered_by: apt.registeredBy || null,
+      arrival_date: apt.arrivalDate ? String(apt.arrivalDate).slice(0, 10) : null,
+      arrived_at: apt.arrivedAt || null,
+      booked_by: apt.bookedBy || null,
+      booked_by_role: apt.bookedByRole || null,
+      original_booked_by: apt.originalBookedBy || null,
+      salesperson_name: apt.salespersonName || apt.salesPersonName || null,
+      acquire_opd_member_name: apt.acquireOpdMemberName || null,
+      booking_date: apt.bookingDate ? String(apt.bookingDate).slice(0, 10) : null,
+    };
+
+    if (isValidUuid(apt.previousAppointmentId)) {
+      himasPayload.previous_appointment_id = apt.previousAppointmentId;
+    }
+    if (isValidUuid(apt.bookedByUserId)) {
+      himasPayload.booked_by_user_id = apt.bookedByUserId;
+    }
+    if (isValidUuid(apt.originalBookedByUserId)) {
+      himasPayload.original_booked_by_user_id = apt.originalBookedByUserId;
+    }
+    if (isValidUuid(apt.registeredByUserId)) {
+      himasPayload.registered_by_user_id = apt.registeredByUserId;
+    }
+
+    let himasHardError: any = null;
+    try {
+      let himasRes = await client
+        .schema('public')
+        .from('himas_appointments')
+        .upsert(himasPayload, { onConflict: 'id' });
+
+      // Retry without optional FK fields if a user profile/previous appointment FK fails
+      if (himasRes.error && String(himasRes.error.code || '') === '23503') {
+        const stripped = { ...himasPayload };
+        delete stripped.booked_by_user_id;
+        delete stripped.original_booked_by_user_id;
+        delete stripped.registered_by_user_id;
+        delete stripped.previous_appointment_id;
+        himasRes = await client
+          .schema('public')
+          .from('himas_appointments')
+          .upsert(stripped, { onConflict: 'id' });
+      }
+
+      if (himasRes.error) {
+        const msg = String(himasRes.error.message || '');
+        const code = String(himasRes.error.code || '');
+        if (code !== 'PGRST205' && !/relation "public\.himas_appointments" does not exist|Could not find the table/i.test(msg)) {
+          console.error('Error syncing to himas_appointments:', himasRes.error);
+          himasHardError = himasRes.error;
+        }
+      }
+    } catch (err) {
+      console.error('Exception syncing to himas_appointments:', err);
+    }
+
+    if (hmsHardError && himasHardError) {
+      return { error: hmsHardError };
+    }
+    return { error: null };
+  } catch (err: any) {
+    return { error: err };
+  }
+}
+
+async function loadMergedAppointments(reqHeaders?: any): Promise<any[]> {
+  const localApts = ((db.appointments || []) as any[]).map((a) => ({ ...a }));
+  const { dataClient, adminClient } = resolveSupabaseTargetClients(reqHeaders);
+  const client = adminClient || dataClient;
+  if (!client) return localApts;
+
+  try {
+    let hmsData: any[] | null = null;
+    try {
+      const hmsRes = await client.schema('public').from('hms_appointments').select('*');
+      if (!hmsRes.error && Array.isArray(hmsRes.data)) {
+        hmsData = hmsRes.data;
+      }
+    } catch {
+      hmsData = null;
+    }
+
+    let himasData: any[] | null = null;
+    try {
+      const himasRes = await client.schema('public').from('himas_appointments').select('*');
+      if (!himasRes.error && Array.isArray(himasRes.data)) {
+        himasData = himasRes.data;
+      }
+    } catch {
+      himasData = null;
+    }
+
+    const himasById = new Map<string, any>();
+    if (Array.isArray(himasData)) {
+      for (const row of himasData) {
+        if (row && row.id) {
+          himasById.set(String(row.id).trim(), row);
+        }
+      }
+    }
+
+    const merged = [...localApts];
+    const localById = new Map<string, number>();
+    merged.forEach((a, idx) => {
+      if (a.id) localById.set(String(a.id).trim(), idx);
+    });
+
+    if (Array.isArray(hmsData)) {
+      for (const row of hmsData) {
+        if (!row || !row.id) continue;
+        const rowId = String(row.id).trim();
+        const himasRow = himasById.get(rowId);
+        const combined = himasRow
+          ? {
+              ...row,
+              ...himasRow,
+              patient_id:
+                himasRow.patient_code ||
+                (!isValidUuid(String(row.patient_id || '')) ? row.patient_id : '') ||
+                himasRow.patient_id,
+              phone: himasRow.patient_mobile || row.phone || '',
+              status: himasRow.booking_status || row.status || 'Scheduled',
+            }
+          : row;
+        const mapped = mapSupabaseAppointmentRow(combined);
+
+        const existingIdx = localById.get(rowId);
+        if (existingIdx !== undefined) {
+          merged[existingIdx] = { ...merged[existingIdx], ...mapped };
+        } else {
+          localById.set(rowId, merged.length);
+          merged.push(mapped);
+        }
+      }
+    }
+
+    if (Array.isArray(himasData)) {
+      for (const row of himasData) {
+        if (!row || !row.id) continue;
+        const rowId = String(row.id).trim();
+        if (!localById.has(rowId)) {
+          const mapped = mapSupabaseAppointmentRow(row);
+          localById.set(rowId, merged.length);
+          merged.push(mapped);
+        }
+      }
+    }
+
+    merged.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    db.appointments = merged as any;
+    return merged;
+  } catch {
+    return localApts;
   }
 }
 
@@ -3574,26 +4429,28 @@ app.delete('/api/hospitals/:id', requireAuth, requireRoles(['admin']), (req: Aut
 });
 
 // Hospital Treatments Management
-app.get('/api/hospitals/:id/treatments', requireAuth, (req: AuthenticatedRequest, res) => {
+app.get('/api/hospitals/:id/treatments', requireAuth, async (req: AuthenticatedRequest, res) => {
   const { id } = req.params;
   const user = req.authUser!;
   if (isHospitalScopedRole(user.role) && user.hospitalId !== id) {
     return res.status(403).json({ error: 'Cannot view treatments for another hospital.' });
   }
-  const hospital = db.hospitals.find(h => h.id === id);
+  const hospitals = await loadMergedHospitals(req.headers);
+  const hospital = hospitals.find(h => h.id === id);
   if (!hospital) return res.status(404).json({ error: 'Hospital not found' });
   const treatments = Array.isArray(hospital.treatments)
-    ? hospital.treatments.filter(t => !t.hospitalId || t.hospitalId === id)
+    ? hospital.treatments.filter((t: any) => !t.hospitalId || t.hospitalId === id)
     : [];
   res.json(treatments);
 });
 
-app.post('/api/hospitals/:id/treatments', requireAuth, requireRoles(['admin', 'hospital_admin']), (req: AuthenticatedRequest, res) => {
+app.post('/api/hospitals/:id/treatments', requireAuth, requireRoles(['admin', 'hospital_admin']), async (req: AuthenticatedRequest, res) => {
   const { id } = req.params;
   const user = req.authUser!;
   if (user.role === 'hospital_admin' && user.hospitalId !== id) {
     return res.status(403).json({ error: 'Cannot modify treatments for another hospital.' });
   }
+  await loadMergedHospitals(req.headers);
   const hospIndex = db.hospitals.findIndex(h => h.id === id);
   if (hospIndex === -1) return res.status(404).json({ error: 'Hospital not found' });
 
@@ -3622,7 +4479,7 @@ app.post('/api/hospitals/:id/treatments', requireAuth, requireRoles(['admin', 'h
   }
 
   const newTreatment = {
-    id: 'trt-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+    id: crypto.randomUUID(),
     hospitalId: id,
     name,
     department,
@@ -3632,16 +4489,18 @@ app.post('/api/hospitals/:id/treatments', requireAuth, requireRoles(['admin', 'h
 
   treatments.push(newTreatment);
   db.hospitals[hospIndex].treatments = treatments;
+  await syncTreatmentToSupabase(newTreatment, req.headers);
   saveDb();
   res.json(newTreatment);
 });
 
-app.put('/api/hospitals/:hospitalId/treatments/:treatmentId', requireAuth, requireRoles(['admin', 'hospital_admin']), (req: AuthenticatedRequest, res) => {
+app.put('/api/hospitals/:hospitalId/treatments/:treatmentId', requireAuth, requireRoles(['admin', 'hospital_admin']), async (req: AuthenticatedRequest, res) => {
   const { hospitalId, treatmentId } = req.params;
   const user = req.authUser!;
   if (user.role === 'hospital_admin' && user.hospitalId !== hospitalId) {
     return res.status(403).json({ error: 'Cannot modify treatments for another hospital.' });
   }
+  await loadMergedHospitals(req.headers);
   const hospIndex = db.hospitals.findIndex(h => h.id === hospitalId);
   if (hospIndex === -1) return res.status(404).json({ error: 'Hospital not found' });
 
@@ -3681,16 +4540,18 @@ app.put('/api/hospitals/:hospitalId/treatments/:treatmentId', requireAuth, requi
 
   treatments[trtIndex] = updatedTreatment;
   db.hospitals[hospIndex].treatments = treatments;
+  await syncTreatmentToSupabase(updatedTreatment, req.headers);
   saveDb();
   res.json(updatedTreatment);
 });
 
-app.delete('/api/hospitals/:hospitalId/treatments/:treatmentId', requireAuth, requireRoles(['admin', 'hospital_admin']), (req: AuthenticatedRequest, res) => {
+app.delete('/api/hospitals/:hospitalId/treatments/:treatmentId', requireAuth, requireRoles(['admin', 'hospital_admin']), async (req: AuthenticatedRequest, res) => {
   const { hospitalId, treatmentId } = req.params;
   const user = req.authUser!;
   if (user.role === 'hospital_admin' && user.hospitalId !== hospitalId) {
     return res.status(403).json({ error: 'Cannot modify treatments for another hospital.' });
   }
+  await loadMergedHospitals(req.headers);
   const hospIndex = db.hospitals.findIndex(h => h.id === hospitalId);
   if (hospIndex === -1) return res.status(404).json({ error: 'Hospital not found' });
 
@@ -3698,6 +4559,7 @@ app.delete('/api/hospitals/:hospitalId/treatments/:treatmentId', requireAuth, re
     ? db.hospitals[hospIndex].treatments!
     : [];
   db.hospitals[hospIndex].treatments = treatments.filter(t => t.id !== treatmentId);
+  await deleteTreatmentFromSupabase(treatmentId, req.headers);
   saveDb();
   res.json({ success: true });
 });
@@ -3790,9 +4652,10 @@ function parseTimeToMinutes(timeStr: string): number | null {
   return hour * 60 + minute;
 }
 
-app.put('/api/doctors/:id/availability', requireAuth, requireRoles(['hospital_admin']), (req: AuthenticatedRequest, res) => {
+app.put('/api/doctors/:id/availability', requireAuth, requireRoles(['hospital_admin']), async (req: AuthenticatedRequest, res) => {
   const actor = req.authUser!;
   const { id } = req.params;
+  await loadMergedDoctors(req.headers);
   const index = db.doctors.findIndex((d) => d.id === id);
   if (index === -1) {
     return res.status(404).json({ error: 'Doctor not found.' });
@@ -3852,7 +4715,7 @@ app.put('/api/doctors/:id/availability', requireAuth, requireRoles(['hospital_ad
     }
 
     sanitized.push({
-      id: String(slot.id || `slot-${Date.now()}-${i}`),
+      id: isValidUuid(String(slot.id || '')) ? String(slot.id) : crypto.randomUUID(),
       day: String(slot.day),
       startTime: String(slot.startTime).trim(),
       endTime: String(slot.endTime).trim(),
@@ -3889,7 +4752,7 @@ app.put('/api/doctors/:id/availability', requireAuth, requireRoles(['hospital_ad
         }
       }
       sanitizedLeaves.push({
-        id: String(item.id || `leave-${Date.now()}-${i}`),
+        id: isValidUuid(String(item.id || '')) ? String(item.id) : crypto.randomUUID(),
         startDate,
         endDate,
         reason,
@@ -3907,6 +4770,7 @@ app.put('/api/doctors/:id/availability', requireAuth, requireRoles(['hospital_ad
     availabilityUpdatedAt: new Date().toISOString(),
   };
 
+  await syncDoctorAvailabilityToSupabase(db.doctors[index], req.headers);
   saveDb();
   res.json(db.doctors[index]);
 });
@@ -3917,10 +4781,11 @@ app.get('/api/departments', requireAuth, (_req, res) => {
 });
 
 // Patients
-app.get('/api/patients', requireAuth, (req: AuthenticatedRequest, res) => {
+app.get('/api/patients', requireAuth, async (req: AuthenticatedRequest, res) => {
   const user = req.authUser!;
   const { search } = req.query;
-  let visiblePatients = (db.patients as any[]).filter((p) => canUserAccessPatientRecord(user, p));
+  const mergedPatients = await loadMergedPatients(req.headers);
+  let visiblePatients = mergedPatients.filter((p) => canUserAccessPatientRecord(user, p));
   if (search) {
     const q = String(search).toLowerCase();
     visiblePatients = visiblePatients.filter(
@@ -3933,12 +4798,14 @@ app.get('/api/patients', requireAuth, (req: AuthenticatedRequest, res) => {
   res.json(visiblePatients);
 });
 
-app.get('/api/patients/:patientId/details', requireAuth, (req: AuthenticatedRequest, res) => {
+app.get('/api/patients/:patientId/details', requireAuth, async (req: AuthenticatedRequest, res) => {
   const user = req.authUser!;
   const { patientId } = req.params;
   const cleanId = decodeURIComponent(String(patientId || '')).trim();
-  const allPatients = db.patients as any[];
-  const allApts = db.appointments as any[];
+  const [allPatients, allApts] = await Promise.all([
+    loadMergedPatients(req.headers),
+    loadMergedAppointments(req.headers),
+  ]);
 
   const patient = allPatients.find(
     (p) => p.patientId === cleanId || p.id === cleanId || p.caseNumber === cleanId
@@ -4009,13 +4876,14 @@ app.get('/api/patients/:patientId/details', requireAuth, (req: AuthenticatedRequ
   });
 });
 
-app.post('/api/patients', requireAuth, requireRoles(['admin', 'hospital_admin', 'front_desk']), (req: AuthenticatedRequest, res) => {
+app.post('/api/patients', requireAuth, requireRoles(['admin', 'hospital_admin', 'front_desk']), async (req: AuthenticatedRequest, res) => {
   const user = req.authUser!;
   const reqHospitalId = req.body?.hospitalId ? String(req.body.hospitalId).trim() : null;
   if (isHospitalScopedRole(user.role) && reqHospitalId && reqHospitalId !== user.hospitalId) {
     return res.status(403).json({ error: 'Cannot register patients for another hospital.' });
   }
-  const existing = db.patients.find(p => p.mobile === req.body.mobile || p.patientId === req.body.patientId);
+  await loadMergedPatients(req.headers);
+  const existing = db.patients.find(p => p.mobile === req.body.mobile || (req.body.patientId && p.patientId === req.body.patientId));
   if (existing) {
     if (isHospitalScopedRole(user.role) && !canUserAccessPatientRecord(user, existing)) {
       return res.status(403).json({ error: 'Patient belongs to another hospital.' });
@@ -4024,7 +4892,7 @@ app.post('/api/patients', requireAuth, requireRoles(['admin', 'hospital_admin', 
   }
 
   const newPatient = {
-    id: 'pat-' + Date.now(),
+    id: crypto.randomUUID(),
     patientId: req.body.patientId || 'PID-' + Math.floor(1000 + Math.random() * 9000),
     name: req.body.name,
     mobile: req.body.mobile,
@@ -4037,12 +4905,16 @@ app.post('/api/patients', requireAuth, requireRoles(['admin', 'hospital_admin', 
     hospitalId: isHospitalScopedRole(user.role) ? user.hospitalId : reqHospitalId || undefined,
     createdAt: new Date().toISOString()
   };
+  const patSync = await syncPatientToSupabase(newPatient, req.headers);
+  if (patSync.error) {
+    return res.status(500).json({ error: `Could not save patient to database: ${String(patSync.error.message || patSync.error)}` });
+  }
   db.patients.push(newPatient);
   saveDb();
   res.json(newPatient);
 });
 
-app.post('/api/patients/direct-register', requireAuth, requireRoles(['admin', 'hospital_admin', 'front_desk']), (req: AuthenticatedRequest, res) => {
+app.post('/api/patients/direct-register', requireAuth, requireRoles(['admin', 'hospital_admin', 'front_desk']), async (req: AuthenticatedRequest, res) => {
   const user = req.authUser!;
   const {
     hospitalId: reqHospitalId,
@@ -4078,6 +4950,13 @@ app.post('/api/patients/direct-register', requireAuth, requireRoles(['admin', 'h
   if (!hospitalId || !cleanName || !cleanMobile || !cleanCaseNumber) {
     return res.status(400).json({ error: 'Hospital ID, name, mobile, and case number are required.' });
   }
+
+  await Promise.all([
+    loadMergedPatients(req.headers),
+    loadMergedAppointments(req.headers),
+    loadMergedDoctors(req.headers),
+    loadMergedHospitals(req.headers),
+  ]);
 
   const normMobile = cleanMobile.toLowerCase();
   let patientIndex = db.patients.findIndex(
@@ -4135,7 +5014,7 @@ app.post('/api/patients/direct-register', requireAuth, requireRoles(['admin', 'h
         (existingPatient && a.patientId === existingPatient.patientId))
   );
   const isRevisitVisit = Boolean(existingPatient?.registrationCompleted) || hasPreviousAppointments;
-  const targetAptId = existingApt ? existingApt.id : 'apt-' + Date.now();
+  const targetAptId = existingApt ? existingApt.id : crypto.randomUUID();
   const staffName = user.name || String(req.body?.updatedBy || 'Hospital Staff').trim();
   const cleanAge = Number(age) || existingPatient?.age || 30;
   const cleanGender = String(gender || existingPatient?.gender || 'Other').trim();
@@ -4182,10 +5061,9 @@ app.post('/api/patients/direct-register', requireAuth, requireRoles(['admin', 'h
       appointmentId: targetAptId,
       registeredAppointmentIds: Array.from(new Set([...existingRegIds, targetAptId])),
     };
-    db.patients[patientIndex] = patient;
   } else {
     patient = {
-      id: 'pat-' + Date.now(),
+      id: crypto.randomUUID(),
       patientId: cleanCaseNumber,
       caseNumber: cleanCaseNumber,
       name: cleanName,
@@ -4211,7 +5089,6 @@ app.post('/api/patients/direct-register', requireAuth, requireRoles(['admin', 'h
       hospitalId,
       createdAt: now,
     };
-    db.patients.push(patient as any);
   }
 
   const creatorName = String(
@@ -4232,7 +5109,7 @@ app.post('/api/patients/direct-register', requireAuth, requireRoles(['admin', 'h
 
   let savedAppointment: any;
   if (existingApt) {
-    const statusHistory = existingApt.statusHistory || [];
+    const statusHistory = Array.isArray(existingApt.statusHistory) ? [...existingApt.statusHistory] : [];
     statusHistory.push({
       status: 'Arrived',
       confirmationStatus: existingApt.confirmationStatus || 'Pending Confirmation',
@@ -4277,7 +5154,6 @@ app.post('/api/patients/direct-register', requireAuth, requireRoles(['admin', 'h
       insuranceCompany: cleanInsuranceCompany,
       statusHistory,
     };
-    db.appointments[aptIndex] = savedAppointment;
   } else {
     savedAppointment = {
       id: targetAptId,
@@ -4324,7 +5200,26 @@ app.post('/api/patients/direct-register', requireAuth, requireRoles(['admin', 'h
       ],
       createdAt: now,
     };
-    db.appointments.push(savedAppointment as any);
+  }
+
+  const patSync = await syncPatientToSupabase(patient, req.headers);
+  if (patSync.error) {
+    return res.status(500).json({ error: `Could not save patient to database: ${String(patSync.error.message || patSync.error)}` });
+  }
+  const aptSync = await syncAppointmentToSupabase(savedAppointment, req.headers);
+  if (aptSync.error) {
+    return res.status(500).json({ error: `Could not save registration appointment to database: ${String(aptSync.error.message || aptSync.error)}` });
+  }
+
+  if (existingPatient) {
+    db.patients[patientIndex] = patient;
+  } else {
+    db.patients.push(patient as any);
+  }
+  if (existingApt) {
+    db.appointments[aptIndex] = savedAppointment;
+  } else {
+    db.appointments.unshift(savedAppointment as any);
   }
 
   saveDb();
@@ -4332,7 +5227,7 @@ app.post('/api/patients/direct-register', requireAuth, requireRoles(['admin', 'h
 });
 
 // Appointments
-app.get('/api/appointments', requireAuth, (req: AuthenticatedRequest, res) => {
+app.get('/api/appointments', requireAuth, async (req: AuthenticatedRequest, res) => {
   const user = req.authUser!;
   const { hospitalId, status, source, date } = req.query;
 
@@ -4340,7 +5235,8 @@ app.get('/api/appointments', requireAuth, (req: AuthenticatedRequest, res) => {
     return res.status(403).json({ error: 'Cannot view appointments belonging to another hospital.' });
   }
 
-  let results = (db.appointments as any[]).filter((a) => canUserAccessAppointment(user, a));
+  const allAppointments = await loadMergedAppointments(req.headers);
+  let results = allAppointments.filter((a) => canUserAccessAppointment(user, a));
   if (hospitalId && !isHospitalScopedRole(user.role)) {
     results = results.filter(a => a.hospitalId === hospitalId);
   }
@@ -4356,10 +5252,14 @@ app.get('/api/appointments', requireAuth, (req: AuthenticatedRequest, res) => {
   res.json(results);
 });
 
-app.get('/api/appointments/:id', requireAuth, (req: AuthenticatedRequest, res) => {
+app.get('/api/appointments/:id', requireAuth, async (req: AuthenticatedRequest, res) => {
   const user = req.authUser!;
   const { id } = req.params;
-  const appointment = db.appointments.find(a => a.id === id);
+  const [allAppointments, allPatients] = await Promise.all([
+    loadMergedAppointments(req.headers),
+    loadMergedPatients(req.headers),
+  ]);
+  const appointment = allAppointments.find(a => a.id === id);
   if (!appointment) return res.status(404).json({ error: 'Appointment not found' });
   if (!canUserAccessAppointment(user, appointment)) {
     return res.status(403).json({ error: 'Access denied for this appointment record.' });
@@ -4368,17 +5268,17 @@ app.get('/api/appointments/:id', requireAuth, (req: AuthenticatedRequest, res) =
   const normMobile = String(appointment.patientMobile || '').trim().toLowerCase();
   const patient =
     (appointment.patientId
-      ? db.patients.find(p => p.patientId === appointment.patientId)
+      ? allPatients.find(p => p.patientId === appointment.patientId)
       : undefined) ||
     (normMobile
-      ? db.patients.find(p => String(p.mobile || '').trim().toLowerCase() === normMobile)
+      ? allPatients.find(p => String(p.mobile || '').trim().toLowerCase() === normMobile)
       : undefined) ||
     null;
 
   res.json({ appointment, patient });
 });
 
-app.post('/api/appointments', requireAuth, (req: AuthenticatedRequest, res) => {
+app.post('/api/appointments', requireAuth, async (req: AuthenticatedRequest, res) => {
   const user = req.authUser!;
   const requestedHospitalId = String(req.body.hospitalId || '').trim();
   if (isHospitalScopedRole(user.role) && requestedHospitalId && requestedHospitalId !== user.hospitalId) {
@@ -4387,7 +5287,15 @@ app.post('/api/appointments', requireAuth, (req: AuthenticatedRequest, res) => {
   const cleanHospitalId = isHospitalScopedRole(user.role)
     ? String(user.hospitalId || '')
     : requestedHospitalId;
-  const targetHospital = db.hospitals.find(h => h.id === cleanHospitalId);
+
+  const [hospitals, doctors, patients, existingAppointments] = await Promise.all([
+    loadMergedHospitals(req.headers),
+    loadMergedDoctors(req.headers),
+    loadMergedPatients(req.headers),
+    loadMergedAppointments(req.headers),
+  ]);
+
+  const targetHospital = hospitals.find(h => h.id === cleanHospitalId);
   if (!targetHospital) {
     return res.status(400).json({ error: 'Please select a valid hospital.' });
   }
@@ -4399,7 +5307,7 @@ app.post('/api/appointments', requireAuth, (req: AuthenticatedRequest, res) => {
 
   const hospitalTreatments = Array.isArray(targetHospital.treatments)
     ? targetHospital.treatments.filter(
-        t => Boolean(t && String(t.name || '').trim()) && (!t.hospitalId || t.hospitalId === targetHospital.id)
+        (t: any) => Boolean(t && String(t.name || '').trim()) && (!t.hospitalId || t.hospitalId === targetHospital.id)
       )
     : [];
   const treatmentNameCounts = new Map<string, number>();
@@ -4408,7 +5316,7 @@ app.post('/api/appointments', requireAuth, (req: AuthenticatedRequest, res) => {
     treatmentNameCounts.set(key, (treatmentNameCounts.get(key) || 0) + 1);
   }
   const validHospitalComplaints = new Set(
-    hospitalTreatments.map((t) => {
+    hospitalTreatments.map((t: any) => {
       const cleanName = String(t.name || '').trim();
       const cleanDept = String(t.department || '').trim();
       const isDup = (treatmentNameCounts.get(cleanName.toLowerCase()) || 0) > 1;
@@ -4426,20 +5334,22 @@ app.post('/api/appointments', requireAuth, (req: AuthenticatedRequest, res) => {
 
   let patientId = req.body.patientId;
   const reqMobileNorm = String(req.body.patientMobile || '').trim().toLowerCase();
-  let patient: any = db.patients.find(
+  let patient: any = patients.find(
     (p: any) =>
       (patientId && (p.id === patientId || p.patientId === patientId)) ||
       (reqMobileNorm && String(p.mobile || '').trim().toLowerCase() === reqMobileNorm)
   );
-  
+  let isNewPatient = false;
+
   if (!patient) {
+    isNewPatient = true;
     const rawAge = req.body.age;
     const parsedAge =
       rawAge !== undefined && rawAge !== null && String(rawAge).trim() !== ''
         ? Number(rawAge)
         : null;
     patient = {
-      id: 'pat-' + Date.now(),
+      id: crypto.randomUUID(),
       patientId: 'PID-' + Math.floor(1000 + Math.random() * 9000),
       name: req.body.patientName,
       mobile: req.body.patientMobile,
@@ -4457,7 +5367,6 @@ app.post('/api/appointments', requireAuth, (req: AuthenticatedRequest, res) => {
       originalBookedByUserId: user.id,
       createdAt: new Date().toISOString()
     };
-    db.patients.push(patient);
   }
 
   const parsedBudget = parseCurrencyField(req.body.surgeryBudget);
@@ -4477,10 +5386,10 @@ app.post('/api/appointments', requireAuth, (req: AuthenticatedRequest, res) => {
   const targetTime = req.body.appointmentTime || '10:00 AM';
 
   // Respect doctor availability, multiple time slots, and long leave dates on server booking
-  const matchedDoctor = db.doctors.find(
+  const matchedDoctor = doctors.find(
     (d) =>
       d.name === req.body.doctorName &&
-      (!req.body.hospitalId || d.hospitalId === req.body.hospitalId)
+      (!cleanHospitalId || d.hospitalId === cleanHospitalId)
   );
   if (matchedDoctor) {
     if (matchedDoctor.availabilityStatus === 'On Leave') {
@@ -4490,7 +5399,7 @@ app.post('/api/appointments', requireAuth, (req: AuthenticatedRequest, res) => {
     }
     const leaves = Array.isArray(matchedDoctor.longLeaves) ? matchedDoctor.longLeaves : [];
     const activeLeave = leaves.find(
-      (l) => l.startDate && l.endDate && targetDate >= l.startDate && targetDate <= l.endDate
+      (l: any) => l.startDate && l.endDate && targetDate >= l.startDate && targetDate <= l.endDate
     );
     if (activeLeave) {
       return res.status(400).json({
@@ -4502,7 +5411,7 @@ app.post('/api/appointments', requireAuth, (req: AuthenticatedRequest, res) => {
     if (Array.isArray(matchedDoctor.availability)) {
       const weekday = getIsoWeekdayShort(targetDate);
       const daySlots = weekday
-        ? matchedDoctor.availability.filter((s) => s.day === weekday)
+        ? matchedDoctor.availability.filter((s: any) => s.day === weekday)
         : [];
       if (weekday && daySlots.length === 0) {
         return res.status(400).json({
@@ -4511,7 +5420,7 @@ app.post('/api/appointments', requireAuth, (req: AuthenticatedRequest, res) => {
       }
       const targetMins = parseTimeToMinutes(targetTime);
       if (weekday && targetMins !== null) {
-        const fitsSlot = daySlots.some((s) => {
+        const fitsSlot = daySlots.some((s: any) => {
           const sStart = parseTimeToMinutes(s.startTime);
           const sEnd = parseTimeToMinutes(s.endTime);
           return sStart !== null && sEnd !== null && targetMins >= sStart && targetMins <= sEnd;
@@ -4526,9 +5435,9 @@ app.post('/api/appointments', requireAuth, (req: AuthenticatedRequest, res) => {
   }
 
   const normalizedMobile = String(patient.mobile || '').trim().toLowerCase();
-  const duplicateApt = db.appointments.find(
+  const duplicateApt = existingAppointments.find(
     (a) =>
-      a.hospitalId === req.body.hospitalId &&
+      a.hospitalId === cleanHospitalId &&
       String(a.patientMobile || '').trim().toLowerCase() === normalizedMobile &&
       a.appointmentDate === targetDate &&
       a.appointmentTime === targetTime &&
@@ -4561,7 +5470,7 @@ app.post('/api/appointments', requireAuth, (req: AuthenticatedRequest, res) => {
         : getBookedByRoleLabelForUserRole(user.role);
 
   const newApt = {
-    id: 'apt-' + Date.now(),
+    id: crypto.randomUUID(),
     hospitalId: cleanHospitalId,
     patientId: patient.patientId,
     patientName: patient.name,
@@ -4626,6 +5535,23 @@ app.post('/api/appointments', requireAuth, (req: AuthenticatedRequest, res) => {
     createdAt: nowIso
   };
 
+  if (isNewPatient) {
+    const patSync = await syncPatientToSupabase(patient, req.headers);
+    if (patSync.error) {
+      return res.status(500).json({ error: `Could not save patient record to database: ${String(patSync.error.message || patSync.error)}` });
+    }
+    // Re-sync patientId if matched existing in Supabase
+    newApt.patientId = patient.patientId;
+  }
+
+  const aptSync = await syncAppointmentToSupabase(newApt, req.headers);
+  if (aptSync.error) {
+    return res.status(500).json({ error: `Could not save appointment to database: ${String(aptSync.error.message || aptSync.error)}` });
+  }
+
+  if (isNewPatient) {
+    db.patients.push(patient);
+  }
   db.appointments.unshift(newApt);
   saveDb();
   res.json(newApt);
@@ -4634,6 +5560,7 @@ app.post('/api/appointments', requireAuth, (req: AuthenticatedRequest, res) => {
 app.put('/api/appointments/:id/confirmation', requireAuth, async (req: AuthenticatedRequest, res) => {
   const user = req.authUser!;
   const { id } = req.params;
+  await loadMergedAppointments(req.headers);
   const aptIndex = db.appointments.findIndex(a => a.id === id);
   if (aptIndex === -1) return res.status(404).json({ error: 'Appointment not found' });
 
@@ -4674,7 +5601,7 @@ app.put('/api/appointments/:id/confirmation', requireAuth, async (req: Authentic
       current.status === 'Follow Up' ||
       current.status === 'Follow-Up');
 
-  db.appointments[aptIndex] = {
+  const updatedApt = {
     ...current,
     confirmationStatus,
     confirmationTimestamp: now,
@@ -4692,14 +5619,23 @@ app.put('/api/appointments/:id/confirmation', requireAuth, async (req: Authentic
     statusHistory
   };
 
+  const syncRes = await syncAppointmentToSupabase(updatedApt, req.headers);
+  if (syncRes.error) {
+    return res.status(500).json({ error: `Could not update appointment confirmation in database: ${String(syncRes.error.message || syncRes.error)}` });
+  }
+
+  db.appointments[aptIndex] = updatedApt;
   saveDb();
-  await syncAppointmentStatusToSupabase(db.appointments[aptIndex]);
-  res.json(db.appointments[aptIndex]);
+  res.json(updatedApt);
 });
 
-app.put('/api/appointments/:id/reschedule', requireAuth, (req: AuthenticatedRequest, res) => {
+app.put('/api/appointments/:id/reschedule', requireAuth, async (req: AuthenticatedRequest, res) => {
   const user = req.authUser!;
   const { id } = req.params;
+  await Promise.all([
+    loadMergedAppointments(req.headers),
+    loadMergedHospitals(req.headers),
+  ]);
   const aptIndex = db.appointments.findIndex(a => a.id === id);
   if (aptIndex === -1) return res.status(404).json({ error: 'Appointment not found' });
 
@@ -4771,7 +5707,7 @@ app.put('/api/appointments/:id/reschedule', requireAuth, (req: AuthenticatedRequ
   );
   const currentAny = current as any;
 
-  db.appointments[aptIndex] = {
+  const updatedRescheduledApt = {
     ...current,
     appointmentDate: nextDate,
     appointmentTime: nextTime,
@@ -4792,13 +5728,23 @@ app.put('/api/appointments/:id/reschedule', requireAuth, (req: AuthenticatedRequ
     statusHistory
   } as any;
 
+  const syncRes = await syncAppointmentToSupabase(updatedRescheduledApt, req.headers);
+  if (syncRes.error) {
+    return res.status(500).json({ error: `Could not reschedule appointment in database: ${String(syncRes.error.message || syncRes.error)}` });
+  }
+
+  db.appointments[aptIndex] = updatedRescheduledApt;
   saveDb();
-  res.json(db.appointments[aptIndex]);
+  res.json(updatedRescheduledApt);
 });
 
-app.put('/api/appointments/:id/arrival', requireAuth, (req: AuthenticatedRequest, res) => {
+app.put('/api/appointments/:id/arrival', requireAuth, async (req: AuthenticatedRequest, res) => {
   const user = req.authUser!;
   const { id } = req.params;
+  await Promise.all([
+    loadMergedAppointments(req.headers),
+    loadMergedHospitals(req.headers),
+  ]);
   const aptIndex = db.appointments.findIndex(a => a.id === id);
   if (aptIndex === -1) return res.status(404).json({ error: 'Appointment not found' });
 
@@ -4840,7 +5786,7 @@ app.put('/api/appointments/:id/arrival', requireAuth, (req: AuthenticatedRequest
     db.hospitals
   );
 
-  db.appointments[aptIndex] = {
+  const updatedArrivalApt = {
     ...current,
     status: nextStatus,
     remarks: finalRemarks,
@@ -4861,13 +5807,25 @@ app.put('/api/appointments/:id/arrival', requireAuth, (req: AuthenticatedRequest
     statusHistory
   } as any;
 
+  const syncRes = await syncAppointmentToSupabase(updatedArrivalApt, req.headers);
+  if (syncRes.error) {
+    return res.status(500).json({ error: `Could not update arrival status in database: ${String(syncRes.error.message || syncRes.error)}` });
+  }
+
+  db.appointments[aptIndex] = updatedArrivalApt;
   saveDb();
-  res.json(db.appointments[aptIndex]);
+  res.json(updatedArrivalApt);
 });
 
-app.put('/api/appointments/:id/register-arrival', requireAuth, requireRoles(['admin', 'hospital_admin', 'front_desk']), (req: AuthenticatedRequest, res) => {
+app.put('/api/appointments/:id/register-arrival', requireAuth, requireRoles(['admin', 'hospital_admin', 'front_desk']), async (req: AuthenticatedRequest, res) => {
   const user = req.authUser!;
   const { id } = req.params;
+  await Promise.all([
+    loadMergedAppointments(req.headers),
+    loadMergedPatients(req.headers),
+    loadMergedDoctors(req.headers),
+    loadMergedHospitals(req.headers),
+  ]);
   const aptIndex = db.appointments.findIndex(a => a.id === id);
   if (aptIndex === -1) return res.status(404).json({ error: 'Appointment not found' });
 
@@ -4989,6 +5947,7 @@ app.put('/api/appointments/:id/register-arrival', requireAuth, requireRoles(['ad
     current.patientId ||
     ('PID-' + Math.floor(1000 + Math.random() * 9000));
 
+  let savedPatientRecord: any;
   if (patientIndex !== -1) {
     const existingPat = db.patients[patientIndex] as any;
     const prevLinkedIds: string[] = Array.isArray(existingPat.registeredAppointmentIds)
@@ -4998,7 +5957,7 @@ app.put('/api/appointments/:id/register-arrival', requireAuth, requireRoles(['ad
         : [];
     const registeredAppointmentIds = Array.from(new Set([...prevLinkedIds, current.id]));
 
-    db.patients[patientIndex] = {
+    savedPatientRecord = {
       ...existingPat,
       patientId,
       caseNumber: patientId,
@@ -5022,8 +5981,8 @@ app.put('/api/appointments/:id/register-arrival', requireAuth, requireRoles(['ad
       registeredAppointmentIds,
     };
   } else {
-    const newPatient: any = {
-      id: 'pat-' + Date.now(),
+    savedPatientRecord = {
+      id: crypto.randomUUID(),
       patientId,
       caseNumber: patientId,
       name: cleanName || current.patientName,
@@ -5047,9 +6006,13 @@ app.put('/api/appointments/:id/register-arrival', requireAuth, requireRoles(['ad
       hospitalId: current.hospitalId,
       appointmentId: current.id,
       registeredAppointmentIds: [current.id],
+      bookedBy: current.bookedBy || staffName,
+      bookedByUserId: current.bookedByUserId || user.id,
+      bookedByRole: current.bookedByRole || getBookedByRoleLabelForUserRole(user.role),
+      originalBookedBy: current.originalBookedBy || current.bookedBy || staffName,
+      originalBookedByUserId: current.originalBookedByUserId || current.bookedByUserId || user.id,
       createdAt: now,
     };
-    db.patients.push(newPatient);
   }
 
   const finalRemarks = `Patient registered at reception and marked as Arrived.${
@@ -5058,7 +6021,7 @@ app.put('/api/appointments/:id/register-arrival', requireAuth, requireRoles(['ad
     cleanInsurance === 'Yes' ? ` Insurance: ${cleanInsuranceCompany}.` : ' Insurance: No.'
   }`;
 
-  const statusHistory = current.statusHistory || [];
+  const statusHistory = Array.isArray(current.statusHistory) ? [...current.statusHistory] : [];
   statusHistory.push({
     status: 'Arrived',
     confirmationStatus: current.confirmationStatus || 'Pending Confirmation',
@@ -5082,9 +6045,14 @@ app.put('/api/appointments/:id/register-arrival', requireAuth, requireRoles(['ad
     existingPatForCheck
   );
 
-  db.appointments[aptIndex] = {
+  const patSync = await syncPatientToSupabase(savedPatientRecord, req.headers);
+  if (patSync.error) {
+    return res.status(500).json({ error: `Could not save patient registration to database: ${String(patSync.error.message || patSync.error)}` });
+  }
+
+  const updatedArrivedApt = {
     ...current,
-    patientId,
+    patientId: savedPatientRecord.patientId || patientId,
     patientName: cleanName || current.patientName,
     patientMobile: cleanMobile,
     age: cleanAge,
@@ -5102,6 +6070,7 @@ app.put('/api/appointments/:id/register-arrival', requireAuth, requireRoles(['ad
     registrationCompleted: true,
     registeredAt: now,
     registeredBy: staffName,
+    registeredByUserId: user.id,
     bookedBy: current.bookedBy || preservedCreator,
     bookedByUserId: current.bookedByUserId,
     bookedByRole: current.bookedByRole || 'Front Office',
@@ -5113,17 +6082,35 @@ app.put('/api/appointments/:id/register-arrival', requireAuth, requireRoles(['ad
     statusHistory,
   };
 
+  const aptSync = await syncAppointmentToSupabase(updatedArrivedApt, req.headers);
+  if (aptSync.error) {
+    return res.status(500).json({ error: `Could not save arrival registration to database: ${String(aptSync.error.message || aptSync.error)}` });
+  }
+
+  if (patientIndex !== -1) {
+    db.patients[patientIndex] = savedPatientRecord;
+  } else {
+    db.patients.push(savedPatientRecord);
+  }
+  db.appointments[aptIndex] = updatedArrivedApt;
+
   saveDb();
   res.json({
-    appointment: db.appointments[aptIndex],
-    patient: db.patients.find(p => p.patientId === patientId),
+    appointment: updatedArrivedApt,
+    patient: savedPatientRecord,
   });
 });
 
 // Edit patient & appointment details (with strict role/ownership enforcement and history preservation)
-app.put('/api/appointments/:id/edit', requireAuth, (req: AuthenticatedRequest, res) => {
+app.put('/api/appointments/:id/edit', requireAuth, async (req: AuthenticatedRequest, res) => {
   const user = req.authUser!;
   const { id } = req.params;
+  await Promise.all([
+    loadMergedAppointments(req.headers),
+    loadMergedPatients(req.headers),
+    loadMergedDoctors(req.headers),
+    loadMergedHospitals(req.headers),
+  ]);
   const aptIndex = (db.appointments as any[]).findIndex((a) => a.id === id);
   if (aptIndex === -1) {
     return res.status(404).json({ error: 'Appointment not found.' });
@@ -5415,6 +6402,7 @@ app.put('/api/appointments/:id/edit', requireAuth, (req: AuthenticatedRequest, r
   }
 
   // Keep shared patient name/mobile synchronized across sibling appointments sharing the exact patientId
+  const updatedSiblings: any[] = [];
   if (current.patientId) {
     for (let i = 0; i < (db.appointments as any[]).length; i++) {
       const sibling = (db.appointments as any[])[i];
@@ -5423,17 +6411,35 @@ app.put('/api/appointments/:id/edit', requireAuth, (req: AuthenticatedRequest, r
         sibling.patientMobile = cleanMobile;
         sibling.age = parsedAge;
         if (cleanGender) sibling.gender = cleanGender;
+        updatedSiblings.push(sibling);
       }
     }
+  }
+
+  const aptSync = await syncAppointmentToSupabase(updatedAppointment, req.headers);
+  if (aptSync.error) {
+    return res.status(500).json({ error: `Could not update appointment in database: ${String(aptSync.error.message || aptSync.error)}` });
+  }
+  if (updatedPatient) {
+    await syncPatientToSupabase(updatedPatient, req.headers);
+  }
+  if (updatedSiblings.length > 0) {
+    await Promise.all(updatedSiblings.map((s) => syncAppointmentToSupabase(s, req.headers)));
   }
 
   saveDb();
   res.json({ appointment: updatedAppointment, patient: updatedPatient });
 });
 
-app.put('/api/patients/:patientId/edit', requireAuth, (req: AuthenticatedRequest, res) => {
+app.put('/api/patients/:patientId/edit', requireAuth, async (req: AuthenticatedRequest, res) => {
   const user = req.authUser!;
   const cleanLookup = decodeURIComponent(String(req.params.patientId || '')).trim();
+  await Promise.all([
+    loadMergedPatients(req.headers),
+    loadMergedAppointments(req.headers),
+    loadMergedDoctors(req.headers),
+    loadMergedHospitals(req.headers),
+  ]);
   const allPatients = db.patients as any[];
   const allApts = db.appointments as any[];
 
@@ -5725,6 +6731,7 @@ app.put('/api/patients/:patientId/edit', requireAuth, (req: AuthenticatedRequest
   allPatients[patIndex] = updatedPatient;
 
   // Keep shared patient demographics synced across linked appointments without altering creator or statusHistory
+  const updatedLinkedApts: any[] = [];
   for (let i = 0; i < allApts.length; i++) {
     const a = allApts[i];
     if (a.id === targetAppointmentId) continue;
@@ -5736,65 +6743,40 @@ app.put('/api/patients/:patientId/edit', requireAuth, (req: AuthenticatedRequest
       a.patientMobile = cleanMobile;
       a.age = parsedAge;
       if (cleanGender) a.gender = cleanGender;
+      updatedLinkedApts.push(a);
     }
+  }
+
+  const patSync = await syncPatientToSupabase(updatedPatient, req.headers);
+  if (patSync.error) {
+    return res.status(500).json({ error: `Could not update patient in database: ${String(patSync.error.message || patSync.error)}` });
+  }
+  if (updatedAppointment) {
+    const aptSync = await syncAppointmentToSupabase(updatedAppointment, req.headers);
+    if (aptSync.error) {
+      return res.status(500).json({ error: `Could not update linked appointment in database: ${String(aptSync.error.message || aptSync.error)}` });
+    }
+  }
+  if (updatedLinkedApts.length > 0) {
+    await Promise.all(updatedLinkedApts.map((a) => syncAppointmentToSupabase(a, req.headers)));
   }
 
   saveDb();
   res.json({ patient: updatedPatient, appointment: updatedAppointment });
 });
 
-async function syncAppointmentStatusToSupabase(appointment: any) {
-  if (!supabaseAdmin || !appointment?.id) return;
-  const himasBookingStatus =
-    appointment.status === 'Follow Up' ? 'Follow-Up' : appointment.status;
-  try {
-    await supabaseAdmin
-      .from('hms_appointments')
-      .update({
-        status: appointment.status,
-        remarks: appointment.remarks || '',
-        follow_up_date: appointment.followUpDate || null,
-        follow_up_time: appointment.followUpTime || null,
-        next_follow_up_date: appointment.nextFollowUpDate || null,
-        next_follow_up_time: appointment.nextFollowUpTime || null,
-        last_follow_up_date: appointment.lastFollowUpDate || null,
-        last_follow_up_time: appointment.lastFollowUpTime || null,
-        follow_up_remarks: appointment.followUpRemarks || '',
-        follow_up_notes: appointment.followUpNotes || '',
-        follow_up_conversation_notes: appointment.followUpConversationNotes || '',
-        follow_up_status: appointment.followUpStatus || null,
-        follow_up_completed_at: appointment.followUpCompletedAt || null,
-        follow_up_completed_by: appointment.followUpCompletedBy || null,
-        follow_up_history: appointment.followUpHistory || [],
-        surgery_date: appointment.surgeryDate || null,
-        surgery_name: appointment.surgeryName || '',
-        package_amount: appointment.packageAmount ?? null,
-        surgery_budget: appointment.surgeryBudget ?? null,
-        package_remarks: appointment.packageRemarks || '',
-        final_surgery_amount: appointment.finalSurgeryAmount ?? null,
-        cancellation_reason: appointment.cancellationReason || '',
-        lead_status: appointment.leadStatus || 'Open',
-        status_history: appointment.statusHistory || [],
-      })
-      .eq('id', appointment.id);
-  } catch {
-    // Non-blocking fallback when remote table/columns are not yet provisioned
-  }
-  try {
-    await supabaseAdmin
-      .from('himas_appointments')
-      .update({
-        booking_status: himasBookingStatus,
-      })
-      .eq('id', appointment.id);
-  } catch {
-    // Optional table fallback
-  }
+async function syncAppointmentStatusToSupabase(appointment: any, reqHeaders?: any) {
+  return syncAppointmentToSupabase(appointment, reqHeaders);
 }
 
 app.put('/api/appointments/:id', requireAuth, async (req: AuthenticatedRequest, res) => {
   const user = req.authUser!;
   const { id } = req.params;
+  await Promise.all([
+    loadMergedAppointments(req.headers),
+    loadMergedPatients(req.headers),
+    loadMergedHospitals(req.headers),
+  ]);
   const aptIndex = db.appointments.findIndex(a => a.id === id);
   if (aptIndex === -1) return res.status(404).json({ error: 'Appointment not found' });
 
@@ -6132,6 +7114,7 @@ app.put('/api/appointments/:id', requireAuth, async (req: AuthenticatedRequest, 
         String(p.mobile || '').trim().toLowerCase() ===
           String(current.patientMobile || '').trim().toLowerCase())
   );
+  let patientPatchApplied = false;
   if (patIndex !== -1) {
     const existingPat = db.patients[patIndex] as any;
     const patientPatch: Record<string, unknown> = {};
@@ -6155,21 +7138,35 @@ app.put('/api/appointments/:id', requireAuth, async (req: AuthenticatedRequest, 
         ...existingPat,
         ...patientPatch,
       };
+      patientPatchApplied = true;
     }
   }
 
-  saveDb();
-  await syncAppointmentStatusToSupabase(db.appointments[aptIndex]);
-  if (latestFollowUpEntry) {
-    await syncSalesFollowUpToSupabase(db.appointments[aptIndex], latestFollowUpEntry);
+  const syncRes = await syncAppointmentStatusToSupabase(db.appointments[aptIndex], req.headers);
+  if (syncRes.error) {
+    return res.status(500).json({ error: `Could not update appointment in database: ${String(syncRes.error.message || syncRes.error)}` });
   }
+  if (patientPatchApplied) {
+    await syncPatientToSupabase(db.patients[patIndex], req.headers);
+  }
+  if (latestFollowUpEntry) {
+    await syncSalesFollowUpToSupabase(db.appointments[aptIndex], latestFollowUpEntry, req.headers);
+  }
+
+  saveDb();
   res.json(db.appointments[aptIndex]);
 });
 
 // Schedule a Revisit appointment linked to an existing patient without creating duplicate patient records
-app.post('/api/patients/:patientId/revisit', requireAuth, (req: AuthenticatedRequest, res) => {
+app.post('/api/patients/:patientId/revisit', requireAuth, async (req: AuthenticatedRequest, res) => {
   const user = req.authUser!;
   const { patientId } = req.params;
+  await Promise.all([
+    loadMergedPatients(req.headers),
+    loadMergedAppointments(req.headers),
+    loadMergedDoctors(req.headers),
+    loadMergedHospitals(req.headers),
+  ]);
   const patIndex = db.patients.findIndex(
     p => p.patientId === patientId || p.id === patientId
   );
@@ -6378,7 +7375,7 @@ app.post('/api/patients/:patientId/revisit', requireAuth, (req: AuthenticatedReq
   const revisitBookedByRole = isSalesActor ? 'Sales Team' : preservedCreatorRole;
 
   const newRevisitApt: any = {
-    id: 'apt-' + Date.now(),
+    id: crypto.randomUUID(),
     hospitalId: cleanHospitalId,
     patientId: patient.patientId,
     patientName: patient.name,
@@ -6437,15 +7434,13 @@ app.post('/api/patients/:patientId/revisit', requireAuth, (req: AuthenticatedReq
     createdAt: now,
   };
 
-  db.appointments.unshift(newRevisitApt);
-
   // Preserve all existing patient data & history while linking the new revisit appointment
   const prevLinkedIds: string[] = Array.isArray(patient.registeredAppointmentIds)
     ? patient.registeredAppointmentIds
     : patient.appointmentId
       ? [patient.appointmentId]
       : [];
-  db.patients[patIndex] = {
+  const updatedRevisitPatient = {
     ...patient,
     age: nextAge,
     gender: nextGender,
@@ -6462,15 +7457,24 @@ app.post('/api/patients/:patientId/revisit', requireAuth, (req: AuthenticatedReq
     registeredAppointmentIds: Array.from(new Set([...prevLinkedIds, newRevisitApt.id])),
   };
 
+  const aptSync = await syncAppointmentToSupabase(newRevisitApt, req.headers);
+  if (aptSync.error) {
+    return res.status(500).json({ error: `Could not save revisit appointment to database: ${String(aptSync.error.message || aptSync.error)}` });
+  }
+  await syncPatientToSupabase(updatedRevisitPatient, req.headers);
+
+  db.appointments.unshift(newRevisitApt);
+  db.patients[patIndex] = updatedRevisitPatient;
+
   saveDb();
   res.json({
     appointment: newRevisitApt,
-    patient: db.patients[patIndex],
+    patient: updatedRevisitPatient,
   });
 });
 
 // Arrived Patients (Admin & Sales across all hospitals; Front Desk & Hospital Admin scoped to own hospital)
-app.get('/api/admin/arrived-patients', requireAuth, (req: AuthenticatedRequest, res) => {
+app.get('/api/admin/arrived-patients', requireAuth, async (req: AuthenticatedRequest, res) => {
   const user = req.authUser!;
   if (user.role === 'sales') {
     return res.status(403).json({
@@ -6486,9 +7490,11 @@ app.get('/api/admin/arrived-patients', requireAuth, (req: AuthenticatedRequest, 
   ) {
     return res.status(403).json({ error: 'Cannot view arrived patients from another hospital.' });
   }
-  const allApts = db.appointments as any[];
-  const allPatients = db.patients as any[];
-  const allHospitals = db.hospitals as any[];
+  const [allApts, allPatients, allHospitals] = await Promise.all([
+    loadMergedAppointments(req.headers),
+    loadMergedPatients(req.headers),
+    loadMergedHospitals(req.headers),
+  ]);
 
   const rows = allApts
     .filter((apt) => {
@@ -6588,7 +7594,7 @@ app.get('/api/admin/arrived-patients', requireAuth, (req: AuthenticatedRequest, 
 });
 
 // Global Patient Registry (Admin & Sales across all hospitals; Front Desk & Hospital Admin scoped to own hospital)
-app.get('/api/admin/global-patients', requireAuth, (req: AuthenticatedRequest, res) => {
+app.get('/api/admin/global-patients', requireAuth, async (req: AuthenticatedRequest, res) => {
   const user = req.authUser!;
   if (user.role === 'sales') {
     return res.status(403).json({
@@ -6605,7 +7611,13 @@ app.get('/api/admin/global-patients', requireAuth, (req: AuthenticatedRequest, r
     return res.status(403).json({ error: 'Cannot view patient registry from another hospital.' });
   }
 
-  const allApts = (db.appointments as any[]).filter((a) => {
+  const [mergedApts, mergedPatients, allHospitals] = await Promise.all([
+    loadMergedAppointments(req.headers),
+    loadMergedPatients(req.headers),
+    loadMergedHospitals(req.headers),
+  ]);
+
+  const allApts = (mergedApts as any[]).filter((a) => {
     if (isHospitalScopedRole(user.role)) {
       return a.hospitalId === user.hospitalId;
     }
@@ -6615,7 +7627,7 @@ app.get('/api/admin/global-patients', requireAuth, (req: AuthenticatedRequest, r
     return true;
   });
 
-  const allPatients = (db.patients as any[]).filter((p) => {
+  const allPatients = (mergedPatients as any[]).filter((p) => {
     if (isHospitalScopedRole(user.role)) {
       return !p.hospitalId || p.hospitalId === user.hospitalId;
     }
@@ -6625,7 +7637,6 @@ app.get('/api/admin/global-patients', requireAuth, (req: AuthenticatedRequest, r
     return true;
   });
 
-  const allHospitals = db.hospitals as any[];
   const coveredAppointmentIds = new Set<string>();
   const rows: any[] = [];
 
@@ -6642,7 +7653,7 @@ app.get('/api/admin/global-patients', requireAuth, (req: AuthenticatedRequest, r
           (normMob && String(p.mobile || '').trim().toLowerCase() === normMob)
       ) || null;
 
-    const patientSameApts = (db.appointments as any[]).filter(
+    const patientSameApts = (mergedApts as any[]).filter(
       (c) =>
         (apt.patientId && c.patientId === apt.patientId) ||
         (normMob && String(c.patientMobile || '').trim().toLowerCase() === normMob)
@@ -6650,7 +7661,7 @@ app.get('/api/admin/global-patients', requireAuth, (req: AuthenticatedRequest, r
 
     const isRevisit =
       Boolean(apt.isRevisit || apt.previousAppointmentId) || patientSameApts.length > 1;
-    const bookedBy = resolveServerAppointmentBookedBy(apt, db.appointments as any[], allHospitals, pat);
+    const bookedBy = resolveServerAppointmentBookedBy(apt, mergedApts as any[], allHospitals, pat);
     const bDate = resolveServerBookingDate(apt, pat);
     const hosp = allHospitals.find((h) => h.id === apt.hospitalId);
 
@@ -6756,63 +7767,55 @@ app.get('/api/admin/global-patients', requireAuth, (req: AuthenticatedRequest, r
   res.json(filtered);
 });
 
-async function syncSalesFollowUpToSupabase(appointment: any, latestEntry?: any) {
-  if (!supabaseAdmin || !appointment?.id) return;
-  try {
-    await supabaseAdmin
-      .from('hms_appointments')
-      .update({
-        follow_up_date: appointment.followUpDate || null,
-        follow_up_time: appointment.followUpTime || null,
-        next_follow_up_date: appointment.nextFollowUpDate || null,
-        next_follow_up_time: appointment.nextFollowUpTime || null,
-        last_follow_up_date: appointment.lastFollowUpDate || null,
-        last_follow_up_time: appointment.lastFollowUpTime || null,
-        follow_up_remarks: appointment.followUpRemarks || null,
-        follow_up_notes: appointment.followUpNotes || null,
-        follow_up_conversation_notes: appointment.followUpConversationNotes || null,
-        follow_up_status: appointment.followUpStatus || 'pending',
-        follow_up_completed_at: appointment.followUpCompletedAt || null,
-        follow_up_completed_by: appointment.followUpCompletedBy || null,
-        follow_up_history: appointment.followUpHistory || [],
-        status_history: appointment.statusHistory || [],
-      })
-      .eq('id', appointment.id);
-  } catch {
-    // Non-blocking fallback when remote table/columns are not yet migrated
-  }
-  if (latestEntry?.id) {
+async function syncSalesFollowUpToSupabase(appointment: any, latestEntry?: any, reqHeaders?: any): Promise<{ error: any | null }> {
+  const aptSync = await syncAppointmentToSupabase(appointment, reqHeaders);
+  const { dataClient, adminClient } = resolveSupabaseTargetClients(reqHeaders);
+  const client = adminClient || dataClient;
+  if (client && latestEntry?.id && appointment?.id) {
     try {
       const rawSfuId = String(latestEntry.id).trim();
       const cleanSfuId = rawSfuId.startsWith('sfu-') ? rawSfuId.slice(4) : rawSfuId;
       const validSfuId = isValidUuid(cleanSfuId) ? cleanSfuId : (isValidUuid(rawSfuId) ? rawSfuId : null);
-      if (validSfuId) {
-        await supabaseAdmin.from('hms_sales_followups').upsert(
-          {
-            id: validSfuId,
-            appointment_id: appointment.id,
-            patient_id: appointment.patientId,
-            hospital_id: appointment.hospitalId,
+      if (validSfuId && isValidUuid(appointment.hospitalId) && isValidUuid(appointment.id)) {
+        const combinedNotes = [latestEntry.remarks, latestEntry.conversationNotes]
+          .map((s) => String(s || '').trim())
+          .filter(Boolean)
+          .join(' | ');
+        const sfuPayload: any = {
+          id: validSfuId,
+          hospital_id: appointment.hospitalId,
+          appointment_id: appointment.id,
           follow_up_date: latestEntry.followUpDate || null,
           follow_up_time: latestEntry.followUpTime || null,
-          remarks: latestEntry.remarks || '',
-          conversation_notes: latestEntry.conversationNotes || '',
           next_follow_up_date: latestEntry.nextFollowUpDate || null,
           next_follow_up_time: latestEntry.nextFollowUpTime || null,
+          notes: combinedNotes || '',
           status: latestEntry.status || 'pending',
           completed_at: latestEntry.completedAt || null,
           completed_by: latestEntry.completedBy || null,
-          created_by: latestEntry.createdBy || '',
-          created_by_user_id: latestEntry.createdByUserId || null,
-          updated_at: latestEntry.updatedAt || latestEntry.createdAt,
-        },
-        { onConflict: 'id' }
-      );
+          created_at: latestEntry.createdAt || new Date().toISOString(),
+        };
+        if (isValidUuid(latestEntry.createdByUserId)) {
+          sfuPayload.created_by_user_id = latestEntry.createdByUserId;
+        }
+        let sfuRes = await client
+          .schema('public')
+          .from('hms_sales_followups')
+          .upsert(sfuPayload, { onConflict: 'id' });
+        if (sfuRes.error && String(sfuRes.error.code || '') === '23503') {
+          const stripped = { ...sfuPayload };
+          delete stripped.created_by_user_id;
+          await client
+            .schema('public')
+            .from('hms_sales_followups')
+            .upsert(stripped, { onConflict: 'id' });
+        }
       }
     } catch {
       // Non-blocking when optional followups table is not provisioned remotely
     }
   }
+  return aptSync;
 }
 
 function isValidIsoDateString(value: string): boolean {
@@ -6820,12 +7823,16 @@ function isValidIsoDateString(value: string): boolean {
 }
 
 // Unified Role-Scoped Pending Follow-Ups API (Front Desk, Hospital Admin, Sales, Master Admin)
-app.get('/api/follow-ups/pending', requireAuth, (req: AuthenticatedRequest, res) => {
+app.get('/api/follow-ups/pending', requireAuth, async (req: AuthenticatedRequest, res) => {
   const user = req.authUser!;
   const now = new Date();
   const todayDate = getLocalIsoDate(now);
-  const hospitalMap = new Map((db.hospitals as any[]).map((h) => [h.id, h.name]));
-  const visibleApts = (db.appointments as any[]).filter((a) => canUserAccessAppointment(user, a));
+  const [mergedApts, mergedHospitals] = await Promise.all([
+    loadMergedAppointments(req.headers),
+    loadMergedHospitals(req.headers),
+  ]);
+  const hospitalMap = new Map((mergedHospitals as any[]).map((h) => [h.id, h.name]));
+  const visibleApts = (mergedApts as any[]).filter((a) => canUserAccessAppointment(user, a));
 
   const enrich = (apt: any) => ({
     ...apt,
@@ -6888,6 +7895,10 @@ app.get('/api/follow-ups/pending', requireAuth, (req: AuthenticatedRequest, res)
 app.post('/api/follow-ups/:appointmentId/complete', requireAuth, async (req: AuthenticatedRequest, res) => {
   const user = req.authUser!;
   const { appointmentId } = req.params;
+  await Promise.all([
+    loadMergedAppointments(req.headers),
+    loadMergedHospitals(req.headers),
+  ]);
   const aptIndex = (db.appointments as any[]).findIndex((a) => a.id === appointmentId);
   if (aptIndex === -1) {
     return res.status(404).json({ error: 'Appointment record not found.' });
@@ -6984,10 +7995,12 @@ app.post('/api/follow-ups/:appointmentId/complete', requireAuth, async (req: Aut
     statusHistory: prevStatusHistory,
   };
 
+  const syncRes = await syncSalesFollowUpToSupabase(updated, latestEntry, req.headers);
+  if (syncRes.error) {
+    return res.status(500).json({ error: `Could not complete follow-up in database: ${String(syncRes.error.message || syncRes.error)}` });
+  }
   (db.appointments as any[])[aptIndex] = updated;
   saveDb();
-  await syncAppointmentStatusToSupabase(updated);
-  await syncSalesFollowUpToSupabase(updated, latestEntry);
   res.json(updated);
 });
 
@@ -6995,6 +8008,10 @@ app.post('/api/follow-ups/:appointmentId/complete', requireAuth, async (req: Aut
 app.post('/api/follow-ups/:appointmentId/rnr', requireAuth, async (req: AuthenticatedRequest, res) => {
   const user = req.authUser!;
   const { appointmentId } = req.params;
+  await Promise.all([
+    loadMergedAppointments(req.headers),
+    loadMergedHospitals(req.headers),
+  ]);
   const aptIndex = (db.appointments as any[]).findIndex((a) => a.id === appointmentId);
   if (aptIndex === -1) {
     return res.status(404).json({ error: 'Appointment record not found.' });
@@ -7071,10 +8088,12 @@ app.post('/api/follow-ups/:appointmentId/rnr', requireAuth, async (req: Authenti
     statusHistory: prevStatusHistory,
   };
 
+  const syncRes = await syncSalesFollowUpToSupabase(updated, rnrEntry, req.headers);
+  if (syncRes.error) {
+    return res.status(500).json({ error: `Could not update RNR status in database: ${String(syncRes.error.message || syncRes.error)}` });
+  }
   (db.appointments as any[])[aptIndex] = updated;
   saveDb();
-  await syncAppointmentStatusToSupabase(updated);
-  await syncSalesFollowUpToSupabase(updated, rnrEntry);
   res.json(updated);
 });
 
@@ -7082,6 +8101,10 @@ app.post('/api/follow-ups/:appointmentId/rnr', requireAuth, async (req: Authenti
 app.post('/api/follow-ups/:appointmentId/reschedule', requireAuth, async (req: AuthenticatedRequest, res) => {
   const user = req.authUser!;
   const { appointmentId } = req.params;
+  await Promise.all([
+    loadMergedAppointments(req.headers),
+    loadMergedHospitals(req.headers),
+  ]);
   const aptIndex = (db.appointments as any[]).findIndex((a) => a.id === appointmentId);
   if (aptIndex === -1) {
     return res.status(404).json({ error: 'Appointment record not found.' });
@@ -7172,22 +8195,25 @@ app.post('/api/follow-ups/:appointmentId/reschedule', requireAuth, async (req: A
     statusHistory: prevStatusHistory,
   };
 
+  const syncRes = await syncSalesFollowUpToSupabase(updated, newEntry, req.headers);
+  if (syncRes.error) {
+    return res.status(500).json({ error: `Could not reschedule follow-up in database: ${String(syncRes.error.message || syncRes.error)}` });
+  }
   (db.appointments as any[])[aptIndex] = updated;
   saveDb();
-  await syncAppointmentStatusToSupabase(updated);
-  await syncSalesFollowUpToSupabase(updated, newEntry);
   res.json(updated);
 });
 
 // Sales Pending Follow-Ups: list + summary scoped strictly to authenticated salesperson (or Admin)
-app.get('/api/sales/follow-ups', requireAuth, (req: AuthenticatedRequest, res) => {
+app.get('/api/sales/follow-ups', requireAuth, async (req: AuthenticatedRequest, res) => {
   const user = req.authUser!;
   if (user.role !== 'sales' && user.role !== 'admin') {
     return res.status(403).json({ error: 'Access denied to Sales Pending Follow-Ups.' });
   }
   const now = new Date();
   const todayDate = getLocalIsoDate(now);
-  const visibleApts = (db.appointments as any[]).filter((a) => canUserAccessAppointment(user, a));
+  const mergedApts = await loadMergedAppointments(req.headers);
+  const visibleApts = (mergedApts as any[]).filter((a) => canUserAccessAppointment(user, a));
   const pendingList = getSalesPendingFollowUpAppointments(visibleApts, todayDate, now);
   const summary = computeSalesFollowUpSummary(visibleApts, todayDate, now);
   res.json({
@@ -7204,6 +8230,7 @@ app.post('/api/sales/follow-ups/:appointmentId', requireAuth, async (req: Authen
     return res.status(403).json({ error: 'Only authorized Sales or Admin accounts can log follow-ups.' });
   }
   const { appointmentId } = req.params;
+  await loadMergedAppointments(req.headers);
   const aptIndex = (db.appointments as any[]).findIndex((a) => a.id === appointmentId);
   if (aptIndex === -1) {
     return res.status(404).json({ error: 'Appointment record not found.' });
@@ -7297,9 +8324,12 @@ app.post('/api/sales/follow-ups/:appointmentId', requireAuth, async (req: Authen
     statusHistory: prevStatusHistory,
   };
 
+  const syncRes = await syncSalesFollowUpToSupabase(updated, entry, req.headers);
+  if (syncRes.error) {
+    return res.status(500).json({ error: `Could not save follow-up in database: ${String(syncRes.error.message || syncRes.error)}` });
+  }
   (db.appointments as any[])[aptIndex] = updated;
   saveDb();
-  await syncSalesFollowUpToSupabase(updated, entry);
   res.json(updated);
 });
 
@@ -7310,6 +8340,7 @@ app.put('/api/sales/follow-ups/:appointmentId', requireAuth, async (req: Authent
     return res.status(403).json({ error: 'Only authorized Sales or Admin accounts can edit follow-ups.' });
   }
   const { appointmentId } = req.params;
+  await loadMergedAppointments(req.headers);
   const aptIndex = (db.appointments as any[]).findIndex((a) => a.id === appointmentId);
   if (aptIndex === -1) {
     return res.status(404).json({ error: 'Appointment record not found.' });
@@ -7426,9 +8457,12 @@ app.put('/api/sales/follow-ups/:appointmentId', requireAuth, async (req: Authent
     statusHistory: prevStatusHistory,
   };
 
+  const syncRes = await syncSalesFollowUpToSupabase(updated, updatedEntry, req.headers);
+  if (syncRes.error) {
+    return res.status(500).json({ error: `Could not update follow-up in database: ${String(syncRes.error.message || syncRes.error)}` });
+  }
   (db.appointments as any[])[aptIndex] = updated;
   saveDb();
-  await syncSalesFollowUpToSupabase(updated, updatedEntry);
   res.json(updated);
 });
 
@@ -7439,6 +8473,7 @@ app.post('/api/sales/follow-ups/:appointmentId/complete', requireAuth, async (re
     return res.status(403).json({ error: 'Only authorized Sales or Admin accounts can complete follow-ups.' });
   }
   const { appointmentId } = req.params;
+  await loadMergedAppointments(req.headers);
   const aptIndex = (db.appointments as any[]).findIndex((a) => a.id === appointmentId);
   if (aptIndex === -1) {
     return res.status(404).json({ error: 'Appointment record not found.' });
@@ -7532,21 +8567,29 @@ app.post('/api/sales/follow-ups/:appointmentId/complete', requireAuth, async (re
     statusHistory: prevStatusHistory,
   };
 
+  const syncRes = await syncSalesFollowUpToSupabase(updated, latestEntry, req.headers);
+  if (syncRes.error) {
+    return res.status(500).json({ error: `Could not complete follow-up in database: ${String(syncRes.error.message || syncRes.error)}` });
+  }
   (db.appointments as any[])[aptIndex] = updated;
   saveDb();
-  await syncSalesFollowUpToSupabase(updated, latestEntry);
   res.json(updated);
 });
 
 // Stats endpoint
-app.get('/api/stats', requireAuth, (req: AuthenticatedRequest, res) => {
+app.get('/api/stats', requireAuth, async (req: AuthenticatedRequest, res) => {
   const user = req.authUser!;
   const { hospitalId } = req.query;
   if (isHospitalScopedRole(user.role) && hospitalId && String(hospitalId) !== user.hospitalId) {
     return res.status(403).json({ error: 'Cannot query stats for another hospital.' });
   }
 
-  let apts = (db.appointments as any[]).filter((a) => canUserAccessAppointment(user, a));
+  const [mergedApts, mergedHospitals] = await Promise.all([
+    loadMergedAppointments(req.headers),
+    loadMergedHospitals(req.headers),
+  ]);
+
+  let apts = (mergedApts as any[]).filter((a) => canUserAccessAppointment(user, a));
   if (hospitalId && !isHospitalScopedRole(user.role)) {
     apts = apts.filter(a => a.hospitalId === hospitalId);
   }
@@ -7558,7 +8601,7 @@ app.get('/api/stats', requireAuth, (req: AuthenticatedRequest, res) => {
   ).length;
 
   const stats = {
-    totalHospitals: isHospitalScopedRole(user.role) ? 1 : db.hospitals.length,
+    totalHospitals: isHospitalScopedRole(user.role) ? 1 : mergedHospitals.length,
     totalAppointments: apts.length,
     todaysAppointments: todayApts.length,
     scheduled: apts.filter(a => a.status === 'Scheduled').length,
@@ -7587,81 +8630,6 @@ app.get('/api/stats', requireAuth, (req: AuthenticatedRequest, res) => {
   res.json(stats);
 });
 
-function mapSupabaseAppointmentRow(row: any): any {
-  if (!row || typeof row !== 'object') return row;
-  return {
-    id: row.id,
-    hospitalId: row.hospital_id ?? row.hospitalId ?? '',
-    patientId: row.patient_id ?? row.patientId ?? '',
-    patientName: row.patient_name ?? row.patientName ?? '',
-    patientMobile: row.patient_mobile ?? row.patientMobile ?? '',
-    age: row.age ?? null,
-    gender: row.gender ?? '',
-    department: row.department ?? '',
-    doctorName: row.doctor_name ?? row.doctorName ?? '',
-    appointmentDate: row.appointment_date ?? row.appointmentDate ?? '',
-    appointmentTime: row.appointment_time ?? row.appointmentTime ?? '',
-    bookingSource: row.booking_source ?? row.bookingSource ?? '',
-    sourceDetails: row.source_details ?? row.sourceDetails ?? '',
-    status: row.status ?? 'Scheduled',
-    confirmationStatus: row.confirmation_status ?? row.confirmationStatus ?? 'Pending Confirmation',
-    confirmationTimestamp: row.confirmation_timestamp ?? row.confirmationTimestamp ?? '',
-    confirmedBy: row.confirmed_by ?? row.confirmedBy ?? '',
-    confirmationNotes: row.confirmation_notes ?? row.confirmationNotes ?? '',
-    chiefComplaint: row.chief_complaint ?? row.chiefComplaint ?? '',
-    remarks: row.remarks ?? '',
-    followUpDate: row.follow_up_date ?? row.followUpDate ?? '',
-    followUpTime: row.follow_up_time ?? row.followUpTime ?? '',
-    nextFollowUpDate: row.next_follow_up_date ?? row.nextFollowUpDate ?? '',
-    nextFollowUpTime: row.next_follow_up_time ?? row.nextFollowUpTime ?? '',
-    lastFollowUpDate: row.last_follow_up_date ?? row.lastFollowUpDate ?? '',
-    lastFollowUpTime: row.last_follow_up_time ?? row.lastFollowUpTime ?? '',
-    followUpRemarks: row.follow_up_remarks ?? row.followUpRemarks ?? '',
-    followUpNotes: row.follow_up_notes ?? row.followUpNotes ?? '',
-    followUpConversationNotes: row.follow_up_conversation_notes ?? row.followUpConversationNotes ?? '',
-    followUpStatus: row.follow_up_status ?? row.followUpStatus ?? undefined,
-    followUpCompletedAt: row.follow_up_completed_at ?? row.followUpCompletedAt ?? '',
-    followUpCompletedBy: row.follow_up_completed_by ?? row.followUpCompletedBy ?? '',
-    followUpHistory: Array.isArray(row.follow_up_history)
-      ? row.follow_up_history
-      : Array.isArray(row.followUpHistory)
-        ? row.followUpHistory
-        : [],
-    surgeryDate: row.surgery_date ?? row.surgeryDate ?? '',
-    surgeryName: row.surgery_name ?? row.surgeryName ?? '',
-    surgeonName: row.surgeon_name ?? row.surgeonName ?? '',
-    surgeryBudget: row.surgery_budget ?? row.surgeryBudget ?? null,
-    packageAmount: row.package_amount ?? row.packageAmount ?? null,
-    packageRemarks: row.package_remarks ?? row.packageRemarks ?? '',
-    finalSurgeryAmount: row.final_surgery_amount ?? row.finalSurgeryAmount ?? null,
-    cancellationReason: row.cancellation_reason ?? row.cancellationReason ?? '',
-    leadStatus: row.lead_status ?? row.leadStatus ?? 'Open',
-    leadClosedAt: row.lead_closed_at ?? row.leadClosedAt ?? '',
-    leadClosedBy: row.lead_closed_by ?? row.leadClosedBy ?? '',
-    isRevisit: row.is_revisit ?? row.isRevisit ?? false,
-    previousAppointmentId: row.previous_appointment_id ?? row.previousAppointmentId ?? undefined,
-    registrationCompleted: row.registration_completed ?? row.registrationCompleted ?? false,
-    registeredAt: row.registered_at ?? row.registeredAt ?? '',
-    registeredBy: row.registered_by ?? row.registeredBy ?? '',
-    arrivalDate: row.arrival_date ?? row.arrivalDate ?? '',
-    arrivedAt: row.arrived_at ?? row.arrivedAt ?? '',
-    bookedBy: row.booked_by ?? row.bookedBy ?? '',
-    bookedByUserId: row.booked_by_user_id ?? row.bookedByUserId ?? '',
-    bookedByRole: row.booked_by_role ?? row.bookedByRole ?? '',
-    originalBookedBy: row.original_booked_by ?? row.originalBookedBy ?? '',
-    originalBookedByUserId: row.original_booked_by_user_id ?? row.originalBookedByUserId ?? '',
-    salespersonName: row.salesperson_name ?? row.salespersonName ?? '',
-    salesPersonName: row.sales_person_name ?? row.salesPersonName ?? '',
-    bookingDate: row.booking_date ?? row.bookingDate ?? '',
-    statusHistory: Array.isArray(row.status_history)
-      ? row.status_history
-      : Array.isArray(row.statusHistory)
-        ? row.statusHistory
-        : [],
-    createdAt: row.created_at ?? row.createdAt ?? '',
-  };
-}
-
 // Reports export & interactive popup data (Supabase-first when configured, local store fallback)
 app.get('/api/reports', requireAuth, requireRoles(['admin', 'hospital_admin']), async (req: AuthenticatedRequest, res) => {
   const user = req.authUser!;
@@ -7676,42 +8644,7 @@ app.get('/api/reports', requireAuth, requireRoles(['admin', 'hospital_admin']), 
   const start = typeof startDate === 'string' ? startDate.trim() : '';
   const end = typeof endDate === 'string' ? endDate.trim() : '';
 
-  let sourceAppointments: any[] = Array.isArray(db.appointments) ? [...db.appointments] : [];
-
-  if (supabaseAdmin) {
-    try {
-      let query = supabaseAdmin.from('hms_appointments').select('*');
-      if (effectiveHospitalId) {
-        query = query.eq('hospital_id', effectiveHospitalId);
-      }
-      if (start) {
-        query = query.gte('appointment_date', start);
-      }
-      if (end) {
-        query = query.lte('appointment_date', end);
-      }
-      const { data, error } = await query;
-      if (!error && Array.isArray(data) && data.length > 0) {
-        const localById = new Map(sourceAppointments.map((a) => [a.id, a]));
-        const merged = data.map((row: any) => {
-          const mapped = mapSupabaseAppointmentRow(row);
-          const localMatch = localById.get(mapped.id);
-          return localMatch ? { ...localMatch, ...mapped } : mapped;
-        });
-        const mergedIds = new Set(merged.map((a: any) => a.id));
-        for (const localApt of sourceAppointments) {
-          if (!mergedIds.has(localApt.id)) {
-            merged.push(localApt);
-          }
-        }
-        sourceAppointments = merged;
-      }
-    } catch {
-      // Non-blocking fallback to in-memory/JSON datastore
-    }
-  }
-
-  let apts = sourceAppointments;
+  let apts: any[] = await loadMergedAppointments(req.headers);
   if (effectiveHospitalId) {
     apts = apts.filter((a) => a.hospitalId === effectiveHospitalId);
   }
