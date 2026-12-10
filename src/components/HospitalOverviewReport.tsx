@@ -55,6 +55,7 @@ interface HospitalOverviewReportProps {
   onChangeTab?: (tab: HospitalTab) => void;
   onOpenBooking?: () => void;
   onViewAppointmentDetails?: (apt: Appointment) => void;
+  onAddPatientNote?: (apt: Appointment) => void;
 }
 
 export const HospitalOverviewReport: React.FC<HospitalOverviewReportProps> = ({
@@ -70,6 +71,7 @@ export const HospitalOverviewReport: React.FC<HospitalOverviewReportProps> = ({
   onChangeTab,
   onOpenBooking,
   onViewAppointmentDetails,
+  onAddPatientNote,
 }) => {
   const [overviewStartDate, setOverviewStartDate] = useState('');
   const [overviewEndDate, setOverviewEndDate] = useState('');
@@ -704,6 +706,7 @@ export const HospitalOverviewReport: React.FC<HospitalOverviewReportProps> = ({
           activeDateRangeLabel={activeDateRangeLabel}
           onClose={() => setActiveSourceModal(null)}
           onViewDetails={onViewAppointmentDetails}
+          onAddPatientNote={onAddPatientNote}
         />
 
         {/* Treatment-Wise Report Section */}
@@ -933,6 +936,7 @@ export const HospitalOverviewReport: React.FC<HospitalOverviewReportProps> = ({
           activeDateRangeLabel={activeDateRangeLabel}
           onClose={() => setActiveTreatmentModal(null)}
           onViewDetails={onViewAppointmentDetails}
+          onAddPatientNote={onAddPatientNote}
         />
       </div>
 
@@ -951,6 +955,7 @@ export const HospitalOverviewReport: React.FC<HospitalOverviewReportProps> = ({
         activeDateRangeLabel={activeDateRangeLabel}
         onClose={() => setSelectedOverviewCard(null)}
         onViewDetails={onViewAppointmentDetails}
+        onAddPatientNote={onAddPatientNote}
       />
     </div>
   );

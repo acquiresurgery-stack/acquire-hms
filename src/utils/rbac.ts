@@ -24,7 +24,7 @@ export const ROLE_LABELS: Record<UserRole, string> = {
 export const ROLE_DESCRIPTIONS: Record<UserRole, string> = {
   admin: 'Full access to all Admin Dashboard modules, hospitals, users, and permissions.',
   sales:
-    'Restricted Sales Workspace: Appointments and Pending Follow-Ups views for own bookings, revisits, and follow-up tracking.',
+    'Restricted Sales Workspace: Hospital Directory, Appointments, and stage-wise Follow-Up sections (Package Follow-up, Surgery Recommended Follow-up, Follow-up) for own bookings and follow-up tracking.',
   front_desk:
     'Restricted Hospital Dashboard: Appointments, Arrived Patients, and Patient Registry for assigned hospital.',
   hospital_admin:
@@ -37,6 +37,9 @@ export const ALL_ADMIN_TABS: AdminTab[] = [
   'hospital-directory',
   'appointments',
   'pending-followups',
+  'package-followup',
+  'surgery-recommended-followup',
+  'followup',
   'arrived-patients',
   'global-patient-registry',
   'patients',
@@ -70,7 +73,9 @@ export const HOSPITAL_ADMIN_ALLOWED_HOSPITAL_TABS: HospitalTab[] = [
 export const SALES_ALLOWED_ADMIN_TABS: AdminTab[] = [
   'hospital-directory',
   'appointments',
-  'pending-followups',
+  'package-followup',
+  'surgery-recommended-followup',
+  'followup',
 ];
 
 export const FRONT_DESK_ALLOWED_HOSPITAL_TABS: HospitalTab[] = [

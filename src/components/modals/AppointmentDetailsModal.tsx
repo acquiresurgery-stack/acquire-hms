@@ -656,6 +656,14 @@ export const AppointmentDetailsModal: React.FC<AppointmentDetailsModalProps> = (
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs bg-slate-50 rounded-lg p-3 border border-slate-200/70">
+                  {activeAppointment?.followUpType && (
+                    <div className="sm:col-span-2">
+                      <span className="text-slate-500 block">Follow-Up Category</span>
+                      <span className="font-semibold text-indigo-800">
+                        {activeAppointment.followUpType}
+                      </span>
+                    </div>
+                  )}
                   <div>
                     <span className="text-slate-500 block">Last Follow-Up Date</span>
                     <span className="font-medium text-slate-900 tabular-nums">

@@ -14,6 +14,7 @@ import {
   RotateCcw,
   X,
   Pencil,
+  StickyNote,
 } from 'lucide-react';
 import type {
   Appointment,
@@ -74,6 +75,7 @@ interface AppointmentTableProps {
   onScheduleRevisit?: (apt: Appointment) => void;
   onExportCSV: (filtered: Appointment[]) => void;
   onBookNew: () => void;
+  onAddPatientNote?: (apt: Appointment) => void;
   viewerRole?: string;
 }
 
@@ -98,6 +100,7 @@ export const AppointmentTable: React.FC<AppointmentTableProps> = ({
   onEditAppointment,
   onViewPatientHistory,
   onQuickArrival,
+  onAddPatientNote,
   onCancelAppointment,
   onRescheduleAppointment,
   onMarkNotArrived,
@@ -785,6 +788,61 @@ export const AppointmentTable: React.FC<AppointmentTableProps> = ({
                                 onClick={() => onQuickArrival(apt)}
                               />
                             )}
+                            <ActionMenu
+                              ariaLabel={`More actions for ${apt.patientName}`}
+                              items={[
+                                onAddPatientNote && {
+                                  label: 'Add Note',
+                                  icon: StickyNote,
+                                  onClick: () => onAddPatientNote(apt),
+                                },
+                                (canRegisterArrival &&
+                                  actualStatus !== 'Arrived' &&
+                                  !apt.registrationCompleted) && {
+                                  label: 'Mark Arrived',
+                                  icon: UserCheck,
+                                  onClick: () => onQuickArrival(apt),
+                                },
+                                (onEditAppointment &&
+                                  (!canEditAppointment || canEditAppointment(apt))) && {
+                                  label: 'Edit Record',
+                                  icon: Pencil,
+                                  onClick: () => onEditAppointment(apt),
+                                },
+                                {
+                                  label: 'Update Status',
+                                  icon: RefreshCw,
+                                  onClick: () => onUpdateStatus(apt),
+                                },
+                                {
+                                  label: 'View Patient History',
+                                  icon: History,
+                                  onClick: () => onViewPatientHistory(apt),
+                                },
+                                onScheduleRevisit && {
+                                  label: 'Schedule Revisit',
+                                  icon: RotateCcw,
+                                  onClick: () => onScheduleRevisit(apt),
+                                },
+                                ((apt.status === 'Scheduled' || apt.status === 'Revisit') &&
+                                  Boolean(onRescheduleAppointment)) && {
+                                  label: 'Reschedule',
+                                  icon: CalendarClock,
+                                  onClick: () => onRescheduleAppointment!(apt),
+                                },
+                                {
+                                  label: 'Print Slip',
+                                  icon: Printer,
+                                  onClick: () => onViewDetails(apt),
+                                },
+                                (apt.status !== 'Cancelled' && apt.status !== 'Not Arrived') && {
+                                  label: 'Cancel Appointment',
+                                  icon: XCircle,
+                                  variant: 'danger' as const,
+                                  onClick: () => onCancelAppointment(apt),
+                                },
+                              ].filter(Boolean) as any[]}
+                            />
                           </>
                         ) : (
                           <>
@@ -814,6 +872,11 @@ export const AppointmentTable: React.FC<AppointmentTableProps> = ({
                             <ActionMenu
                               ariaLabel={`More actions for ${apt.patientName}`}
                               items={[
+                                onAddPatientNote && {
+                                  label: 'Add Note',
+                                  icon: StickyNote,
+                                  onClick: () => onAddPatientNote(apt),
+                                },
                                 (canRegisterArrival &&
                                   actualStatus !== 'Arrived' &&
                                   !apt.registrationCompleted) && {

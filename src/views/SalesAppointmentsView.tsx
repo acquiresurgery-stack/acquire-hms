@@ -13,6 +13,7 @@ import {
   Building2,
   Check,
   PlusCircle,
+  StickyNote,
 } from 'lucide-react';
 import type {
   Appointment,
@@ -74,6 +75,7 @@ interface SalesAppointmentsViewProps {
   onUpdateStatus: (apt: Appointment) => void;
   onCancelAppointment: (apt: Appointment) => void;
   onAddFollowUp?: (apt: Appointment) => void;
+  onAddPatientNote?: (apt: Appointment) => void;
 }
 
 export const SalesAppointmentsView: React.FC<SalesAppointmentsViewProps> = ({
@@ -91,6 +93,7 @@ export const SalesAppointmentsView: React.FC<SalesAppointmentsViewProps> = ({
   onUpdateStatus,
   onCancelAppointment,
   onAddFollowUp,
+  onAddPatientNote,
 }) => {
   const [now, setNow] = useState<Date>(() => new Date());
   React.useEffect(() => {
@@ -717,6 +720,15 @@ export const SalesAppointmentsView: React.FC<SalesAppointmentsViewProps> = ({
                         <ActionMenu
                           ariaLabel={`More actions for ${apt.patientName}`}
                           items={[
+                            ...(onAddPatientNote
+                              ? [
+                                  {
+                                    label: 'Add Note',
+                                    icon: StickyNote,
+                                    onClick: () => onAddPatientNote(apt),
+                                  },
+                                ]
+                              : []),
                             {
                               label: 'View Patient History',
                               icon: History,
@@ -865,6 +877,15 @@ export const SalesAppointmentsView: React.FC<SalesAppointmentsViewProps> = ({
                 </div>
 
                 <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                  {onAddPatientNote && (
+                    <button
+                      type="button"
+                      onClick={() => onAddPatientNote(apt)}
+                      className="px-2.5 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-lg"
+                    >
+                      Add Note
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => onViewDetails(apt)}

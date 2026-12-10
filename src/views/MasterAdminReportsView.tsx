@@ -29,6 +29,7 @@ interface MasterAdminReportsViewProps {
   onExportCSV: (filtered: Appointment[]) => void;
   onRefreshData?: () => Promise<void> | void;
   onViewAppointmentDetails: (apt: Appointment) => void;
+  onAddPatientNote?: (apt: Appointment) => void;
 }
 
 export const MasterAdminReportsView: React.FC<MasterAdminReportsViewProps> = ({
@@ -42,6 +43,7 @@ export const MasterAdminReportsView: React.FC<MasterAdminReportsViewProps> = ({
   onExportCSV,
   onRefreshData,
   onViewAppointmentDetails,
+  onAddPatientNote,
 }) => {
   const [selectedHospitalId, setSelectedHospitalId] = useState<string | null>(null);
   const [selectorOpen, setSelectorOpen] = useState<boolean>(true);
@@ -319,6 +321,7 @@ export const MasterAdminReportsView: React.FC<MasterAdminReportsViewProps> = ({
             currentUserRole={currentUser.role}
             showBanner={false}
             onViewAppointmentDetails={onViewAppointmentDetails}
+            onAddPatientNote={onAddPatientNote}
           />
 
           {/* Selected Hospital Total Revenue, Workflow Stage Reports & Volume Breakdown */}
@@ -334,6 +337,7 @@ export const MasterAdminReportsView: React.FC<MasterAdminReportsViewProps> = ({
             onExportCSV={onExportCSV}
             onRefreshData={handleRefreshHospitalReport}
             onViewDetails={onViewAppointmentDetails}
+            onAddPatientNote={onAddPatientNote}
           />
         </div>
       )}

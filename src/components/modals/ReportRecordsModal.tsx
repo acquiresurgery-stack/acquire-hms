@@ -6,6 +6,8 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  StickyNote,
+  Eye,
   X,
 } from 'lucide-react';
 import type { Appointment, Hospital, Patient, UserRole } from '../../types/hms';
@@ -28,6 +30,7 @@ import { Pagination } from '../Pagination';
 import { SearchableSelect } from '../SearchableSelect';
 import { UnifiedFilterPanel } from '../UnifiedFilterPanel';
 import { VisitTypeBadge } from '../VisitTypeBadge';
+import { ActionMenu } from '../ActionMenu';
 
 export interface ReportInitialFilters {
   hospitalFilter?: string;
@@ -50,6 +53,7 @@ interface ReportRecordsModalProps {
   onClose: () => void;
   onRefreshData?: () => Promise<void> | void;
   onViewDetails?: (apt: Appointment) => void;
+  onAddPatientNote?: (apt: Appointment) => void;
 }
 
 export const ReportRecordsModal: React.FC<ReportRecordsModalProps> = ({
@@ -65,6 +69,7 @@ export const ReportRecordsModal: React.FC<ReportRecordsModalProps> = ({
   onClose,
   onRefreshData,
   onViewDetails,
+  onAddPatientNote,
 }) => {
   const [liveAppointments, setLiveAppointments] = useState<Appointment[] | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -568,20 +573,23 @@ export const ReportRecordsModal: React.FC<ReportRecordsModalProps> = ({
                   <th className="py-3.5 px-4 sm:px-5 text-right whitespace-nowrap">
                     Surgery Amount
                   </th>
+                  {onAddPatientNote && (
+                    <th className="py-3.5 px-4 text-right whitespace-nowrap w-[80px]">Actions</th>
+                  )}
                 </tr>
               </thead>
               <tbody className="text-[13px]">
                 {isRefreshing && pagination.items.length === 0 ? (
                   Array.from({ length: 4 }).map((_, idx) => (
                     <tr key={`skeleton-${idx}`}>
-                      <td colSpan={7} className="py-4 px-5">
+                      <td colSpan={onAddPatientNote ? 8 : 7} className="py-4 px-5">
                         <div className="h-5 bg-slate-100 rounded animate-pulse w-full" />
                       </td>
                     </tr>
                   ))
                 ) : pagination.items.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="py-14 px-6 text-center">
+                    <td colSpan={onAddPatientNote ? 8 : 7} className="py-14 px-6 text-center">
                       <div className="max-w-sm mx-auto space-y-2">
                         <p className="font-display text-sm font-bold text-slate-800">
                           No matching records in {cardDef.title}
@@ -695,6 +703,32 @@ export const ReportRecordsModal: React.FC<ReportRecordsModalProps> = ({
                             <span className="text-slate-400">—</span>
                           )}
                         </td>
+                        {onAddPatientNote && (
+                          <td
+                            className="py-3.5 px-4 align-middle text-right whitespace-nowrap"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <ActionMenu
+                              ariaLabel={`More actions for ${apt.patientName}`}
+                              items={[
+                                {
+                                  label: 'Add Note',
+                                  icon: StickyNote,
+                                  onClick: () => onAddPatientNote(apt),
+                                },
+                                ...(onViewDetails
+                                  ? [
+                                      {
+                                        label: 'View Details',
+                                        icon: Eye,
+                                        onClick: () => onViewDetails(apt),
+                                      },
+                                    ]
+                                  : []),
+                              ]}
+                            />
+                          </td>
+                        )}
                       </tr>
                     );
                   })

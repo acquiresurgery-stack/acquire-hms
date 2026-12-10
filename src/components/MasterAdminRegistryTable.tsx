@@ -13,6 +13,7 @@ import {
   Users,
   X,
   RotateCcw,
+  StickyNote,
 } from 'lucide-react';
 import {
   STATUS_LIST,
@@ -39,6 +40,7 @@ import { SearchableSelect } from './SearchableSelect';
 import { UnifiedFilterPanel } from './UnifiedFilterPanel';
 import { FrontDeskFilterControls } from './FrontDeskFilterControls';
 import { IconButtonWithTooltip } from './IconButtonWithTooltip';
+import { ActionMenu } from './ActionMenu';
 
 interface MasterAdminRegistryTableProps {
   mode: 'arrived' | 'global';
@@ -53,6 +55,7 @@ interface MasterAdminRegistryTableProps {
   onUpdateRowStatus?: (row: MasterAdminPatientRow, newStatus: string) => Promise<void> | void;
   onRevisitSchedule?: (row: MasterAdminPatientRow) => void;
   onRevisitArrived?: (row: MasterAdminPatientRow) => void;
+  onAddPatientNote?: (row: MasterAdminPatientRow) => void;
 }
 
 const COLUMNS: Array<{
@@ -85,6 +88,7 @@ export const MasterAdminRegistryTable: React.FC<MasterAdminRegistryTableProps> =
   onUpdateRowStatus,
   onRevisitSchedule,
   onRevisitArrived,
+  onAddPatientNote,
 }) => {
   const todayDate = getLocalIsoDate();
   const isArrivedMode = mode === 'arrived';
@@ -756,6 +760,32 @@ export const MasterAdminRegistryTable: React.FC<MasterAdminRegistryTableProps> =
                           onClick={() => onEditRow(row)}
                         />
                       )}
+                      <ActionMenu
+                        ariaLabel={`More actions for ${row.patientName}`}
+                        items={[
+                          onAddPatientNote && {
+                            label: 'Add Note',
+                            icon: StickyNote,
+                            onClick: () => onAddPatientNote(row),
+                          },
+                          {
+                            label: 'View Details',
+                            icon: Eye,
+                            onClick: () => onViewDetails(row),
+                          },
+                          allowEdit &&
+                            onEditRow && {
+                              label: 'Edit Record',
+                              icon: Pencil,
+                              onClick: () => onEditRow(row),
+                            },
+                          mode === 'global' && {
+                            label: 'Patient Revisit',
+                            icon: RotateCcw,
+                            onClick: () => setRevisitPopupRow(row),
+                          },
+                        ].filter(Boolean) as any[]}
+                      />
                     </div>
                   </td>
                 </tr>
@@ -906,7 +936,17 @@ export const MasterAdminRegistryTable: React.FC<MasterAdminRegistryTableProps> =
                 </div>
               </div>
 
-              <div className="pt-2.5 border-t border-slate-100 flex items-center justify-end gap-2">
+              <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-end gap-2">
+                {onAddPatientNote && (
+                  <button
+                    type="button"
+                    onClick={() => onAddPatientNote(row)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-xs font-semibold text-blue-700 cursor-pointer"
+                  >
+                    <StickyNote className="w-3.5 h-3.5" />
+                    <span>Add Note</span>
+                  </button>
+                )}
                 {mode === 'global' && (
                   <button
                     type="button"

@@ -3,6 +3,8 @@ import { ShieldAlert } from 'lucide-react';
 import type {
   Appointment,
   Doctor,
+  FollowUpRecord,
+  FollowUpStaffOption,
   Hospital,
   HospitalTab,
   Patient,
@@ -37,6 +39,8 @@ interface HospitalDashboardProps {
   doctors: Doctor[];
   patients: Patient[];
   appointments: Appointment[];
+  followUps?: FollowUpRecord[];
+  followUpStaff?: FollowUpStaffOption[];
   stats: Stats;
   loading: boolean;
   onOpenBooking: (initialMobile?: string) => void;
@@ -66,6 +70,11 @@ interface HospitalDashboardProps {
   onOpenDoctorAvailability: (doctor: Doctor) => void;
   onExportCSV: (filtered: Appointment[]) => void;
   onRevisitArrived?: (row: MasterAdminPatientRow) => void;
+  onAddPatientNote?: (payload: {
+    appointment?: Appointment | null;
+    patient?: Patient | null;
+    followUp?: FollowUpRecord | null;
+  }) => void;
 }
 
 export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
@@ -77,6 +86,8 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
   doctors,
   patients,
   appointments,
+  followUps = [],
+  followUpStaff = [],
   loading,
   onOpenBooking,
   onOpenStatusModal,
@@ -101,6 +112,7 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
   onOpenDoctorAvailability,
   onExportCSV,
   onRevisitArrived,
+  onAddPatientNote,
 }) => {
   const hospitalAppointments = useMemo(
     () => appointments.filter((a) => a.hospitalId === hospital.id),
@@ -132,6 +144,9 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
         onChangeTab={onChangeTab}
         onOpenBooking={() => onOpenBooking()}
         onViewAppointmentDetails={onViewAppointmentDetails}
+        onAddPatientNote={
+          onAddPatientNote ? (apt) => onAddPatientNote({ appointment: apt }) : undefined
+        }
       />
     );
   }
@@ -159,11 +174,14 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
   if (activeTab === 'pending-followup') {
     return (
       <PendingFollowUpView
+        followUps={followUps}
+        followUpStaff={followUpStaff}
         appointments={hospitalAppointments}
         allAppointments={appointments}
         hospital={hospital}
         hospitals={hospitals}
         patients={patients}
+        currentUser={currentUser}
         currentUserRole={currentUser.role}
         loading={loading}
         role="hospital"
@@ -173,6 +191,10 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
         onMarkArrived={onQuickArrival}
         onMarkNotArrived={onMarkNotArrived}
         onViewDetails={onViewAppointmentDetails}
+        onViewPatientHistory={onViewPatientHistory}
+        onAddPatientNote={
+          onAddPatientNote ? (rec) => onAddPatientNote({ followUp: rec }) : undefined
+        }
         onSuccess={onRefreshData}
         onNotify={onNotify}
       />
@@ -193,6 +215,11 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
         onViewPatientHistory={(pat) => onViewPatientHistory(pat)}
         onScheduleRevisit={(pat, sourceApt) => onScheduleRevisit(pat, sourceApt)}
         onExportCSV={onExportCSV}
+        onAddPatientNote={
+          onAddPatientNote
+            ? (apt, pat) => onAddPatientNote({ appointment: apt, patient: pat })
+            : undefined
+        }
       />
     );
   }
@@ -209,6 +236,11 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
         onViewAppointmentDetails={(apt) => onViewAppointmentDetails(apt)}
         onScheduleRevisit={(pat, sourceApt) => onScheduleRevisit(pat, sourceApt)}
         onCompleteRegistration={onQuickArrival}
+        onAddPatientNote={
+          onAddPatientNote
+            ? (pat, apt) => onAddPatientNote({ patient: pat, appointment: apt || null })
+            : undefined
+        }
       />
     );
   }
@@ -253,6 +285,9 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
         }}
         onExportCSV={onExportCSV}
         onBookNew={() => onOpenBooking()}
+        onAddPatientNote={
+          onAddPatientNote ? (apt) => onAddPatientNote({ appointment: apt }) : undefined
+        }
       />
     );
   }
@@ -274,6 +309,11 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
           onViewPatientHistory={(pat) => onViewPatientHistory(pat)}
           onScheduleRevisit={(pat, sourceApt) => onScheduleRevisit(pat, sourceApt)}
           onExportCSV={onExportCSV}
+          onAddPatientNote={
+            onAddPatientNote
+              ? (apt, pat) => onAddPatientNote({ appointment: apt, patient: pat })
+              : undefined
+          }
         />
       </div>
     );
@@ -288,6 +328,9 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
         onViewHistory={(pat) => onViewPatientHistory(pat)}
         onBookForPatient={(mobile) => onOpenBooking(mobile)}
         onScheduleRevisit={(pat) => onScheduleRevisit(pat, null)}
+        onAddPatientNote={
+          onAddPatientNote ? (pat) => onAddPatientNote({ patient: pat }) : undefined
+        }
       />
     );
   }
@@ -330,6 +373,11 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
         onOpenStatusModal={onOpenStatusModal}
         onRefreshData={onRefreshData}
         onNotify={onNotify}
+        onAddPatientNote={
+          onAddPatientNote
+            ? (pat, apt) => onAddPatientNote({ patient: pat, appointment: apt })
+            : undefined
+        }
       />
     );
   }
@@ -354,6 +402,11 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
         onRefreshData={onRefreshData}
         onScheduleRevisit={onScheduleRevisit}
         onRevisitArrived={onRevisitArrived}
+        onAddPatientNote={
+          onAddPatientNote
+            ? (pat, apt) => onAddPatientNote({ patient: pat, appointment: apt })
+            : undefined
+        }
       />
     );
   }
@@ -371,6 +424,9 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
         onExportCSV={onExportCSV}
         onRefreshData={onRefreshData}
         onViewDetails={onViewAppointmentDetails}
+        onAddPatientNote={
+          onAddPatientNote ? (apt) => onAddPatientNote({ appointment: apt }) : undefined
+        }
       />
     );
   }

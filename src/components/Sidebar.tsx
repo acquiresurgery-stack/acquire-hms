@@ -12,6 +12,7 @@ export interface SidebarNavItem {
   label: string;
   icon: React.ComponentType<{ className?: string }>;
   badge?: number;
+  badgeTone?: 'red' | 'amber';
   pulseAlert?: boolean;
 }
 
@@ -137,6 +138,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   const Icon = item.icon;
                   const isActive = activeTab === item.id;
                   const hasBadge = typeof item.badge === 'number' && item.badge > 0;
+                  const isRedBadge = item.badgeTone === 'red' && hasBadge;
                   const isPulsing = Boolean(item.pulseAlert && hasBadge);
 
                   return (
@@ -159,6 +161,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             ? 'bg-blue-600 text-white font-semibold shadow-xs'
                             : isPulsing
                             ? 'hms-followup-pulse text-amber-950 font-semibold'
+                            : isRedBadge
+                            ? 'text-slate-800 font-semibold hover:bg-slate-100/80 hover:text-slate-950'
                             : 'text-slate-600 font-medium hover:bg-slate-100/80 hover:text-slate-900'
                         }`}
                       >
@@ -187,11 +191,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             )}
                             <span
                               data-testid={`sidebar-badge-${item.id}`}
-                              className={`px-2 py-0.5 rounded text-[11px] font-bold tabular-nums ${
+                              className={`min-w-[22px] text-center px-2 py-0.5 rounded-md text-[11px] font-bold tabular-nums ${
                                 isActive
-                                  ? isPulsing
-                                    ? 'bg-rose-500 text-white'
+                                  ? isPulsing || isRedBadge
+                                    ? 'bg-red-600 text-white ring-1 ring-white/40'
                                     : 'bg-white/20 text-white'
+                                  : isRedBadge
+                                  ? 'bg-red-600 text-white shadow-xs'
                                   : isPulsing
                                   ? 'bg-rose-600 text-white'
                                   : 'bg-amber-100 text-amber-800 border border-amber-200/80'
@@ -205,7 +211,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           <span
                             data-testid={`sidebar-badge-${item.id}`}
                             className={`absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full text-white text-[10px] font-bold tabular-nums flex items-center justify-center shadow-xs ${
-                              isPulsing ? 'bg-rose-600' : 'bg-amber-600'
+                              isRedBadge
+                                ? 'bg-red-600'
+                                : isPulsing
+                                ? 'bg-rose-600'
+                                : 'bg-amber-600'
                             }`}
                           >
                             {isPulsing && (

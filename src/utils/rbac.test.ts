@@ -65,18 +65,23 @@ test('enforces Role & Permission Matrix across dashboards and tabs', () => {
   assert.deepEqual(getAllowedAdminTabs('admin'), ALL_ADMIN_TABS);
   assert.deepEqual(getAllowedHospitalTabs('admin'), []);
 
-  // Sales (Hospital Directory, Appointments & Pending Follow-Ups sections only)
+  // Sales (Hospital Directory, Appointments & 3 Stage-Wise Follow-Up sections only)
   assert.equal(canAccessAdminDashboard('sales'), true);
   assert.equal(canAccessHospitalDashboard('sales'), false);
   assert.deepEqual(getAllowedAdminTabs('sales'), [
     'hospital-directory',
     'appointments',
-    'pending-followups',
+    'package-followup',
+    'surgery-recommended-followup',
+    'followup',
   ]);
   assert.deepEqual(getAllowedAdminTabs('sales'), SALES_ALLOWED_ADMIN_TABS);
   assert.equal(canAccessAdminTab('sales', 'hospital-directory'), true);
   assert.equal(canAccessAdminTab('sales', 'appointments'), true);
-  assert.equal(canAccessAdminTab('sales', 'pending-followups'), true);
+  assert.equal(canAccessAdminTab('sales', 'package-followup'), true);
+  assert.equal(canAccessAdminTab('sales', 'surgery-recommended-followup'), true);
+  assert.equal(canAccessAdminTab('sales', 'followup'), true);
+  assert.equal(canAccessAdminTab('sales', 'pending-followups'), false);
   assert.equal(canAccessAdminTab('sales', 'arrived-patients'), false);
   assert.equal(canAccessAdminTab('sales', 'global-patient-registry'), false);
   assert.equal(canAccessAdminTab('sales', 'overview'), false);
@@ -183,10 +188,22 @@ test('blocks unauthorized direct URL navigation and resolves permitted redirects
   assert.equal(salesAllowed.denied, false);
   assert.equal(salesAllowed.adminTab, 'appointments');
 
-  const salesFollowUpsAllowed = resolveAuthorizedRoute('sales', '/admin/pending-followups');
-  assert.equal(salesFollowUpsAllowed.denied, false);
-  assert.equal(salesFollowUpsAllowed.adminTab, 'pending-followups');
-  assert.equal(salesFollowUpsAllowed.path, '/admin/pending-followups');
+  const salesLegacyFollowUpsBlocked = resolveAuthorizedRoute('sales', '/admin/pending-followups');
+  assert.equal(salesLegacyFollowUpsBlocked.denied, true);
+  assert.equal(salesLegacyFollowUpsBlocked.path, '/admin/appointments');
+
+  const salesPackageFollowUpsAllowed = resolveAuthorizedRoute('sales', '/admin/package-followup');
+  assert.equal(salesPackageFollowUpsAllowed.denied, false);
+  assert.equal(salesPackageFollowUpsAllowed.adminTab, 'package-followup');
+  assert.equal(salesPackageFollowUpsAllowed.path, '/admin/package-followup');
+
+  const salesRecFollowUpsAllowed = resolveAuthorizedRoute('sales', '/admin/surgery-recommended-followup');
+  assert.equal(salesRecFollowUpsAllowed.denied, false);
+  assert.equal(salesRecFollowUpsAllowed.adminTab, 'surgery-recommended-followup');
+
+  const salesFollowUpAllowed = resolveAuthorizedRoute('sales', '/admin/followup');
+  assert.equal(salesFollowUpAllowed.denied, false);
+  assert.equal(salesFollowUpAllowed.adminTab, 'followup');
 
   const adminFollowUpsDeniedOrHospital = resolveAuthorizedRoute('front_desk', '/admin/pending-followups');
   assert.equal(adminFollowUpsDeniedOrHospital.denied, true);

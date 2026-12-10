@@ -1,10 +1,11 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { AlertCircle, X, IndianRupee } from 'lucide-react';
-import type { Appointment, Hospital, RoleMode } from '../../types/hms';
-import { STATUS_LIST, SURGERY_CANCELLATION_REASONS } from '../../types/hms';
+import type { Appointment, FollowUpType, Hospital, RoleMode } from '../../types/hms';
+import { FOLLOW_UP_TYPES, STATUS_LIST, SURGERY_CANCELLATION_REASONS } from '../../types/hms';
 import {
   getActualAppointmentStatus,
   getLeadStatus,
+  inferFollowUpTypeFromAppointment,
   normalizeFollowUpTime24,
   parseCurrencyInput,
   validateStatusUpdateForm,
@@ -17,6 +18,7 @@ interface StatusModalProps {
   open: boolean;
   appointment: Appointment | null;
   targetStatus?: string | null;
+  allowedStatuses?: string[] | null;
   role: RoleMode;
   selectedHospital: Hospital | null;
   hideArrivedOption?: boolean;
@@ -39,6 +41,7 @@ const FOCUSED_POPUP_STATUSES = new Set([
 
 const EMPTY_STATUS_FORM = {
   status: 'Scheduled',
+  followUpType: 'General Follow-up' as FollowUpType,
   remarks: '',
   followUpDate: '',
   followUpTime: '',
@@ -55,6 +58,7 @@ export const StatusModal: React.FC<StatusModalProps> = ({
   open,
   appointment,
   targetStatus = null,
+  allowedStatuses = null,
   role,
   selectedHospital,
   hideArrivedOption = false,
@@ -69,6 +73,7 @@ export const StatusModal: React.FC<StatusModalProps> = ({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const initializedKeyRef = useRef<string>('');
+  const allowedStatusesKey = Array.isArray(allowedStatuses) ? allowedStatuses.join(',') : '';
 
   useEffect(() => {
     if (!open || !appointment) {
@@ -80,14 +85,19 @@ export const StatusModal: React.FC<StatusModalProps> = ({
       return;
     }
 
-    const initKey = `${appointment.id}::${targetStatus || ''}`;
+    const initKey = `${appointment.id}::${targetStatus || ''}::${allowedStatusesKey}`;
     if (initializedKeyRef.current === initKey) {
       return;
     }
     initializedKeyRef.current = initKey;
 
+    const hasAllowedFilter = Boolean(!targetStatus && allowedStatuses && allowedStatuses.length > 0);
     const rawTarget = targetStatus || getActualAppointmentStatus(appointment);
-    const initialStatus = rawTarget === 'Follow-Up' ? 'Follow Up' : rawTarget;
+    const initialStatus = hasAllowedFilter
+      ? ''
+      : rawTarget === 'Follow-Up'
+        ? 'Follow Up'
+        : rawTarget;
     const existingPkg = appointment.packageAmount ?? appointment.surgeryBudget;
     const rawCancel = (appointment.cancellationReason || '').trim();
     const isKnownCancel =
@@ -95,36 +105,48 @@ export const StatusModal: React.FC<StatusModalProps> = ({
       rawCancel !== 'Other Reason';
     const cleanedOtherReason = rawCancel.replace(/^Other:\s*/i, '').trim();
 
-    let initialRemarks = appointment.remarks || '';
-    if (initialStatus === 'Package Proposal' || initialStatus === 'Surgery Scheduled') {
-      initialRemarks = appointment.packageRemarks || appointment.remarks || '';
-    } else if (initialStatus === 'Surgery Recommended') {
-      initialRemarks = appointment.remarks || '';
-    } else if (initialStatus === 'Follow Up') {
-      initialRemarks =
-        appointment.followUpNotes || appointment.followUpRemarks || '';
+    let initialRemarks = hasAllowedFilter ? '' : appointment.remarks || '';
+    if (!hasAllowedFilter) {
+      if (initialStatus === 'Package Proposal' || initialStatus === 'Surgery Scheduled') {
+        initialRemarks = appointment.packageRemarks || appointment.remarks || '';
+      } else if (initialStatus === 'Surgery Recommended') {
+        initialRemarks = appointment.remarks || '';
+      } else if (initialStatus === 'Follow Up') {
+        initialRemarks =
+          appointment.followUpNotes || appointment.followUpRemarks || '';
+      }
     }
 
     setForm({
       status: initialStatus,
+      followUpType: inferFollowUpTypeFromAppointment({
+        status: initialStatus || rawTarget,
+        followUpType: appointment.followUpType,
+      }),
       remarks: initialRemarks,
-      followUpDate:
-        initialStatus === 'Follow Up'
+      followUpDate: hasAllowedFilter
+        ? ''
+        : initialStatus === 'Follow Up'
           ? appointment.nextFollowUpDate || appointment.followUpDate || ''
           : appointment.followUpDate || '',
-      followUpTime: normalizeFollowUpTime24(
-        appointment.nextFollowUpTime || appointment.followUpTime || ''
-      ),
+      followUpTime: hasAllowedFilter
+        ? ''
+        : normalizeFollowUpTime24(
+            appointment.nextFollowUpTime || appointment.followUpTime || ''
+          ),
       surgeryDate: appointment.surgeryDate || '',
       surgeryName: appointment.surgeryName || '',
       packageAmount: existingPkg != null ? String(existingPkg) : '',
-      cancellationReason: rawCancel
-        ? isKnownCancel
-          ? rawCancel
-          : 'Other Reason'
-        : '',
-      otherCancellationReason:
-        rawCancel && !isKnownCancel && cleanedOtherReason !== 'Other Reason'
+      cancellationReason: hasAllowedFilter
+        ? ''
+        : rawCancel
+          ? isKnownCancel
+            ? rawCancel
+            : 'Other Reason'
+          : '',
+      otherCancellationReason: hasAllowedFilter
+        ? ''
+        : rawCancel && !isKnownCancel && cleanedOtherReason !== 'Other Reason'
           ? cleanedOtherReason
           : '',
       finalSurgeryAmount:
@@ -136,10 +158,11 @@ export const StatusModal: React.FC<StatusModalProps> = ({
     setErrors({});
     setSubmitError(null);
     setSubmitting(false);
-  }, [open, appointment, targetStatus]);
+  }, [open, appointment, targetStatus, allowedStatusesKey, allowedStatuses]);
 
   if (!open || !appointment) return null;
 
+  const hasAllowedFilter = Boolean(!targetStatus && allowedStatuses && allowedStatuses.length > 0);
   const isFocusedStatusPopup = Boolean(targetStatus && FOCUSED_POPUP_STATUSES.has(targetStatus));
   const isPureFollowUp = form.status === 'Follow Up' || form.status === 'Follow-Up';
   const isFollowUpSurgery = form.status === 'Follow-Up Surgery';
@@ -152,6 +175,7 @@ export const StatusModal: React.FC<StatusModalProps> = ({
   const isOtherCancel =
     form.cancellationReason === 'Other Reason' || form.cancellationReason === 'Other';
   const isGenericOtherStage =
+    Boolean(form.status) &&
     !isPureFollowUp &&
     !isPackageProposal &&
     !isSurgeryRecommended &&
@@ -233,6 +257,7 @@ export const StatusModal: React.FC<StatusModalProps> = ({
         payload.surgeryName = form.surgeryName.trim();
         if (form.followUpDate.trim()) {
           payload.followUpDate = form.followUpDate.trim();
+          payload.followUpType = form.followUpType;
         }
         payload.remarks = form.remarks.trim();
         payload.packageRemarks = form.remarks.trim();
@@ -240,6 +265,7 @@ export const StatusModal: React.FC<StatusModalProps> = ({
         payload.surgeryName = form.surgeryName.trim();
         if (form.followUpDate.trim()) {
           payload.followUpDate = form.followUpDate.trim();
+          payload.followUpType = form.followUpType;
         }
         payload.remarks = form.remarks.trim();
       } else if (isSurgeryScheduled) {
@@ -255,6 +281,7 @@ export const StatusModal: React.FC<StatusModalProps> = ({
         payload.finalSurgeryAmount = parsedFinal.amount;
         payload.surgeryCompletedDate = form.surgeryCompletedDate.trim();
       } else if (isPureFollowUp) {
+        payload.followUpType = form.followUpType;
         payload.followUpDate = form.followUpDate.trim();
         payload.followUpTime = form.followUpTime.trim();
         payload.nextFollowUpDate = form.followUpDate.trim();
@@ -266,6 +293,7 @@ export const StatusModal: React.FC<StatusModalProps> = ({
         payload.remarks = form.remarks.trim();
         if (isFollowUpSurgery && form.followUpDate.trim()) {
           payload.followUpDate = form.followUpDate.trim();
+          payload.followUpType = form.followUpType;
         }
       }
 
@@ -388,10 +416,12 @@ export const StatusModal: React.FC<StatusModalProps> = ({
           {!isFocusedStatusPopup && (
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                Workflow Status <span className="text-rose-600">*</span>
+                {hasAllowedFilter ? 'Next Workflow Stage' : 'Workflow Status'}{' '}
+                <span className="text-rose-600">*</span>
               </label>
               <SearchableSelect
                 ariaLabel="Select appointment status"
+                placeholder={hasAllowedFilter ? 'Select next stage...' : 'Select workflow status'}
                 value={form.status}
                 error={Boolean(errors.status)}
                 onChange={(val) => {
@@ -400,6 +430,14 @@ export const StatusModal: React.FC<StatusModalProps> = ({
                     return {
                       ...prev,
                       status: val,
+                      followUpType:
+                        val === 'Package Proposal'
+                          ? 'Package Follow-up'
+                          : val === 'Surgery Recommended' || val === 'Follow-Up Surgery'
+                            ? 'Surgery Recommended Follow-up'
+                            : val === 'Follow Up'
+                              ? 'General Follow-up'
+                              : prev.followUpType,
                       packageAmount:
                         (val === 'Package Proposal' || val === 'Surgery Scheduled') &&
                         !prev.packageAmount &&
@@ -429,9 +467,19 @@ export const StatusModal: React.FC<StatusModalProps> = ({
                   setErrors({});
                   setSubmitError(null);
                 }}
-                options={STATUS_LIST.filter(
-                  (st) => !hideArrivedOption || st !== 'Arrived' || appointment.status === 'Arrived'
-                ).map((st) => ({ value: st, label: st }))}
+                options={
+                  hasAllowedFilter
+                    ? allowedStatuses!.map((st) => ({
+                        value: st,
+                        label: st === 'Follow Up' ? 'Follow-up' : st,
+                      }))
+                    : STATUS_LIST.filter(
+                        (st) =>
+                          !hideArrivedOption ||
+                          st !== 'Arrived' ||
+                          appointment.status === 'Arrived'
+                      ).map((st) => ({ value: st, label: st }))
+                }
               />
               {errors.status && <p className="text-xs text-rose-600 mt-1">{errors.status}</p>}
             </div>
@@ -522,23 +570,47 @@ export const StatusModal: React.FC<StatusModalProps> = ({
                 )}
               </div>
 
-              <div>
-                <label
-                  htmlFor="status-pkg-followup-date"
-                  className="block text-xs font-semibold text-slate-800 mb-1"
-                >
-                  Follow-up Date
-                </label>
-                <input
-                  id="status-pkg-followup-date"
-                  type="date"
-                  value={form.followUpDate}
-                  onChange={(e) => {
-                    setForm((prev) => ({ ...prev, followUpDate: e.target.value }));
-                    setSubmitError(null);
-                  }}
-                  className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label
+                    htmlFor="status-pkg-followup-date"
+                    className="block text-xs font-semibold text-slate-800 mb-1"
+                  >
+                    Follow-up Date
+                  </label>
+                  <input
+                    id="status-pkg-followup-date"
+                    type="date"
+                    value={form.followUpDate}
+                    onChange={(e) => {
+                      setForm((prev) => ({ ...prev, followUpDate: e.target.value }));
+                      setSubmitError(null);
+                    }}
+                    className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="status-pkg-followup-type"
+                    className="block text-xs font-semibold text-slate-800 mb-1"
+                  >
+                    Follow-up Category
+                  </label>
+                  <select
+                    id="status-pkg-followup-type"
+                    value={form.followUpType}
+                    onChange={(e) =>
+                      setForm((prev) => ({ ...prev, followUpType: e.target.value as FollowUpType }))
+                    }
+                    className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                  >
+                    {FOLLOW_UP_TYPES.map((t) => (
+                      <option key={t} value={t}>
+                        {t}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
               <div>
@@ -600,23 +672,47 @@ export const StatusModal: React.FC<StatusModalProps> = ({
                 )}
               </div>
 
-              <div>
-                <label
-                  htmlFor="status-rec-followup-date"
-                  className="block text-xs font-semibold text-slate-800 mb-1"
-                >
-                  Follow-up Date
-                </label>
-                <input
-                  id="status-rec-followup-date"
-                  type="date"
-                  value={form.followUpDate}
-                  onChange={(e) => {
-                    setForm((prev) => ({ ...prev, followUpDate: e.target.value }));
-                    setSubmitError(null);
-                  }}
-                  className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label
+                    htmlFor="status-rec-followup-date"
+                    className="block text-xs font-semibold text-slate-800 mb-1"
+                  >
+                    Follow-up Date
+                  </label>
+                  <input
+                    id="status-rec-followup-date"
+                    type="date"
+                    value={form.followUpDate}
+                    onChange={(e) => {
+                      setForm((prev) => ({ ...prev, followUpDate: e.target.value }));
+                      setSubmitError(null);
+                    }}
+                    className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="status-rec-followup-type"
+                    className="block text-xs font-semibold text-slate-800 mb-1"
+                  >
+                    Follow-up Category
+                  </label>
+                  <select
+                    id="status-rec-followup-type"
+                    value={form.followUpType}
+                    onChange={(e) =>
+                      setForm((prev) => ({ ...prev, followUpType: e.target.value as FollowUpType }))
+                    }
+                    className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                  >
+                    {FOLLOW_UP_TYPES.map((t) => (
+                      <option key={t} value={t}>
+                        {t}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
               <div>
@@ -892,9 +988,35 @@ export const StatusModal: React.FC<StatusModalProps> = ({
             </div>
           )}
 
-          {/* Follow-Up – Dedicated Date, Time & Notes Popup Fields */}
+          {/* Follow-Up – Dedicated Type, Date, Time & Notes Popup Fields */}
           {isPureFollowUp && (
             <div className="space-y-3.5">
+              <div>
+                <label
+                  htmlFor="status-pure-followup-type"
+                  className="block text-xs font-semibold text-slate-800 mb-1"
+                >
+                  Follow-Up Category <span className="text-rose-600">*</span>
+                </label>
+                <select
+                  id="status-pure-followup-type"
+                  value={form.followUpType}
+                  onChange={(e) => {
+                    setForm((prev) => ({
+                      ...prev,
+                      followUpType: e.target.value as FollowUpType,
+                    }));
+                    setSubmitError(null);
+                  }}
+                  className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                >
+                  {FOLLOW_UP_TYPES.map((t) => (
+                    <option key={t} value={t}>
+                      {t}
+                    </option>
+                  ))}
+                </select>
+              </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label

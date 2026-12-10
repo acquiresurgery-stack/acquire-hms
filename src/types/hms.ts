@@ -181,6 +181,72 @@ export interface RescheduleOrigin {
   reason?: string;
 }
 
+export const FOLLOW_UP_TYPES = [
+  'Package Follow-up',
+  'Surgery Recommended Follow-up',
+  'General Follow-up',
+] as const;
+
+export type FollowUpType = (typeof FOLLOW_UP_TYPES)[number];
+
+export const FOLLOW_UP_WORKFLOW_STATUSES = [
+  'Pending',
+  'Follow-up Done',
+  'Rescheduled',
+] as const;
+
+export type FollowUpWorkflowStatus = (typeof FOLLOW_UP_WORKFLOW_STATUSES)[number];
+
+export type FollowUpScheduleBucket = 'overdue' | 'due_today' | 'upcoming' | 'completed';
+
+export interface FollowUpNoteHistoryItem {
+  id: string;
+  note: string;
+  status: FollowUpWorkflowStatus;
+  scheduledDate: string;
+  scheduledTime?: string;
+  action: 'created' | 'note_updated' | 'status_updated' | 'rescheduled' | 'completed';
+  createdAt: string;
+  createdBy: string;
+  createdByUserId?: string;
+}
+
+export interface FollowUpRecord {
+  id: string;
+  patientId: string;
+  patientRecordId?: string;
+  patientName: string;
+  patientMobile: string;
+  hospitalId: string;
+  appointmentId?: string;
+  followUpType: FollowUpType;
+  scheduledDate: string;
+  scheduledTime?: string;
+  status: FollowUpWorkflowStatus;
+  latestNote: string;
+  notesHistory: FollowUpNoteHistoryItem[];
+  assignedStaffId?: string;
+  assignedStaffName: string;
+  completedAt?: string;
+  completedDate?: string;
+  completedTime?: string;
+  completedBy?: string;
+  completedByUserId?: string;
+  completedNotes?: string;
+  createdAt: string;
+  createdBy: string;
+  createdByUserId?: string;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface FollowUpStaffOption {
+  id: string;
+  name: string;
+  role: UserRole;
+  hospitalId: string | null;
+}
+
 export type SalesFollowUpCategory = 'overdue' | 'today' | 'upcoming';
 
 export type FollowUpDueState = 'overdue' | 'due' | 'scheduled' | 'completed' | 'none';
@@ -188,6 +254,7 @@ export type FollowUpDueState = 'overdue' | 'due' | 'scheduled' | 'completed' | '
 export interface SalesFollowUpEntry {
   id: string;
   appointmentId: string;
+  followUpType?: FollowUpType;
   followUpDate: string;
   followUpTime: string;
   remarks: string;
@@ -230,6 +297,7 @@ export interface Appointment {
   rescheduleHistory?: RescheduleOrigin[];
   chiefComplaint: string;
   remarks: string;
+  followUpType?: FollowUpType;
   followUpDate: string;
   followUpTime?: string;
   surgeryDate: string;
@@ -330,12 +398,22 @@ export interface Stats {
 
 export type RoleMode = 'login' | 'admin' | 'hospital';
 
+export type SalesStageFollowUpTab =
+  | 'package-followup'
+  | 'surgery-recommended-followup'
+  | 'followup';
+
+export type SalesFollowUpDueTiming = 'overdue' | 'today' | 'upcoming' | 'unscheduled';
+
 export type AdminTab =
   | 'overview'
   | 'hospitals'
   | 'hospital-directory'
   | 'appointments'
   | 'pending-followups'
+  | 'package-followup'
+  | 'surgery-recommended-followup'
+  | 'followup'
   | 'arrived-patients'
   | 'global-patient-registry'
   | 'patients'
@@ -480,3 +558,28 @@ export const DOCTOR_SHIFT_TIMES = [
   '08:30 PM',
   '09:00 PM',
 ] as const;
+
+export interface PatientNote {
+  id: string;
+  patientId: string;
+  caseNumber?: string;
+  patientRecordId?: string;
+  patientName: string;
+  patientMobile?: string;
+  hospitalId?: string;
+  note: string;
+  createdAt: string;
+  createdByUserId: string;
+  createdByName: string;
+  createdByRole: UserRole | string;
+}
+
+export interface PatientNoteTarget {
+  patientId: string;
+  caseNumber?: string;
+  patientRecordId?: string;
+  patientName: string;
+  patientMobile?: string;
+  hospitalId?: string;
+}
+

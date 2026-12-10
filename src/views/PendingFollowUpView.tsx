@@ -1,13 +1,25 @@
 import React from 'react';
-import type { Appointment, Hospital, Patient, RoleMode, UserRole } from '../types/hms';
+import type {
+  Appointment,
+  FollowUpRecord,
+  FollowUpStaffOption,
+  Hospital,
+  Patient,
+  RoleMode,
+  UserAccount,
+  UserRole,
+} from '../types/hms';
 import { PendingFollowUpsTable } from '../components/PendingFollowUpsTable';
 
 interface PendingFollowUpViewProps {
+  followUps?: FollowUpRecord[];
+  followUpStaff?: FollowUpStaffOption[];
   appointments: Appointment[];
   allAppointments?: Appointment[];
   hospital: Hospital;
   hospitals?: Hospital[];
   patients?: Patient[];
+  currentUser?: UserAccount | null;
   currentUserRole?: UserRole;
   loading?: boolean;
   role?: RoleMode;
@@ -17,19 +29,26 @@ interface PendingFollowUpViewProps {
   onMarkArrived?: (apt: Appointment) => void;
   onMarkNotArrived?: (apt: Appointment) => void;
   onViewDetails?: (apt: Appointment) => void;
+  onViewPatientHistory?: (patient: Patient | null) => void;
+  onAddPatientNote?: (rec: FollowUpRecord) => void;
   onSuccess: () => Promise<void> | void;
   onNotify: (type: 'success' | 'error' | 'info', title: string, message?: string) => void;
 }
 
 export const PendingFollowUpView: React.FC<PendingFollowUpViewProps> = ({
+  followUps = [],
+  followUpStaff = [],
   appointments,
   allAppointments,
   hospital,
   hospitals,
   patients = [],
+  currentUser = null,
   currentUserRole,
   loading = false,
   onViewDetails,
+  onViewPatientHistory,
+  onAddPatientNote,
   onSuccess,
   onNotify,
 }) => {
@@ -37,14 +56,20 @@ export const PendingFollowUpView: React.FC<PendingFollowUpViewProps> = ({
 
   return (
     <PendingFollowUpsTable
+      followUps={followUps}
+      followUpStaff={followUpStaff}
       appointments={appointments}
       allAppointments={allAppointments}
       hospitals={effectiveHospitals}
       patients={patients}
+      currentUser={currentUser}
       currentUserRole={currentUserRole}
+      scopedHospitalId={hospital.id}
       loading={loading}
       tableTestId="hospital-pending-followups-table"
       onViewDetails={onViewDetails}
+      onViewPatientHistory={onViewPatientHistory}
+      onAddPatientNote={onAddPatientNote}
       onSuccess={onSuccess}
       onNotify={onNotify}
     />

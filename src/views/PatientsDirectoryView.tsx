@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { Search, History, CalendarPlus, Users, RotateCcw, X } from 'lucide-react';
+import { Search, History, CalendarPlus, Users, RotateCcw, X, StickyNote } from 'lucide-react';
 import { SOURCE_LIST, type Appointment, type Patient } from '../types/hms';
 import {
   getPatientAvatarClasses,
@@ -14,6 +14,7 @@ import { VisitTypeBadge } from '../components/VisitTypeBadge';
 import { IconButtonWithTooltip } from '../components/IconButtonWithTooltip';
 import { SearchableSelect } from '../components/SearchableSelect';
 import { UnifiedFilterPanel } from '../components/UnifiedFilterPanel';
+import { ActionMenu } from '../components/ActionMenu';
 
 interface PatientsDirectoryViewProps {
   patients: Patient[];
@@ -22,6 +23,7 @@ interface PatientsDirectoryViewProps {
   onViewHistory: (patient: Patient) => void;
   onBookForPatient: (mobile: string) => void;
   onScheduleRevisit?: (patient: Patient) => void;
+  onAddPatientNote?: (patient: Patient) => void;
 }
 
 export const PatientsDirectoryView: React.FC<PatientsDirectoryViewProps> = ({
@@ -31,6 +33,7 @@ export const PatientsDirectoryView: React.FC<PatientsDirectoryViewProps> = ({
   onViewHistory,
   onBookForPatient,
   onScheduleRevisit,
+  onAddPatientNote,
 }) => {
   const [search, setSearch] = useState('');
   const [visitTypeFilter, setVisitTypeFilter] = useState('All');
@@ -390,6 +393,31 @@ export const PatientsDirectoryView: React.FC<PatientsDirectoryViewProps> = ({
                           icon={CalendarPlus}
                           variant="teal"
                           onClick={() => onBookForPatient(pat.mobile)}
+                        />
+                        <ActionMenu
+                          ariaLabel={`More actions for ${pat.name}`}
+                          items={[
+                            onAddPatientNote && {
+                              label: 'Add Note',
+                              icon: StickyNote,
+                              onClick: () => onAddPatientNote(pat),
+                            },
+                            {
+                              label: 'View Clinical History',
+                              icon: History,
+                              onClick: () => onViewHistory(pat),
+                            },
+                            onScheduleRevisit && {
+                              label: 'Schedule Revisit',
+                              icon: RotateCcw,
+                              onClick: () => onScheduleRevisit(pat),
+                            },
+                            {
+                              label: 'Book Appointment',
+                              icon: CalendarPlus,
+                              onClick: () => onBookForPatient(pat.mobile),
+                            },
+                          ].filter(Boolean) as any[]}
                         />
                       </div>
                     </td>

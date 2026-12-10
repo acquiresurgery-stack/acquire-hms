@@ -13,14 +13,23 @@ import {
   type DoctorLongLeave,
   type DoctorScheduleSlot,
   type FollowUpDueState,
+  type FollowUpRecord,
+  type FollowUpScheduleBucket,
+  type FollowUpType,
+  type FollowUpWorkflowStatus,
   type Hospital,
   type HospitalTreatment,
   type LeadStatus,
   type Patient,
+  type PatientNote,
+  type PatientNoteTarget,
   type PatientRegistrationFormValues,
   type RoleMode,
   type SalesFollowUpCategory,
+  type SalesFollowUpDueTiming,
+  type SalesStageFollowUpTab,
   type UserAccount,
+  type UserRole,
   type VisitType,
   type WeekDay,
 } from '../types/hms';
@@ -3678,6 +3687,200 @@ export function filterSalesPendingFollowUps(
   });
 }
 
+export function inferFollowUpTypeFromAppointment(
+  apt?: Partial<Pick<Appointment, 'followUpType' | 'status'>> | null
+): FollowUpType {
+  if (
+    apt?.followUpType === 'Package Follow-up' ||
+    apt?.followUpType === 'Surgery Recommended Follow-up' ||
+    apt?.followUpType === 'General Follow-up'
+  ) {
+    return apt.followUpType;
+  }
+  const statusClean = String(apt?.status || '').trim();
+  if (statusClean === 'Package Proposal') {
+    return 'Package Follow-up';
+  }
+  if (statusClean === 'Surgery Recommended' || statusClean === 'Follow-Up Surgery') {
+    return 'Surgery Recommended Follow-up';
+  }
+  return 'General Follow-up';
+}
+
+export function getFollowUpScheduleBucket(
+  record: Pick<FollowUpRecord, 'scheduledDate' | 'status'>,
+  todayDate: string = getLocalIsoDate()
+): FollowUpScheduleBucket {
+  if (record.status === 'Follow-up Done') {
+    return 'completed';
+  }
+  const scheduled = String(record.scheduledDate || '').trim().slice(0, 10);
+  if (!scheduled || !/^\d{4}-\d{2}-\d{2}$/.test(scheduled)) {
+    return 'due_today';
+  }
+  if (scheduled < todayDate) return 'overdue';
+  if (scheduled > todayDate) return 'upcoming';
+  return 'due_today';
+}
+
+export function isFollowUpActionableOnDate(
+  record: Pick<FollowUpRecord, 'scheduledDate' | 'status'>,
+  todayDate: string = getLocalIsoDate()
+): boolean {
+  const bucket = getFollowUpScheduleBucket(record, todayDate);
+  return bucket === 'overdue' || bucket === 'due_today';
+}
+
+export interface FollowUpDashboardBuckets {
+  dueToday: FollowUpRecord[];
+  overdue: FollowUpRecord[];
+  upcoming: FollowUpRecord[];
+  completed: FollowUpRecord[];
+  activeDueAndOverdue: FollowUpRecord[];
+  counts: {
+    dueToday: number;
+    overdue: number;
+    upcoming: number;
+    completed: number;
+    actionableTotal: number;
+  };
+}
+
+function compareFollowUpRecordsBySchedule(a: FollowUpRecord, b: FollowUpRecord): number {
+  const dateA = String(a.scheduledDate || '').slice(0, 10);
+  const dateB = String(b.scheduledDate || '').slice(0, 10);
+  if (dateA !== dateB) return dateA.localeCompare(dateB);
+  const timeA = normalizeFollowUpTime24(a.scheduledTime || '') || '23:59';
+  const timeB = normalizeFollowUpTime24(b.scheduledTime || '') || '23:59';
+  if (timeA !== timeB) return timeA.localeCompare(timeB);
+  return (a.patientName || '').localeCompare(b.patientName || '', undefined, {
+    sensitivity: 'base',
+  });
+}
+
+export function organizeFollowUpsDashboard(
+  records: FollowUpRecord[],
+  todayDate: string = getLocalIsoDate()
+): FollowUpDashboardBuckets {
+  const overdue: FollowUpRecord[] = [];
+  const dueToday: FollowUpRecord[] = [];
+  const upcoming: FollowUpRecord[] = [];
+  const completed: FollowUpRecord[] = [];
+
+  for (const rec of records) {
+    const bucket = getFollowUpScheduleBucket(rec, todayDate);
+    if (bucket === 'overdue') overdue.push(rec);
+    else if (bucket === 'due_today') dueToday.push(rec);
+    else if (bucket === 'upcoming') upcoming.push(rec);
+    else completed.push(rec);
+  }
+
+  overdue.sort(compareFollowUpRecordsBySchedule);
+  dueToday.sort(compareFollowUpRecordsBySchedule);
+  upcoming.sort(compareFollowUpRecordsBySchedule);
+  completed.sort((a, b) =>
+    String(b.completedAt || b.updatedAt || b.createdAt || '').localeCompare(
+      String(a.completedAt || a.updatedAt || a.createdAt || '')
+    )
+  );
+
+  const activeDueAndOverdue = [...overdue, ...dueToday];
+
+  return {
+    dueToday,
+    overdue,
+    upcoming,
+    completed,
+    activeDueAndOverdue,
+    counts: {
+      dueToday: dueToday.length,
+      overdue: overdue.length,
+      upcoming: upcoming.length,
+      completed: completed.length,
+      actionableTotal: activeDueAndOverdue.length,
+    },
+  };
+}
+
+export interface FollowUpRecordFilterOptions {
+  searchTerm?: string;
+  followUpType?: FollowUpType | 'All';
+  statusFilter?: FollowUpWorkflowStatus | 'All';
+  hospitalId?: string;
+  dateStart?: string;
+  dateEnd?: string;
+  hospitals?: Hospital[];
+}
+
+export function filterFollowUpRecords(
+  records: FollowUpRecord[],
+  options: FollowUpRecordFilterOptions = {}
+): FollowUpRecord[] {
+  const q = String(options.searchTerm || '').trim().toLowerCase();
+  const hospMap = new Map((options.hospitals || []).map((h) => [h.id, h.name]));
+
+  return records.filter((rec) => {
+    if (options.followUpType && options.followUpType !== 'All') {
+      if (rec.followUpType !== options.followUpType) return false;
+    }
+    if (options.statusFilter && options.statusFilter !== 'All') {
+      if (rec.status !== options.statusFilter) return false;
+    }
+    if (options.hospitalId && options.hospitalId !== 'All') {
+      if (rec.hospitalId !== options.hospitalId) return false;
+    }
+    if (options.dateStart && rec.scheduledDate && rec.scheduledDate < options.dateStart) {
+      return false;
+    }
+    if (options.dateEnd && rec.scheduledDate && rec.scheduledDate > options.dateEnd) {
+      return false;
+    }
+    if (q) {
+      const hospName = hospMap.get(rec.hospitalId) || '';
+      const fields = [
+        rec.patientName,
+        rec.patientId,
+        rec.patientMobile,
+        rec.followUpType,
+        rec.scheduledDate,
+        rec.latestNote,
+        rec.status,
+        rec.assignedStaffName,
+        hospName,
+      ];
+      if (!fields.some((f) => String(f || '').toLowerCase().includes(q))) {
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
+export function getPatientFollowUpHistory(
+  patient: Pick<Patient, 'id' | 'patientId' | 'mobile'> | null | undefined,
+  followUps: FollowUpRecord[] = []
+): FollowUpRecord[] {
+  if (!patient) return [];
+  const pid = String(patient.patientId || '').trim().toLowerCase();
+  const rid = String(patient.id || '').trim().toLowerCase();
+  const mobileDigits = String(patient.mobile || '').replace(/\D/g, '').slice(-10);
+
+  return followUps
+    .filter((fu) => {
+      const fuPid = String(fu.patientId || '').trim().toLowerCase();
+      const fuRid = String(fu.patientRecordId || '').trim().toLowerCase();
+      const fuDigits = String(fu.patientMobile || '').replace(/\D/g, '').slice(-10);
+      if (pid && fuPid && pid === fuPid) return true;
+      if (rid && (fuRid === rid || fuPid === rid)) return true;
+      if (mobileDigits && fuDigits && mobileDigits === fuDigits) return true;
+      return false;
+    })
+    .sort((a, b) =>
+      String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || ''))
+    );
+}
+
+
 export function formatBookedByDisplay(
   apt?: Appointment | null,
   allAppointments: Appointment[] = [],
@@ -5629,6 +5832,532 @@ export function matchDirectoryDoctors(
 
   return results;
 }
+
+const SALES_STAGE_TAB_TO_STATUS: Record<SalesStageFollowUpTab, string> = {
+  'package-followup': 'Package Proposal',
+  'surgery-recommended-followup': 'Surgery Recommended',
+  followup: 'Follow Up',
+};
+
+export function getSalesStageFollowUpBucket(
+  apt: Appointment,
+  followUpsMap?: Map<string, FollowUpRecord>
+): SalesStageFollowUpTab | null {
+  if (!apt) return null;
+  if (getLeadStatus(apt) === 'Closed') return null;
+  if (apt.followUpStatus === 'completed') return null;
+
+  const linkedFollowUp = followUpsMap?.get(apt.id);
+  if (linkedFollowUp && linkedFollowUp.status === 'Follow-up Done') {
+    return null;
+  }
+
+  const rawStage = getActualAppointmentStatus(apt);
+  const normalizedStage =
+    rawStage === 'Follow-Up' || rawStage.toLowerCase() === 'follow-up' ? 'Follow Up' : rawStage;
+
+  if (normalizedStage === 'Package Proposal') return 'package-followup';
+  if (normalizedStage === 'Surgery Recommended') return 'surgery-recommended-followup';
+  if (normalizedStage === 'Follow Up') return 'followup';
+  return null;
+}
+
+export function getLatestActivePatientAppointments(
+  appointments: Appointment[]
+): Appointment[] {
+  const unique = deduplicateAppointmentsById(appointments);
+  if (unique.length <= 1) return unique;
+
+  const groups: Appointment[][] = [];
+  for (const apt of unique) {
+    const existingGroup = groups.find((g) =>
+      g.some(
+        (member) =>
+          member.id === apt.id ||
+          matchesPatientRecord(member, apt.patientId, apt.patientMobile)
+      )
+    );
+    if (existingGroup) {
+      existingGroup.push(apt);
+    } else {
+      groups.push([apt]);
+    }
+  }
+
+  const selected = new Set<Appointment>();
+  for (const group of groups) {
+    let best = group[0];
+    for (let i = 1; i < group.length; i++) {
+      best = pickPreferredQueueAppointment(best, group[i], group);
+    }
+    selected.add(best);
+  }
+
+  return unique.filter((apt) => selected.has(apt));
+}
+
+export function getEffectiveStageNextFollowUpDate(apt: Appointment): string {
+  if (apt.followUpStatus === 'completed') return '';
+  const raw = String(apt.nextFollowUpDate || apt.followUpDate || '').trim();
+  if (raw) {
+    const clean = raw.slice(0, 10);
+    return /^\d{4}-\d{2}-\d{2}$/.test(clean) ? clean : '';
+  }
+  const stage = getActualAppointmentStatus(apt);
+  if (stage === 'Follow Up' || stage === 'Follow-Up') {
+    const fallback = String(apt.appointmentDate || '').trim().slice(0, 10);
+    return /^\d{4}-\d{2}-\d{2}$/.test(fallback) ? fallback : '';
+  }
+  return '';
+}
+
+export function getSalesStageFollowUpTiming(
+  apt: Appointment,
+  todayDate: string = getLocalIsoDate()
+): SalesFollowUpDueTiming {
+  const nextDate = getEffectiveStageNextFollowUpDate(apt);
+  if (!nextDate) return 'unscheduled';
+  if (nextDate < todayDate) return 'overdue';
+  if (nextDate === todayDate) return 'today';
+  return 'upcoming';
+}
+
+export function getSalesStageFollowUpAppointments(
+  appointments: Appointment[],
+  followUps: FollowUpRecord[] = [],
+  stageTab: SalesStageFollowUpTab,
+  todayDate: string = getLocalIsoDate()
+): Appointment[] {
+  const followUpsMap = new Map<string, FollowUpRecord>();
+  for (const fu of followUps) {
+    if (fu.appointmentId) {
+      followUpsMap.set(fu.appointmentId, fu);
+    }
+  }
+
+  const timingOrder: Record<SalesFollowUpDueTiming, number> = {
+    overdue: 0,
+    today: 1,
+    upcoming: 2,
+    unscheduled: 3,
+  };
+
+  return getLatestActivePatientAppointments(appointments)
+    .filter((apt) => getSalesStageFollowUpBucket(apt, followUpsMap) === stageTab)
+    .sort((a, b) => {
+      const timingA = getSalesStageFollowUpTiming(a, todayDate);
+      const timingB = getSalesStageFollowUpTiming(b, todayDate);
+      if (timingOrder[timingA] !== timingOrder[timingB]) {
+        return timingOrder[timingA] - timingOrder[timingB];
+      }
+      const dateA = getEffectiveStageNextFollowUpDate(a);
+      const dateB = getEffectiveStageNextFollowUpDate(b);
+      if (dateA && dateB && dateA !== dateB) {
+        return dateA.localeCompare(dateB);
+      }
+      const actDiff = getLatestActivityTimestamp(b).localeCompare(getLatestActivityTimestamp(a));
+      if (actDiff !== 0) return actDiff;
+      return (a.patientName || '').localeCompare(b.patientName || '', undefined, {
+        sensitivity: 'base',
+      });
+    });
+}
+
+export interface SalesStageFollowUpCounts {
+  'package-followup': number;
+  'surgery-recommended-followup': number;
+  followup: number;
+  total: number;
+}
+
+export function getSalesStageFollowUpCounts(
+  appointments: Appointment[],
+  followUps: FollowUpRecord[] = []
+): SalesStageFollowUpCounts {
+  const followUpsMap = new Map<string, FollowUpRecord>();
+  for (const fu of followUps) {
+    if (fu.appointmentId) {
+      followUpsMap.set(fu.appointmentId, fu);
+    }
+  }
+
+  const counts: SalesStageFollowUpCounts = {
+    'package-followup': 0,
+    'surgery-recommended-followup': 0,
+    followup: 0,
+    total: 0,
+  };
+
+  for (const apt of getLatestActivePatientAppointments(appointments)) {
+    const bucket = getSalesStageFollowUpBucket(apt, followUpsMap);
+    if (!bucket) continue;
+    counts[bucket] += 1;
+    counts.total += 1;
+  }
+
+  return counts;
+}
+
+export function calculateDaysSinceFollowUp(
+  lastFollowUpDate?: string | null,
+  todayDate: string = getLocalIsoDate()
+): number | null {
+  const cleanLast = String(lastFollowUpDate || '').trim().slice(0, 10);
+  const cleanToday = String(todayDate || '').trim().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanLast) || !/^\d{4}-\d{2}-\d{2}$/.test(cleanToday)) {
+    return null;
+  }
+  const [ly, lm, ld] = cleanLast.split('-').map(Number);
+  const [ty, tm, td] = cleanToday.split('-').map(Number);
+  const lastMs = Date.UTC(ly, lm - 1, ld);
+  const todayMs = Date.UTC(ty, tm - 1, td);
+  const diffDays = Math.floor((todayMs - lastMs) / 86_400_000);
+  return diffDays >= 0 ? diffDays : 0;
+}
+
+export function formatDaysSinceFollowUpLabel(days: number | null): string {
+  if (days === null) return 'No follow-up recorded';
+  if (days === 0) return '0 days (Today)';
+  if (days === 1) return '1 day ago';
+  return `${days} days ago`;
+}
+
+export interface LastFollowUpInfo {
+  date: string;
+  time: string;
+  note: string;
+  daysSince: number | null;
+  daysSinceLabel: string;
+  history: Array<{
+    id: string;
+    date: string;
+    time: string;
+    note: string;
+    createdBy: string;
+  }>;
+}
+
+export function getLastFollowUpInfo(
+  apt: Appointment,
+  followUpRecord?: FollowUpRecord | null,
+  todayDate: string = getLocalIsoDate()
+): LastFollowUpInfo {
+  const aptHistory = Array.isArray(apt.followUpHistory) ? apt.followUpHistory : [];
+  const recHistory = Array.isArray(followUpRecord?.notesHistory)
+    ? followUpRecord!.notesHistory
+    : [];
+
+  const combinedHistory: LastFollowUpInfo['history'] = [];
+  if (aptHistory.length > 0) {
+    for (const item of aptHistory) {
+      const noteText = [item.remarks, item.conversationNotes]
+        .map((s) => String(s || '').trim())
+        .filter(Boolean)
+        .join(' — ');
+      if (!noteText && !item.followUpDate) continue;
+      combinedHistory.push({
+        id: item.id,
+        date: String(item.followUpDate || '').slice(0, 10),
+        time: String(item.followUpTime || '').trim(),
+        note: noteText,
+        createdBy: String(item.createdBy || 'Staff').trim(),
+      });
+    }
+  } else if (recHistory.length > 0) {
+    for (const item of recHistory) {
+      const noteText = String(item.note || '').trim();
+      if (!noteText) continue;
+      combinedHistory.push({
+        id: item.id,
+        date: String(item.createdAt || item.scheduledDate || '').slice(0, 10),
+        time: '',
+        note: noteText,
+        createdBy: String(item.createdBy || 'Staff').trim(),
+      });
+    }
+  }
+
+  const latestHist =
+    combinedHistory.length > 0 ? combinedHistory[combinedHistory.length - 1] : null;
+  const date = String(apt.lastFollowUpDate || latestHist?.date || '').trim().slice(0, 10);
+  const time = String(apt.lastFollowUpTime || latestHist?.time || '').trim();
+  const note = String(
+    apt.followUpNotes ||
+      apt.followUpRemarks ||
+      latestHist?.note ||
+      followUpRecord?.latestNote ||
+      ''
+  ).trim();
+  const daysSince = calculateDaysSinceFollowUp(date, todayDate);
+
+  return {
+    date,
+    time,
+    note,
+    daysSince,
+    daysSinceLabel: formatDaysSinceFollowUpLabel(daysSince),
+    history: [...combinedHistory].reverse(),
+  };
+}
+
+export function getValidNextStageStatuses(
+  currentStage: string,
+  role: UserRole = 'sales'
+): string[] {
+  const cleanStage =
+    currentStage === 'Follow-Up' || currentStage.toLowerCase() === 'follow-up'
+      ? 'Follow Up'
+      : String(currentStage || '').trim();
+
+  if (cleanStage === 'Package Proposal') {
+    return [
+      'Surgery Recommended',
+      'Surgery Scheduled',
+      'Follow Up',
+      'Follow-Up Surgery',
+      'Surgery Completed',
+      'Surgery Cancelled',
+    ];
+  }
+
+  if (cleanStage === 'Surgery Recommended') {
+    return [
+      'Package Proposal',
+      'Surgery Scheduled',
+      'Follow Up',
+      'Follow-Up Surgery',
+      'Surgery Completed',
+      'Surgery Cancelled',
+    ];
+  }
+
+  if (cleanStage === 'Follow Up') {
+    return [
+      'Package Proposal',
+      'Surgery Recommended',
+      'Surgery Scheduled',
+      'Follow-Up Surgery',
+      'Surgery Completed',
+      'Surgery Cancelled',
+    ];
+  }
+
+  return STATUS_LIST.filter((st) => {
+    if (st === cleanStage) return false;
+    if (role === 'sales' && st === 'Arrived') return false;
+    return true;
+  });
+}
+
+export interface SalesStageFollowUpFilterOptions {
+  todayDate?: string;
+  searchTerm?: string;
+  hospitalFilter?: string;
+  timingFilter?: 'all' | SalesFollowUpDueTiming;
+  hospitals?: Hospital[];
+  followUps?: FollowUpRecord[];
+}
+
+export function filterSalesStageFollowUpAppointments(
+  stageAppointments: Appointment[],
+  options: SalesStageFollowUpFilterOptions = {}
+): Appointment[] {
+  const todayDate = options.todayDate || getLocalIsoDate();
+  const q = String(options.searchTerm || '').trim().toLowerCase();
+  const hospitalMap = new Map((options.hospitals || []).map((h) => [h.id, h.name]));
+  const followUpsMap = new Map<string, FollowUpRecord>();
+  for (const fu of options.followUps || []) {
+    if (fu.appointmentId) followUpsMap.set(fu.appointmentId, fu);
+  }
+
+  return stageAppointments.filter((apt) => {
+    if (options.hospitalFilter && options.hospitalFilter !== 'All') {
+      if (apt.hospitalId !== options.hospitalFilter) return false;
+    }
+
+    if (options.timingFilter && options.timingFilter !== 'all') {
+      const timing = getSalesStageFollowUpTiming(apt, todayDate);
+      if (timing !== options.timingFilter) return false;
+    }
+
+    if (q) {
+      const hospName = hospitalMap.get(apt.hospitalId) || '';
+      const lastInfo = getLastFollowUpInfo(apt, followUpsMap.get(apt.id) || null, todayDate);
+      const nextDate = getEffectiveStageNextFollowUpDate(apt);
+      const fields = [
+        apt.patientName,
+        apt.patientMobile,
+        apt.patientId,
+        hospName,
+        apt.surgeryName,
+        apt.chiefComplaint,
+        apt.department,
+        getActualAppointmentStatus(apt),
+        lastInfo.note,
+        lastInfo.date,
+        nextDate,
+      ];
+      if (!fields.some((f) => String(f || '').toLowerCase().includes(q))) {
+        return false;
+      }
+    }
+
+    return true;
+  });
+}
+
+export function getSalesStageLabel(tab: SalesStageFollowUpTab): string {
+  return SALES_STAGE_TAB_TO_STATUS[tab];
+}
+
+function normalizeNoteKey(value: unknown): string {
+  return String(value || '').trim().toLowerCase();
+}
+
+function normalizeNoteMobileKey(value: unknown): string {
+  const digits = String(value || '').replace(/\D/g, '');
+  if (!digits) return '';
+  return digits.length >= 10 ? digits.slice(-10) : digits;
+}
+
+export function formatPatientNoteRoleLabel(role: string | undefined | null): string {
+  const clean = String(role || '').trim().toLowerCase();
+  if (clean === 'admin' || clean === 'master_admin' || clean === 'super_admin') {
+    return 'Master Admin';
+  }
+  if (clean === 'hospital_admin') {
+    return 'Hospital Admin';
+  }
+  if (clean === 'front_desk' || clean === 'frontdesk') {
+    return 'Front Desk';
+  }
+  if (clean === 'sales') {
+    return 'Sales';
+  }
+  if (!clean) return 'Staff';
+  return clean
+    .split(/[_\s-]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ');
+}
+
+export function formatPatientNoteDateTime(isoTimestamp: string | undefined | null): string {
+  const raw = String(isoTimestamp || '').trim();
+  if (!raw) return '—';
+  const parsed = new Date(raw);
+  if (Number.isNaN(parsed.getTime())) return raw;
+  const datePart = parsed.toLocaleDateString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+  const timePart = parsed.toLocaleTimeString('en-US', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+  return `${datePart} · ${timePart}`;
+}
+
+export function sortPatientNotesNewestFirst<T extends { createdAt?: string }>(notes: T[]): T[] {
+  return [...(notes || [])].sort((a, b) => {
+    const tA = a?.createdAt ? new Date(a.createdAt).getTime() : 0;
+    const tB = b?.createdAt ? new Date(b.createdAt).getTime() : 0;
+    if (Number.isNaN(tB) && Number.isNaN(tA)) return 0;
+    if (Number.isNaN(tB)) return -1;
+    if (Number.isNaN(tA)) return 1;
+    return tB - tA;
+  });
+}
+
+export function matchesPatientNoteRecord(
+  note: Pick<PatientNote, 'patientId' | 'caseNumber' | 'patientRecordId' | 'patientMobile'>,
+  target: Pick<PatientNoteTarget, 'patientId' | 'caseNumber' | 'patientRecordId' | 'patientMobile'>
+): boolean {
+  const targetIds = new Set(
+    [normalizeNoteKey(target.patientId), normalizeNoteKey(target.caseNumber)].filter(Boolean)
+  );
+  const noteIds = [normalizeNoteKey(note.patientId), normalizeNoteKey(note.caseNumber)].filter(Boolean);
+  if (noteIds.some((id) => targetIds.has(id))) {
+    return true;
+  }
+
+  const targetRec = normalizeNoteKey(target.patientRecordId);
+  const noteRec = normalizeNoteKey(note.patientRecordId);
+  if (targetRec && noteRec && targetRec === noteRec) {
+    return true;
+  }
+
+  const targetMob = normalizeNoteMobileKey(target.patientMobile);
+  const noteMob = normalizeNoteMobileKey(note.patientMobile);
+  if (targetMob && noteMob && targetMob.length >= 10 && noteMob === targetMob) {
+    return true;
+  }
+
+  return false;
+}
+
+export interface ResolvePatientNoteTargetInput {
+  appointment?: Partial<Appointment> | null;
+  patient?: Partial<Patient> | null;
+  followUp?: Partial<FollowUpRecord> | null;
+  appointments?: Appointment[];
+  patients?: Patient[];
+}
+
+export function resolvePatientNoteTarget(input: ResolvePatientNoteTargetInput): PatientNoteTarget {
+  const apt = input.appointment || null;
+  const fu = input.followUp || null;
+  const allPatients = input.patients || [];
+  const allAppointments = input.appointments || [];
+
+  let pat = input.patient || null;
+  if (!pat && (apt || fu)) {
+    const refPatientId = String(apt?.patientId || fu?.patientId || '').trim();
+    const refRecordId = String(fu?.patientRecordId || '').trim();
+    const refMob = normalizeNoteMobileKey(apt?.patientMobile || fu?.patientMobile);
+    pat =
+      allPatients.find(
+        (p) =>
+          (refRecordId && p.id === refRecordId) ||
+          (refPatientId &&
+            (p.patientId === refPatientId || p.caseNumber === refPatientId || p.id === refPatientId)) ||
+          (refMob && normalizeNoteMobileKey(p.mobile) === refMob)
+      ) || null;
+  }
+
+  const resolvedPatientId = String(
+    (apt
+      ? getRegisteredPatientId(apt as Appointment, pat as Patient | null, allAppointments)
+      : '') ||
+      pat?.caseNumber ||
+      pat?.patientId ||
+      apt?.patientId ||
+      fu?.patientId ||
+      pat?.id ||
+      ''
+  ).trim();
+
+  const resolvedCaseNumber = String(pat?.caseNumber || '').trim();
+  const resolvedRecordId = String(pat?.id || fu?.patientRecordId || '').trim();
+  const resolvedName = String(pat?.name || apt?.patientName || fu?.patientName || 'Patient').trim();
+  const resolvedMobile = String(pat?.mobile || apt?.patientMobile || fu?.patientMobile || '').trim();
+  const resolvedHospitalId = String(
+    apt?.hospitalId || fu?.hospitalId || pat?.hospitalId || ''
+  ).trim();
+
+  return {
+    patientId: resolvedPatientId || resolvedCaseNumber || resolvedRecordId,
+    ...(resolvedCaseNumber ? { caseNumber: resolvedCaseNumber } : {}),
+    ...(resolvedRecordId ? { patientRecordId: resolvedRecordId } : {}),
+    patientName: resolvedName,
+    ...(resolvedMobile ? { patientMobile: resolvedMobile } : {}),
+    ...(resolvedHospitalId ? { hospitalId: resolvedHospitalId } : {}),
+  };
+}
+
+
 
 
 

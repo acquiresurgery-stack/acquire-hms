@@ -8,6 +8,7 @@ import {
   RotateCcw,
   Search,
   X,
+  StickyNote,
 } from 'lucide-react';
 import type {
   Appointment,
@@ -34,6 +35,7 @@ import { SearchableSelect } from '../SearchableSelect';
 import { StatusBadge } from '../StatusBadge';
 import { UnifiedFilterPanel } from '../UnifiedFilterPanel';
 import { VisitTypeBadge } from '../VisitTypeBadge';
+import { ActionMenu } from '../ActionMenu';
 
 interface OverviewCardModalProps {
   open: boolean;
@@ -50,6 +52,7 @@ interface OverviewCardModalProps {
   activeDateRangeLabel?: string;
   onClose: () => void;
   onViewDetails?: (apt: Appointment) => void;
+  onAddPatientNote?: (apt: Appointment) => void;
 }
 
 export const OverviewCardModal: React.FC<OverviewCardModalProps> = ({
@@ -67,6 +70,7 @@ export const OverviewCardModal: React.FC<OverviewCardModalProps> = ({
   activeDateRangeLabel,
   onClose,
   onViewDetails,
+  onAddPatientNote,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [hospitalFilter, setHospitalFilter] = useState('All');
@@ -686,8 +690,8 @@ export const OverviewCardModal: React.FC<OverviewCardModalProps> = ({
                     <th className="py-3.5 px-4 whitespace-nowrap min-w-[150px]">
                       Status
                     </th>
-                    {onViewDetails && (
-                      <th className="py-3.5 px-4 sm:px-5 text-right whitespace-nowrap w-[84px]">
+                    {(onViewDetails || onAddPatientNote) && (
+                      <th className="py-3.5 px-4 sm:px-5 text-right whitespace-nowrap w-[108px]">
                         Action
                       </th>
                     )}
@@ -697,7 +701,15 @@ export const OverviewCardModal: React.FC<OverviewCardModalProps> = ({
                   {paginatedAppointments.items.length === 0 ? (
                     <tr>
                       <td
-                        colSpan={isAdmin ? (onViewDetails ? 10 : 9) : onViewDetails ? 9 : 8}
+                        colSpan={
+                          isAdmin
+                            ? onViewDetails || onAddPatientNote
+                              ? 10
+                              : 9
+                            : onViewDetails || onAddPatientNote
+                              ? 9
+                              : 8
+                        }
                         className="py-14 px-6 text-center"
                       >
                         <div className="max-w-sm mx-auto space-y-2">
@@ -837,16 +849,35 @@ export const OverviewCardModal: React.FC<OverviewCardModalProps> = ({
                                 </div>
                               )}
                           </td>
-                          {onViewDetails && (
+                          {(onViewDetails || onAddPatientNote) && (
                             <td className="py-3.5 px-4 sm:px-5 align-middle text-right whitespace-nowrap">
-                              <button
-                                type="button"
-                                onClick={() => onViewDetails(apt)}
-                                aria-label={`View details for ${apt.patientName}`}
-                                className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-blue-600 hover:border-blue-300 hover:bg-blue-50 transition-colors cursor-pointer"
-                              >
-                                <Eye className="w-4 h-4" />
-                              </button>
+                              <div className="inline-flex items-center justify-end gap-1.5">
+                                {onViewDetails && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onViewDetails(apt)}
+                                    aria-label={`View details for ${apt.patientName}`}
+                                    className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-blue-600 hover:border-blue-300 hover:bg-blue-50 transition-colors cursor-pointer"
+                                  >
+                                    <Eye className="w-4 h-4" />
+                                  </button>
+                                )}
+                                <ActionMenu
+                                  ariaLabel={`More actions for ${apt.patientName}`}
+                                  items={[
+                                    onAddPatientNote && {
+                                      label: 'Add Note',
+                                      icon: StickyNote,
+                                      onClick: () => onAddPatientNote(apt),
+                                    },
+                                    onViewDetails && {
+                                      label: 'View Details',
+                                      icon: Eye,
+                                      onClick: () => onViewDetails(apt),
+                                    },
+                                  ].filter(Boolean) as any[]}
+                                />
+                              </div>
                             </td>
                           )}
                         </tr>

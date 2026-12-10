@@ -9,6 +9,7 @@ import {
   Tag,
   Stethoscope,
   Loader2,
+  StickyNote,
 } from 'lucide-react';
 import type { Appointment } from '../../types/hms';
 import type { PendingTaskItem } from '../../utils/hmsLogic';
@@ -22,6 +23,7 @@ import { StatusBadge } from '../StatusBadge';
 import { VisitTypeBadge } from '../VisitTypeBadge';
 import { Pagination } from '../Pagination';
 import { IconButtonWithTooltip } from '../IconButtonWithTooltip';
+import { ActionMenu } from '../ActionMenu';
 
 interface PendingTasksModalProps {
   open: boolean;
@@ -31,6 +33,7 @@ interface PendingTasksModalProps {
   onViewDetails: (apt: Appointment) => void;
   onOpenStatusModal: (apt: Appointment, targetStatus: string) => void;
   onDirectStatusUpdate: (apt: Appointment, newStatus: string) => Promise<void> | void;
+  onAddPatientNote?: (apt: Appointment) => void;
 }
 
 export const PendingTasksModal: React.FC<PendingTasksModalProps> = ({
@@ -41,6 +44,7 @@ export const PendingTasksModal: React.FC<PendingTasksModalProps> = ({
   onViewDetails,
   onOpenStatusModal,
   onDirectStatusUpdate,
+  onAddPatientNote,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [page, setPage] = useState(1);
@@ -348,6 +352,23 @@ export const PendingTasksModal: React.FC<PendingTasksModalProps> = ({
                               variant="blue"
                               onClick={() => onViewDetails(task.appointment)}
                             />
+                            {onAddPatientNote && (
+                              <ActionMenu
+                                ariaLabel={`More actions for ${task.patientName}`}
+                                items={[
+                                  {
+                                    label: 'Add Note',
+                                    icon: StickyNote,
+                                    onClick: () => onAddPatientNote(task.appointment),
+                                  },
+                                  {
+                                    label: 'View Details',
+                                    icon: Eye,
+                                    onClick: () => onViewDetails(task.appointment),
+                                  },
+                                ]}
+                              />
+                            )}
                           </div>
                         </td>
                       </tr>

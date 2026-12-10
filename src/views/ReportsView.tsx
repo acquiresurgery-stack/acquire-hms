@@ -13,6 +13,8 @@ import {
   Package,
   Stethoscope,
   UserCheck,
+  StickyNote,
+  Eye,
 } from 'lucide-react';
 import type { Appointment, Doctor, Hospital, Patient, UserRole } from '../types/hms';
 import { SOURCE_LIST, STATUS_LIST } from '../types/hms';
@@ -37,6 +39,7 @@ import { SearchableSelect } from '../components/SearchableSelect';
 import { StatusBadge } from '../components/StatusBadge';
 import { UnifiedFilterPanel } from '../components/UnifiedFilterPanel';
 import { ReportRecordsModal } from '../components/modals/ReportRecordsModal';
+import { ActionMenu } from '../components/ActionMenu';
 
 interface ReportsViewProps {
   appointments: Appointment[];
@@ -49,6 +52,7 @@ interface ReportsViewProps {
   onExportCSV: (filtered: Appointment[]) => void;
   onRefreshData?: () => Promise<void> | void;
   onViewDetails?: (apt: Appointment) => void;
+  onAddPatientNote?: (apt: Appointment) => void;
 }
 
 const REPORT_CARD_VISUALS: Record<
@@ -123,6 +127,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   onExportCSV,
   onRefreshData,
   onViewDetails,
+  onAddPatientNote,
 }) => {
   const [hospitalFilter, setHospitalFilter] = useState('All');
   const [sourceFilter, setSourceFilter] = useState('All Sources');
@@ -673,13 +678,19 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 <th className="py-3.5 px-4 whitespace-nowrap">Lead Status</th>
                 <th className="py-3.5 px-4 text-right whitespace-nowrap">Package Amount</th>
                 <th className="py-3.5 px-4 whitespace-nowrap">Package Remarks</th>
-                <th className="py-3.5 px-5 whitespace-nowrap">Cancellation Reason</th>
+                <th className="py-3.5 px-4 whitespace-nowrap">Cancellation Reason</th>
+                {(onAddPatientNote || onViewDetails) && (
+                  <th className="py-3.5 px-5 text-right whitespace-nowrap">Actions</th>
+                )}
               </tr>
             </thead>
             <tbody className="text-[13px]">
               {workflowActionRecords.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="py-10 text-center text-xs text-slate-400">
+                  <td
+                    colSpan={onAddPatientNote || onViewDetails ? 10 : 9}
+                    className="py-10 text-center text-xs text-slate-400"
+                  >
                     No package proposals, completed surgeries, or surgery cancellations in the selected scope.
                   </td>
                 </tr>
@@ -751,7 +762,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                           <span className="text-slate-400">—</span>
                         )}
                       </td>
-                      <td className="py-3.5 px-5 align-middle">
+                      <td className="py-3.5 px-4 align-middle">
                         {apt.cancellationReason ? (
                           <span className="text-xs font-medium text-rose-700">
                             {apt.cancellationReason}
@@ -760,6 +771,25 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                           <span className="text-slate-400">—</span>
                         )}
                       </td>
+                      {(onAddPatientNote || onViewDetails) && (
+                        <td className="py-3.5 px-5 align-middle text-right whitespace-nowrap">
+                          <ActionMenu
+                            ariaLabel={`More actions for ${apt.patientName}`}
+                            items={[
+                              onAddPatientNote && {
+                                label: 'Add Note',
+                                icon: StickyNote,
+                                onClick: () => onAddPatientNote(apt),
+                              },
+                              onViewDetails && {
+                                label: 'View Details',
+                                icon: Eye,
+                                onClick: () => onViewDetails(apt),
+                              },
+                            ].filter(Boolean) as any[]}
+                          />
+                        </td>
+                      )}
                     </tr>
                   );
                 })
@@ -1011,6 +1041,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         onClose={() => setActiveReportCard(null)}
         onRefreshData={onRefreshData}
         onViewDetails={onViewDetails}
+        onAddPatientNote={onAddPatientNote}
       />
     </div>
   );

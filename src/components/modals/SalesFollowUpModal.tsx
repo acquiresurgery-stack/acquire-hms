@@ -9,13 +9,14 @@ import {
   History,
   AlertCircle,
 } from 'lucide-react';
-import type { Appointment, Hospital } from '../../types/hms';
+import { FOLLOW_UP_TYPES, type Appointment, type FollowUpType, type Hospital } from '../../types/hms';
 import {
   formatFollowUpTimeDisplay,
   getActualAppointmentStatus,
   getEffectiveSalesFollowUpDate,
   getEffectiveSalesFollowUpTime,
   getLocalIsoDate,
+  inferFollowUpTypeFromAppointment,
   normalizeFollowUpTime24,
   resolveHospitalName,
 } from '../../utils/hmsLogic';
@@ -56,6 +57,7 @@ export const SalesFollowUpModal: React.FC<SalesFollowUpModalProps> = ({
   onSuccess,
   onNotify,
 }) => {
+  const [followUpType, setFollowUpType] = useState<FollowUpType>('General Follow-up');
   const [followUpDate, setFollowUpDate] = useState('');
   const [followUpTime, setFollowUpTime] = useState('');
   const [remarks, setRemarks] = useState('');
@@ -70,6 +72,7 @@ export const SalesFollowUpModal: React.FC<SalesFollowUpModalProps> = ({
   useEffect(() => {
     if (!open || !appointment) {
       initializedKeyRef.current = '';
+      setFollowUpType('General Follow-up');
       setFollowUpDate('');
       setFollowUpTime('');
       setRemarks('');
@@ -93,6 +96,7 @@ export const SalesFollowUpModal: React.FC<SalesFollowUpModalProps> = ({
     const latestEntry = history.length > 0 ? history[history.length - 1] : null;
     const currentEffectiveNext = getEffectiveSalesFollowUpDate(appointment);
     const currentEffectiveNextTime = getEffectiveSalesFollowUpTime(appointment);
+    setFollowUpType(inferFollowUpTypeFromAppointment(appointment));
 
     if (mode === 'edit') {
       setEditingEntryId(latestEntry?.id || '');
@@ -184,6 +188,7 @@ export const SalesFollowUpModal: React.FC<SalesFollowUpModalProps> = ({
       if (mode === 'add') {
         method = 'POST';
         payload = {
+          followUpType,
           followUpDate: followUpDate.trim(),
           followUpTime: followUpTime.trim(),
           remarks: remarks.trim(),
@@ -195,6 +200,7 @@ export const SalesFollowUpModal: React.FC<SalesFollowUpModalProps> = ({
         method = 'PUT';
         payload = {
           entryId: editingEntryId || undefined,
+          followUpType,
           followUpDate: followUpDate.trim(),
           followUpTime: followUpTime.trim(),
           remarks: remarks.trim(),
@@ -206,6 +212,7 @@ export const SalesFollowUpModal: React.FC<SalesFollowUpModalProps> = ({
         url = `/api/sales/follow-ups/${encodeURIComponent(appointment.id)}/complete`;
         method = 'POST';
         payload = {
+          followUpType,
           followUpTime: followUpTime.trim(),
           remarks: remarks.trim(),
           conversationNotes: conversationNotes.trim(),
@@ -333,6 +340,29 @@ export const SalesFollowUpModal: React.FC<SalesFollowUpModalProps> = ({
             <div className="flex items-start gap-2 p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{error}</span>
+            </div>
+          )}
+
+          {mode !== 'complete' && (
+            <div>
+              <label
+                htmlFor="sfu-followup-type"
+                className="block text-xs font-semibold text-slate-700 mb-1"
+              >
+                Follow-up Type <span className="text-rose-500">*</span>
+              </label>
+              <select
+                id="sfu-followup-type"
+                value={followUpType}
+                onChange={(e) => setFollowUpType(e.target.value as FollowUpType)}
+                className="w-full h-10 px-3 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+              >
+                {FOLLOW_UP_TYPES.map((t) => (
+                  <option key={t} value={t}>
+                    {t}
+                  </option>
+                ))}
+              </select>
             </div>
           )}
 

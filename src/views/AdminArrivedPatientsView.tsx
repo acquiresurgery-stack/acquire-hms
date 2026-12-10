@@ -22,6 +22,7 @@ interface AdminArrivedPatientsViewProps {
   onOpenStatusModal?: (apt: Appointment, targetStatus?: string) => void;
   onRefreshData?: () => Promise<void> | void;
   onNotify?: (type: 'success' | 'error' | 'info', title: string, message?: string) => void;
+  onAddPatientNote?: (patient: Patient | null, appointment: Appointment | null) => void;
 }
 
 function buildFallbackPatientFromRow(row: MasterAdminPatientRow): Patient {
@@ -57,6 +58,7 @@ export const AdminArrivedPatientsView: React.FC<AdminArrivedPatientsViewProps> =
   onOpenStatusModal,
   onRefreshData,
   onNotify,
+  onAddPatientNote,
 }) => {
   const [serverRows, setServerRows] = useState<MasterAdminPatientRow[] | null>(null);
   const [fetchingRows, setFetchingRows] = useState(false);
@@ -249,6 +251,14 @@ export const AdminArrivedPatientsView: React.FC<AdminArrivedPatientsViewProps> =
         }
         canEditRow={canEditRow}
         onUpdateRowStatus={handleUpdateRowStatus}
+        onAddPatientNote={
+          onAddPatientNote
+            ? (row) => {
+                const { pat, apt } = resolveRowTarget(row);
+                onAddPatientNote(pat, apt);
+              }
+            : undefined
+        }
       />
     </div>
   );

@@ -1,20 +1,54 @@
 import React from 'react';
-import { X, Printer, RotateCcw } from 'lucide-react';
-import type { Appointment, Hospital, Patient } from '../../types/hms';
+import { X, Printer, RotateCcw, CalendarClock, CheckCircle2 } from 'lucide-react';
+import type {
+  Appointment,
+  FollowUpRecord,
+  FollowUpType,
+  FollowUpWorkflowStatus,
+  Hospital,
+  Patient,
+} from '../../types/hms';
 import {
   formatCurrency,
+  formatFollowUpTimeDisplay,
   getConfirmationStatus,
   getLeadStatus,
   getPatientAppointments,
+  getPatientFollowUpHistory,
 } from '../../utils/hmsLogic';
 import { StatusBadge } from '../StatusBadge';
 import { ConfirmationBadge } from '../ConfirmationBadge';
+
+function getFollowUpTypeBadgeClass(type: FollowUpType): string {
+  switch (type) {
+    case 'Package Follow-up':
+      return 'bg-violet-50 text-violet-800 border-violet-200';
+    case 'Surgery Recommended Follow-up':
+      return 'bg-indigo-50 text-indigo-800 border-indigo-200';
+    case 'General Follow-up':
+    default:
+      return 'bg-sky-50 text-sky-800 border-sky-200';
+  }
+}
+
+function getFollowUpStatusBadgeClass(status: FollowUpWorkflowStatus): string {
+  switch (status) {
+    case 'Follow-up Done':
+      return 'bg-emerald-50 text-emerald-800 border-emerald-200';
+    case 'Rescheduled':
+      return 'bg-blue-50 text-blue-800 border-blue-200';
+    case 'Pending':
+    default:
+      return 'bg-amber-50 text-amber-800 border-amber-200';
+  }
+}
 
 interface PatientHistoryModalProps {
   open: boolean;
   patient: Patient | null;
   appointments: Appointment[];
   overrideAppointments?: Appointment[] | null;
+  followUps?: FollowUpRecord[];
   loading?: boolean;
   hospitals: Hospital[];
   onClose: () => void;
@@ -26,6 +60,7 @@ export const PatientHistoryModal: React.FC<PatientHistoryModalProps> = ({
   patient,
   appointments,
   overrideAppointments = null,
+  followUps = [],
   loading = false,
   hospitals,
   onClose,
@@ -37,6 +72,7 @@ export const PatientHistoryModal: React.FC<PatientHistoryModalProps> = ({
     overrideAppointments !== null
       ? overrideAppointments
       : getPatientAppointments(patient, appointments);
+  const patientFollowUps = getPatientFollowUpHistory(patient, followUps);
   const resolvedPatientLeadStatus =
     patient?.leadStatus ||
     (patientApts.some((a) => getLeadStatus(a) === 'Closed') ? 'Closed' : 'Open');
@@ -396,6 +432,130 @@ export const PatientHistoryModal: React.FC<PatientHistoryModalProps> = ({
                                     <span className="font-mono text-slate-400 tabular-nums">
                                       {new Date(h.timestamp).toLocaleString()}
                                     </span>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Follow-up History Section */}
+              <div className="space-y-3" data-testid="patient-followup-history-section">
+                <div className="flex items-center gap-1.5">
+                  <CalendarClock className="w-3.5 h-3.5 text-blue-600" />
+                  <h3 className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
+                    Follow-up History ({patientFollowUps.length})
+                  </h3>
+                </div>
+
+                {patientFollowUps.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-4 text-center border border-dashed border-slate-200 rounded-lg">
+                    No follow-up records logged for this patient yet.
+                  </p>
+                ) : (
+                  <div className="space-y-3">
+                    {patientFollowUps.map((fu) => {
+                      const fuHosp = hospitals.find((h) => h.id === fu.hospitalId);
+                      const notesChronological = [...(fu.notesHistory || [])].reverse();
+                      return (
+                        <div
+                          key={fu.id}
+                          className="p-4 rounded-lg border border-slate-200 bg-white space-y-2.5 text-xs"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-semibold ${getFollowUpTypeBadgeClass(
+                                  fu.followUpType
+                                )}`}
+                              >
+                                {fu.followUpType}
+                              </span>
+                              <span
+                                className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-semibold ${getFollowUpStatusBadgeClass(
+                                  fu.status
+                                )}`}
+                              >
+                                {fu.status}
+                              </span>
+                            </div>
+                            <span className="text-[11px] font-medium text-slate-600 tabular-nums">
+                              Scheduled: <strong className="text-slate-900">{fu.scheduledDate || '—'}</strong>
+                              {fu.scheduledTime
+                                ? ` · ${formatFollowUpTimeDisplay(fu.scheduledTime)}`
+                                : ''}
+                            </span>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-600">
+                            <span>
+                              <strong className="text-slate-800">Assigned Staff:</strong>{' '}
+                              {fu.assignedStaffName || 'Unassigned'}
+                            </span>
+                            {fuHosp && (
+                              <span>
+                                <strong className="text-slate-800">Hospital:</strong> {fuHosp.name}
+                              </span>
+                            )}
+                          </div>
+
+                          {fu.latestNote && (
+                            <div className="p-2.5 rounded-md bg-slate-50 border border-slate-200/80 text-slate-800">
+                              <span className="text-[10.5px] font-semibold uppercase tracking-wide text-slate-500 block mb-0.5">
+                                Latest Note
+                              </span>
+                              {fu.latestNote}
+                            </div>
+                          )}
+
+                          {fu.status === 'Follow-up Done' && (
+                            <div className="p-2.5 rounded-md bg-emerald-50/70 border border-emerald-200 text-emerald-950 space-y-1">
+                              <div className="flex items-center gap-1.5 font-semibold text-emerald-800">
+                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                                <span>
+                                  Follow-up Completed
+                                  {fu.completedDate ? ` on ${fu.completedDate}` : ''}
+                                  {fu.completedTime ? ` at ${fu.completedTime}` : ''}
+                                  {fu.completedBy ? ` · by ${fu.completedBy}` : ''}
+                                </span>
+                              </div>
+                              {fu.completedNotes && (
+                                <p className="text-[11px] text-emerald-900">
+                                  Completion Note: {fu.completedNotes}
+                                </p>
+                              )}
+                            </div>
+                          )}
+
+                          {notesChronological.length > 0 && (
+                            <div className="pt-2 border-t border-slate-100 space-y-1.5">
+                              <div className="text-[11px] font-semibold text-slate-500">
+                                Notes &amp; Reschedule History ({notesChronological.length})
+                              </div>
+                              <div className="space-y-1.5">
+                                {notesChronological.map((item) => (
+                                  <div
+                                    key={item.id}
+                                    className="p-2 rounded-md bg-slate-50/90 border border-slate-200/70 text-[11px] space-y-0.5"
+                                  >
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <span className="font-semibold text-slate-800">
+                                        {item.status}
+                                        {item.scheduledDate ? ` · Scheduled ${item.scheduledDate}` : ''}
+                                      </span>
+                                      <span className="font-mono text-[10.5px] text-slate-400 tabular-nums">
+                                        {new Date(item.createdAt).toLocaleString()}
+                                      </span>
+                                    </div>
+                                    <p className="text-slate-700">{item.note}</p>
+                                    <div className="text-[10.5px] text-slate-500">
+                                      By {item.createdBy}
+                                    </div>
                                   </div>
                                 ))}
                               </div>

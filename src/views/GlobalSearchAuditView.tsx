@@ -9,6 +9,7 @@ import {
   UserCheck,
   Users,
   X,
+  StickyNote,
 } from 'lucide-react';
 import type { Appointment, Hospital, Patient } from '../types/hms';
 import {
@@ -29,6 +30,7 @@ import { SearchableSelect } from '../components/SearchableSelect';
 import { Pagination } from '../components/Pagination';
 import { IconButtonWithTooltip } from '../components/IconButtonWithTooltip';
 import { UnifiedFilterPanel } from '../components/UnifiedFilterPanel';
+import { ActionMenu } from '../components/ActionMenu';
 
 interface GlobalSearchAuditViewProps {
   hospital: Hospital;
@@ -40,6 +42,7 @@ interface GlobalSearchAuditViewProps {
   onViewAppointmentDetails: (apt: Appointment) => void;
   onScheduleRevisit: (patient: Patient, sourceApt?: Appointment | null) => void;
   onCompleteRegistration: (apt: Appointment) => void;
+  onAddPatientNote?: (patient: Patient, sourceApt?: Appointment | null) => void;
 }
 
 export const GlobalSearchAuditView: React.FC<GlobalSearchAuditViewProps> = ({
@@ -52,6 +55,7 @@ export const GlobalSearchAuditView: React.FC<GlobalSearchAuditViewProps> = ({
   onViewAppointmentDetails,
   onScheduleRevisit,
   onCompleteRegistration,
+  onAddPatientNote,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [visitTypeFilter, setVisitTypeFilter] = useState('All');
@@ -402,6 +406,34 @@ export const GlobalSearchAuditView: React.FC<GlobalSearchAuditViewProps> = ({
                             variant="teal"
                             onClick={() => onScheduleRevisit(patient, latestAppointment)}
                           />
+                          <ActionMenu
+                            ariaLabel={`More actions for ${patient.name}`}
+                            items={[
+                              onAddPatientNote && {
+                                label: 'Add Note',
+                                icon: StickyNote,
+                                onClick: () => onAddPatientNote(patient, latestAppointment),
+                              },
+                              {
+                                label: 'View Complete History',
+                                icon: History,
+                                onClick: () => onViewPatientHistory(patient),
+                              },
+                              pendingRegistrationAppointment && {
+                                label: needsArrivedReg
+                                  ? 'Complete Registration'
+                                  : 'Mark Arrived & Register',
+                                icon: UserCheck,
+                                onClick: () =>
+                                  onCompleteRegistration(pendingRegistrationAppointment),
+                              },
+                              {
+                                label: 'Schedule Revisit',
+                                icon: RotateCcw,
+                                onClick: () => onScheduleRevisit(patient, latestAppointment),
+                              },
+                            ].filter(Boolean) as any[]}
+                          />
                         </div>
                       </td>
                     </tr>
@@ -527,13 +559,24 @@ export const GlobalSearchAuditView: React.FC<GlobalSearchAuditViewProps> = ({
                                             </div>
                                           </td>
                                             <td className="py-2.5 px-3 text-right whitespace-nowrap">
-                                              <button
-                                                type="button"
-                                                onClick={() => onViewAppointmentDetails(apt)}
-                                                className="text-xs font-semibold text-blue-600 hover:text-blue-800 cursor-pointer"
-                                              >
-                                                Details
-                                              </button>
+                                              <div className="inline-flex items-center justify-end gap-2">
+                                                {onAddPatientNote && (
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => onAddPatientNote(patient, apt)}
+                                                    className="text-xs font-semibold text-slate-700 hover:text-blue-700 cursor-pointer"
+                                                  >
+                                                    Add Note
+                                                  </button>
+                                                )}
+                                                <button
+                                                  type="button"
+                                                  onClick={() => onViewAppointmentDetails(apt)}
+                                                  className="text-xs font-semibold text-blue-600 hover:text-blue-800 cursor-pointer"
+                                                >
+                                                  Details
+                                                </button>
+                                              </div>
                                             </td>
                                         </tr>
                                       );

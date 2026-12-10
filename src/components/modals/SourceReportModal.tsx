@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Building2, Eye, Lock, RotateCcw, Search, X } from 'lucide-react';
+import { Building2, Eye, Lock, RotateCcw, Search, StickyNote, X } from 'lucide-react';
 import type { Appointment, Doctor, Hospital, Patient, UserRole } from '../../types/hms';
 import {
   formatBookedByDisplay,
@@ -17,6 +17,7 @@ import {
 import { Pagination } from '../Pagination';
 import { StatusBadge } from '../StatusBadge';
 import { VisitTypeBadge } from '../VisitTypeBadge';
+import { ActionMenu } from '../ActionMenu';
 
 interface SourceReportModalProps {
   open: boolean;
@@ -31,6 +32,7 @@ interface SourceReportModalProps {
   isRevenueMode?: boolean;
   onClose: () => void;
   onViewDetails?: (apt: Appointment) => void;
+  onAddPatientNote?: (apt: Appointment) => void;
 }
 
 export const SourceReportModal: React.FC<SourceReportModalProps> = ({
@@ -46,6 +48,7 @@ export const SourceReportModal: React.FC<SourceReportModalProps> = ({
   isRevenueMode = false,
   onClose,
   onViewDetails,
+  onAddPatientNote,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [currentPage, setCurrentPage] = useState(1);
@@ -226,13 +229,18 @@ export const SourceReportModal: React.FC<SourceReportModalProps> = ({
                   <th className="py-3.5 px-4 whitespace-nowrap">Visit Type</th>
                   <th className="py-3.5 px-4 whitespace-nowrap">Workflow Status</th>
                   <th className="py-3.5 px-4 sm:px-5 text-right whitespace-nowrap">Surgery Amount</th>
-                  {onViewDetails && <th className="py-3.5 px-4 text-right whitespace-nowrap w-[70px]">Action</th>}
+                  {(onViewDetails || onAddPatientNote) && (
+                    <th className="py-3.5 px-4 text-right whitespace-nowrap w-[108px]">Action</th>
+                  )}
                 </tr>
               </thead>
               <tbody className="text-[13px]">
                 {paginated.items.length === 0 ? (
                   <tr>
-                    <td colSpan={onViewDetails ? 9 : 8} className="py-14 text-center text-xs text-slate-500">
+                    <td
+                      colSpan={onViewDetails || onAddPatientNote ? 9 : 8}
+                      className="py-14 text-center text-xs text-slate-500"
+                    >
                       No matching appointment records found.
                     </td>
                   </tr>
@@ -299,16 +307,35 @@ export const SourceReportModal: React.FC<SourceReportModalProps> = ({
                             <span className="text-slate-400 font-normal">—</span>
                           )}
                         </td>
-                        {onViewDetails && (
+                        {(onViewDetails || onAddPatientNote) && (
                           <td className="py-3.5 px-4 align-middle text-right whitespace-nowrap">
-                            <button
-                              type="button"
-                              onClick={() => onViewDetails(apt)}
-                              aria-label={`View details for ${apt.patientName}`}
-                              className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-blue-600 hover:border-blue-300 hover:bg-blue-50 transition-colors cursor-pointer"
-                            >
-                              <Eye className="w-4 h-4" />
-                            </button>
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              {onViewDetails && (
+                                <button
+                                  type="button"
+                                  onClick={() => onViewDetails(apt)}
+                                  aria-label={`View details for ${apt.patientName}`}
+                                  className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 bg-white text-slate-600 hover:text-blue-600 hover:border-blue-300 hover:bg-blue-50 transition-colors cursor-pointer"
+                                >
+                                  <Eye className="w-4 h-4" />
+                                </button>
+                              )}
+                              <ActionMenu
+                                ariaLabel={`More actions for ${apt.patientName}`}
+                                items={[
+                                  onAddPatientNote && {
+                                    label: 'Add Note',
+                                    icon: StickyNote,
+                                    onClick: () => onAddPatientNote(apt),
+                                  },
+                                  onViewDetails && {
+                                    label: 'View Details',
+                                    icon: Eye,
+                                    onClick: () => onViewDetails(apt),
+                                  },
+                                ].filter(Boolean) as any[]}
+                              />
+                            </div>
                           </td>
                         )}
                       </tr>

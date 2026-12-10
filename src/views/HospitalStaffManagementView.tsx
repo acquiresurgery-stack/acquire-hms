@@ -13,8 +13,12 @@ import {
   UserX,
   Eye,
   EyeOff,
+  Search,
+  Users,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
-import type { Hospital, UserAccount, UserStatus } from '../types/hms';
+import type { Hospital, UserAccount, UserStatus, UserRole, Doctor } from '../types/hms';
 import { apiFetch } from '../utils/api';
 import { IconButtonWithTooltip } from '../components/IconButtonWithTooltip';
 import { ActionMenu } from '../components/ActionMenu';
@@ -22,6 +26,7 @@ import { ActionMenu } from '../components/ActionMenu';
 interface HospitalStaffManagementViewProps {
   currentUser: UserAccount;
   hospitals: Hospital[];
+  doctors?: Doctor[];
   onNotify: (type: 'success' | 'error' | 'info', title: string, message?: string) => void;
   onManageTreatments: (hospital: Hospital) => void;
   onEditHospital: (hospital: Hospital) => void;
@@ -33,6 +38,7 @@ interface HospitalStaffManagementViewProps {
 export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewProps> = ({
   currentUser,
   hospitals,
+  doctors = [],
   onNotify,
   onManageTreatments,
   onEditHospital,
@@ -44,9 +50,22 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
   const [loading, setLoading] = useState(true);
   const [showRegisterHospitalForm, setShowRegisterHospitalForm] = useState(false);
 
-  // Hospital Registration & Admin Form State (Section A)
+  // Search & Filter State for Hospitals
+  const [hospSearch, setHospSearch] = useState('');
+  const [hospPage, setHospPage] = useState(1);
+  const hospPageSize = 5;
+
+  // Search & Filter State for Staff
+  const [staffSearch, setStaffSearch] = useState('');
+  const [staffRoleFilter, setStaffRoleFilter] = useState<string>('all');
+  const [staffHospitalFilter, setStaffHospitalFilter] = useState<string>('all');
+  const [staffPage, setStaffPage] = useState(1);
+  const staffPageSize = 8;
+
+  // Hospital Registration & Admin Form State
   const [hospName, setHospName] = useState('');
   const [hospPhone, setHospPhone] = useState('');
+  const [hospEmail, setHospEmail] = useState('');
   const [adminPassword, setAdminPassword] = useState('');
   const [showAdminPassword, setShowAdminPassword] = useState(false);
   const [registeringHospital, setRegisteringHospital] = useState(false);
@@ -63,17 +82,20 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
   const [submittingFd, setSubmittingFd] = useState(false);
   const [fdModalError, setFdModalError] = useState('');
 
-  // Sales Staff Modal State (Section B)
-  const [salesModalOpen, setSalesModalOpen] = useState(false);
-  const [salesModalMode, setSalesModalMode] = useState<'create' | 'edit' | 'reset_password'>('create');
-  const [editingSalesUser, setEditingSalesUser] = useState<UserAccount | null>(null);
-  const [salesName, setSalesName] = useState('');
-  const [salesPhone, setSalesPhone] = useState('');
-  const [salesPassword, setSalesPassword] = useState('');
-  const [showSalesPassword, setShowSalesPassword] = useState(false);
-  const [salesStatus, setSalesStatus] = useState<UserStatus>('active');
-  const [submittingSales, setSubmittingSales] = useState(false);
-  const [salesModalError, setSalesModalError] = useState('');
+  // General Staff Modal State (Add / Edit / Reset Password)
+  const [staffModalOpen, setStaffModalOpen] = useState(false);
+  const [staffModalMode, setStaffModalMode] = useState<'create' | 'edit' | 'reset_password'>('create');
+  const [editingStaffUser, setEditingStaffUser] = useState<UserAccount | null>(null);
+  const [staffName, setStaffName] = useState('');
+  const [staffPhone, setStaffPhone] = useState('');
+  const [staffEmail, setStaffEmail] = useState('');
+  const [staffRole, setStaffRole] = useState<UserRole>('sales');
+  const [staffHospitalId, setStaffHospitalId] = useState<string>('');
+  const [staffPassword, setStaffPassword] = useState('');
+  const [showStaffPassword, setShowStaffPassword] = useState(false);
+  const [staffStatus, setStaffStatus] = useState<UserStatus>('active');
+  const [submittingStaff, setSubmittingStaff] = useState(false);
+  const [staffModalError, setStaffModalError] = useState('');
   const [togglingUserId, setTogglingUserId] = useState<string | null>(null);
 
   const loadUsers = useCallback(async () => {
@@ -95,13 +117,108 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
     loadUsers();
   }, [loadUsers]);
 
+  // Combine user accounts and doctors for unified staff view
+  const combinedStaffList = useMemo(() => {
+    const list: Array<{
+      id: string;
+      name: string;
+      role: UserRole | 'doctor';
+      hospitalId: string | null;
+      email?: string;
+      phone: string;
+      status: UserStatus;
+      createdAt: string;
+      isDoctor?: boolean;
+      rawUser?: UserAccount;
+    }> = [];
+
+    for (const u of users) {
+      if (u.role === 'admin') continue;
+      list.push({
+        id: u.id,
+        name: u.name,
+        role: u.role,
+        hospitalId: u.hospitalId ?? null,
+        email: u.email || '—',
+        phone: u.phone,
+        status: u.status,
+        createdAt: u.createdAt || new Date().toISOString(),
+        rawUser: u,
+      });
+    }
+
+    for (const d of doctors) {
+      list.push({
+        id: `doc-${d.id}`,
+        name: d.name,
+        role: 'doctor',
+        hospitalId: d.hospitalId,
+        email: '—',
+        phone: d.phone,
+        status: d.availabilityStatus === 'On Leave' ? 'inactive' : 'active',
+        createdAt: new Date().toISOString(),
+        isDoctor: true,
+      });
+    }
+
+    return list;
+  }, [users, doctors]);
+
+  // Filtered hospitals
+  const filteredHospitals = useMemo(() => {
+    const term = hospSearch.trim().toLowerCase();
+    if (!term) return hospitals;
+    return hospitals.filter(
+      (h) =>
+        h.name.toLowerCase().includes(term) ||
+        h.code.toLowerCase().includes(term) ||
+        h.phone.includes(term) ||
+        (h.email && h.email.toLowerCase().includes(term)) ||
+        h.contactPerson.toLowerCase().includes(term)
+    );
+  }, [hospitals, hospSearch]);
+
+  const totalHospPages = Math.max(1, Math.ceil(filteredHospitals.length / hospPageSize));
+  const paginatedHospitals = useMemo(() => {
+    const start = (hospPage - 1) * hospPageSize;
+    return filteredHospitals.slice(start, start + hospPageSize);
+  }, [filteredHospitals, hospPage, hospPageSize]);
+
+  // Filtered staff list
+  const filteredStaffList = useMemo(() => {
+    return combinedStaffList.filter((s) => {
+      const term = staffSearch.trim().toLowerCase();
+      const matchesSearch =
+        !term ||
+        s.name.toLowerCase().includes(term) ||
+        s.phone.includes(term) ||
+        (s.email && s.email.toLowerCase().includes(term));
+
+      const matchesRole =
+        staffRoleFilter === 'all' || s.role === staffRoleFilter;
+
+      const matchesHospital =
+        staffHospitalFilter === 'all' ||
+        (staffHospitalFilter === 'none' && !s.hospitalId) ||
+        s.hospitalId === staffHospitalFilter;
+
+      return matchesSearch && matchesRole && matchesHospital;
+    });
+  }, [combinedStaffList, staffSearch, staffRoleFilter, staffHospitalFilter]);
+
+  const totalStaffPages = Math.max(1, Math.ceil(filteredStaffList.length / staffPageSize));
+  const paginatedStaffList = useMemo(() => {
+    const start = (staffPage - 1) * staffPageSize;
+    return filteredStaffList.slice(start, start + staffPageSize);
+  }, [filteredStaffList, staffPage, staffPageSize]);
+
   const frontDeskUsers = useMemo(() => users.filter((u) => u.role === 'front_desk'), [users]);
-  const salesUsers = useMemo(() => users.filter((u) => u.role === 'sales'), [users]);
   const hospitalAdminUsers = useMemo(() => users.filter((u) => u.role === 'hospital_admin'), [users]);
 
   const resetRegisterHospitalForm = () => {
     setHospName('');
     setHospPhone('');
+    setHospEmail('');
     setAdminPassword('');
     setShowAdminPassword(false);
     setHospFormError('');
@@ -118,15 +235,18 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
     setFdModalError('');
   };
 
-  const closeSalesModal = () => {
-    setSalesModalOpen(false);
-    setEditingSalesUser(null);
-    setSalesName('');
-    setSalesPhone('');
-    setSalesPassword('');
-    setShowSalesPassword(false);
-    setSalesStatus('active');
-    setSalesModalError('');
+  const closeStaffModal = () => {
+    setStaffModalOpen(false);
+    setEditingStaffUser(null);
+    setStaffName('');
+    setStaffPhone('');
+    setStaffEmail('');
+    setStaffRole('sales');
+    setStaffHospitalId('');
+    setStaffPassword('');
+    setShowStaffPassword(false);
+    setStaffStatus('active');
+    setStaffModalError('');
   };
 
   // Register Hospital Handler
@@ -136,7 +256,7 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
     setHospFormError('');
 
     if (!hospName.trim() || !hospPhone.trim() || !adminPassword) {
-      setHospFormError('All fields (Hospital Name, Mobile Number, Hospital Admin Password) are required.');
+      setHospFormError('Hospital Name, Mobile Number, and Hospital Admin Password are required.');
       return;
     }
     if (adminPassword.length < 6) {
@@ -152,6 +272,7 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
         body: JSON.stringify({
           name: hospName.trim(),
           phone: hospPhone.trim(),
+          email: hospEmail.trim() || undefined,
           adminPhone: hospPhone.trim(),
           adminPassword,
           adminName: `${hospName.trim()} Admin`,
@@ -273,7 +394,7 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
     }
   };
 
-  // Toggle Activate / Deactivate for Front Desk or Sales Staff directly
+  // Toggle Activate / Deactivate for User Account
   const handleToggleUserStatus = async (user: UserAccount) => {
     if (togglingUserId) return;
     if (user.id === currentUser.id) {
@@ -313,162 +434,186 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
     }
   };
 
-  // Sales Staff Handlers (Section B)
-  const openAddSalesModal = () => {
-    setSalesModalMode('create');
-    setEditingSalesUser(null);
-    setSalesName('');
-    setSalesPhone('');
-    setSalesPassword('');
-    setSalesStatus('active');
-    setSalesModalError('');
-    setSalesModalOpen(true);
+  // Staff Handlers (Add / Edit / Reset Password)
+  const openAddStaffModal = () => {
+    setStaffModalMode('create');
+    setEditingStaffUser(null);
+    setStaffName('');
+    setStaffPhone('');
+    setStaffEmail('');
+    setStaffRole('sales');
+    setStaffHospitalId(hospitals[0]?.id || '');
+    setStaffPassword('');
+    setStaffStatus('active');
+    setStaffModalError('');
+    setStaffModalOpen(true);
   };
 
-  const openEditSalesModal = (user: UserAccount) => {
-    setSalesModalMode('edit');
-    setEditingSalesUser(user);
-    setSalesName(user.name);
-    setSalesPhone(user.phone);
-    setSalesPassword('');
-    setSalesStatus(user.status);
-    setSalesModalError('');
-    setSalesModalOpen(true);
+  const openEditStaffModal = (user: UserAccount) => {
+    setStaffModalMode('edit');
+    setEditingStaffUser(user);
+    setStaffName(user.name);
+    setStaffPhone(user.phone);
+    setStaffEmail(user.email || '');
+    setStaffRole(user.role);
+    setStaffHospitalId(user.hospitalId || '');
+    setStaffPassword('');
+    setStaffStatus(user.status);
+    setStaffModalError('');
+    setStaffModalOpen(true);
   };
 
-  const openResetPasswordSalesModal = (user: UserAccount) => {
-    setSalesModalMode('reset_password');
-    setEditingSalesUser(user);
-    setSalesName(user.name);
-    setSalesPhone(user.phone);
-    setSalesPassword('');
-    setSalesStatus(user.status);
-    setSalesModalError('');
-    setSalesModalOpen(true);
+  const openResetPasswordStaffModal = (user: UserAccount) => {
+    setStaffModalMode('reset_password');
+    setEditingStaffUser(user);
+    setStaffName(user.name);
+    setStaffPhone(user.phone);
+    setStaffEmail(user.email || '');
+    setStaffRole(user.role);
+    setStaffHospitalId(user.hospitalId || '');
+    setStaffPassword('');
+    setStaffStatus(user.status);
+    setStaffModalError('');
+    setStaffModalOpen(true);
   };
 
-  const handleSaveSalesStaff = async (e: React.FormEvent) => {
+  const handleSaveStaffMember = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (submittingSales) return;
-    setSalesModalError('');
+    if (submittingStaff) return;
+    setStaffModalError('');
 
-    if (salesModalMode === 'reset_password') {
-      if (!salesPassword || salesPassword.length < 6) {
-        setSalesModalError('New password must be at least 6 characters.');
+    if (staffModalMode === 'reset_password') {
+      if (!staffPassword || staffPassword.length < 6) {
+        setStaffModalError('New password must be at least 6 characters.');
         return;
       }
     } else {
-      if (!salesName.trim() || !salesPhone.trim()) {
-        setSalesModalError('Full Name and Mobile Number are required.');
+      if (!staffName.trim() || !staffPhone.trim()) {
+        setStaffModalError('Staff Name and Mobile Number are required.');
         return;
       }
-      if (!editingSalesUser && (!salesPassword || salesPassword.length < 6)) {
-        setSalesModalError('Password must be at least 6 characters.');
+      if ((staffRole === 'front_desk' || staffRole === 'hospital_admin') && !staffHospitalId) {
+        setStaffModalError('Please select a hospital assignment for Front Desk or Hospital Admin roles.');
         return;
       }
-      if (salesPassword && salesPassword.length < 6) {
-        setSalesModalError('Password must be at least 6 characters.');
+      if (!editingStaffUser && (!staffPassword || staffPassword.length < 6)) {
+        setStaffPassword('');
+        setStaffModalError('Password must be at least 6 characters.');
+        return;
+      }
+      if (staffPassword && staffPassword.length < 6) {
+        setStaffModalError('Password must be at least 6 characters.');
         return;
       }
     }
 
-    setSubmittingSales(true);
+    setSubmittingStaff(true);
     try {
-      if (editingSalesUser) {
+      if (editingStaffUser) {
         const payload: Record<string, unknown> = {
-          name: salesName.trim(),
+          name: staffName.trim(),
           countryCode: '+91',
-          phone: salesPhone.trim(),
-          role: 'sales',
-          hospitalId: null,
-          status: salesStatus,
+          phone: staffPhone.trim(),
+          email: staffEmail.trim() || undefined,
+          role: staffRole,
+          hospitalId: staffRole === 'sales' ? null : staffHospitalId || null,
+          status: staffStatus,
         };
-        if (salesPassword) {
-          payload.password = salesPassword;
+        if (staffPassword) {
+          payload.password = staffPassword;
         }
 
-        const res = await apiFetch(`/api/users/${editingSalesUser.id}`, {
+        const res = await apiFetch(`/api/users/${editingStaffUser.id}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
-          setSalesModalError(data?.error || 'Could not update Sales staff.');
+          setStaffModalError(data?.error || 'Could not update staff account.');
           return;
         }
         onNotify(
           'success',
-          salesModalMode === 'reset_password' ? 'Password Reset' : 'Sales Staff Updated',
-          salesModalMode === 'reset_password'
+          staffModalMode === 'reset_password' ? 'Password Reset' : 'Staff Account Updated',
+          staffModalMode === 'reset_password'
             ? `Updated password for ${data.name}.`
-            : `Updated Sales staff ${data.name}.`
+            : `Updated staff member ${data.name}.`
         );
       } else {
         const res = await apiFetch('/api/users', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            name: salesName.trim(),
+            name: staffName.trim(),
             countryCode: '+91',
-            phone: salesPhone.trim(),
-            password: salesPassword,
-            role: 'sales',
-            hospitalId: null,
+            phone: staffPhone.trim(),
+            email: staffEmail.trim() || undefined,
+            password: staffPassword,
+            role: staffRole,
+            hospitalId: staffRole === 'sales' ? null : staffHospitalId || null,
             status: 'active',
           }),
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
-          setSalesModalError(data?.error || 'Could not create Sales staff account.');
+          setStaffModalError(data?.error || 'Could not create staff account.');
           return;
         }
-        onNotify('success', 'Sales Staff Created', `Created Sales executive ${data.name}.`);
+        onNotify('success', 'Staff Account Created', `Created ${staffRole.replace('_', ' ')} staff member ${data.name}.`);
       }
 
-      closeSalesModal();
+      closeStaffModal();
       await loadUsers();
     } catch {
-      setSalesModalError('Network error while saving Sales staff.');
+      setStaffModalError('Network error while saving staff account.');
     } finally {
-      setSubmittingSales(false);
+      setSubmittingStaff(false);
     }
+  };
+
+  const resolveHospitalName = (hId: string | null) => {
+    if (!hId) return 'All Hospitals / Global';
+    const found = hospitals.find((h) => h.id === hId);
+    return found ? found.name : 'Unknown Hospital';
   };
 
   return (
     <div className="space-y-6">
-      {/* Top Page Header */}
-      <div className="bg-white border border-slate-200/90 rounded-xl p-4 sm:p-5 shadow-[0_1px_3px_rgba(15,23,42,0.04)] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex items-start gap-3">
-          <div className="w-10 h-10 rounded-lg bg-blue-50 border border-blue-100 text-blue-600 flex items-center justify-center shrink-0">
+      {/* Top Professional Page Header */}
+      <div className="bg-white border border-slate-200/90 rounded-xl p-5 sm:p-6 shadow-[0_1px_3px_rgba(15,23,42,0.04)] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-start gap-3.5">
+          <div className="w-11 h-11 rounded-xl bg-blue-50 border border-blue-100 text-blue-600 flex items-center justify-center shrink-0 shadow-xs">
             <Building2 className="w-5 h-5" />
           </div>
           <div>
-            <h2 className="font-display text-base font-bold text-slate-900">
+            <h2 className="font-display text-lg font-bold text-slate-900">
               Hospital &amp; Staff Access Management
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Manage hospital facilities, assign one dedicated Front Desk account per hospital, and manage Sales staff accounts.
+            <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
+              Manage hospital registrations, staff accounts, and access permissions from one secure administrative dashboard.
             </p>
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            resetRegisterHospitalForm();
-            setShowRegisterHospitalForm((prev) => !prev);
-          }}
-          className="inline-flex items-center gap-2 h-10 px-4 rounded-lg text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 transition-colors shadow-xs cursor-pointer shrink-0 whitespace-nowrap"
-        >
-          <Plus className="w-4 h-4" />
-          <span>{showRegisterHospitalForm ? 'Close Hospital Form' : 'Register New Hospital'}</span>
-        </button>
+        <div className="flex items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              resetRegisterHospitalForm();
+              setShowRegisterHospitalForm((prev) => !prev);
+            }}
+            className="inline-flex items-center gap-2 h-10 px-4 rounded-lg text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 transition-colors shadow-xs cursor-pointer whitespace-nowrap"
+          >
+            <Plus className="w-4 h-4" />
+            <span>{showRegisterHospitalForm ? 'Close Hospital Form' : 'Register New Hospital'}</span>
+          </button>
+        </div>
       </div>
 
       {/* Collapsible Register New Hospital Card */}
       {showRegisterHospitalForm && (
-        <div className="bg-white border border-slate-200/90 rounded-xl p-5 sm:p-6 shadow-[0_1px_3px_rgba(15,23,42,0.04)]">
+        <div className="bg-white border border-blue-200 rounded-xl p-5 sm:p-6 shadow-[0_4px_12px_rgba(37,99,235,0.08)] transition-all">
           <div className="flex items-center justify-between gap-2.5 mb-4 pb-3 border-b border-slate-200">
             <div className="flex items-center gap-2.5">
               <Plus className="w-5 h-5 text-blue-600" />
@@ -495,7 +640,7 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
           )}
 
           <form onSubmit={handleRegisterHospital} className="space-y-4" noValidate>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <div>
                 <label htmlFor="reg-hosp-name" className="block text-xs font-semibold text-slate-700 mb-1.5">
                   Hospital Name <span className="text-rose-600">*</span>
@@ -507,6 +652,19 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
                   value={hospName}
                   onChange={(e) => setHospName(e.target.value)}
                   placeholder="e.g. Apex Health Center"
+                  className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                />
+              </div>
+              <div>
+                <label htmlFor="reg-hosp-email" className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  Hospital Email
+                </label>
+                <input
+                  id="reg-hosp-email"
+                  type="email"
+                  value={hospEmail}
+                  onChange={(e) => setHospEmail(e.target.value)}
+                  placeholder="contact@apexhealth.com"
                   className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
                 />
               </div>
@@ -549,7 +707,7 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
               </div>
             </div>
 
-            <div className="flex justify-end gap-2 pt-2">
+            <div className="flex justify-end gap-2.5 pt-2">
               <button
                 type="button"
                 onClick={() => {
@@ -573,17 +731,43 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
       )}
 
       {/* ========================================================================
-          Hospital Management
+          1. Hospital Access Section
       ======================================================================== */}
-      <section aria-labelledby="section-a-heading" className="bg-white border border-slate-200/90 rounded-xl shadow-[0_1px_3px_rgba(15,23,42,0.04)] overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div>
-            <h3 id="section-a-heading" className="font-display text-sm font-bold text-slate-900">
-              Hospital Management ({hospitals.length})
-            </h3>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Each hospital can have one dedicated Front Desk account. Use Add Front Desk or Manage Front Desk to configure reception credentials.
-            </p>
+      <section aria-labelledby="hospital-access-heading" className="bg-white border border-slate-200/90 rounded-xl shadow-[0_1px_3px_rgba(15,23,42,0.04)] overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-lg bg-blue-50 border border-blue-100 text-blue-600 flex items-center justify-center shrink-0">
+              <Building2 className="w-4 h-4" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h3 id="hospital-access-heading" className="font-display text-sm font-bold text-slate-900">
+                  Hospital Access
+                </h3>
+                <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-blue-50 text-blue-700 border border-blue-200 tabular-nums">
+                  {hospitals.length}
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Manage hospital facilities, contact emails, mobile numbers, and front desk reception assignments.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <div className="relative w-full sm:w-64">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={hospSearch}
+                onChange={(e) => {
+                  setHospSearch(e.target.value);
+                  setHospPage(1);
+                }}
+                placeholder="Search hospitals..."
+                className="w-full h-9 pl-9 pr-3 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+              />
+            </div>
           </div>
         </div>
 
@@ -592,21 +776,22 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
             <thead>
               <tr>
                 <th className="py-3.5 px-5">Hospital Name</th>
-                <th className="py-3.5 px-4">Hospital Admin</th>
-                <th className="py-3.5 px-4">Hospital Contact Number</th>
-                <th className="py-3.5 px-4">Front Desk Status</th>
+                <th className="py-3.5 px-4">Email</th>
+                <th className="py-3.5 px-4">Mobile Number</th>
+                <th className="py-3.5 px-4">Status</th>
+                <th className="py-3.5 px-4">Created On</th>
                 <th className="py-3.5 px-5 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-[13px]">
-              {hospitals.length === 0 ? (
+              {paginatedHospitals.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="py-12 text-center text-xs text-slate-500">
-                    No registered hospitals found.
+                  <td colSpan={6} className="py-12 text-center text-xs text-slate-500">
+                    No registered hospitals match your search criteria.
                   </td>
                 </tr>
               ) : (
-                hospitals.map((h) => {
+                paginatedHospitals.map((h) => {
                   const linkedAdmin = hospitalAdminUsers.find((u) => u.hospitalId === h.id);
                   const linkedFd = frontDeskUsers.find((u) => u.hospitalId === h.id);
                   return (
@@ -616,53 +801,32 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
                           <span>{h.name}</span>
                           <span className="text-[11px] font-mono text-slate-400 font-normal">({h.code})</span>
                         </div>
-                        <div className="text-xs text-slate-500 font-normal">{h.address}</div>
+                        <div className="text-xs text-slate-500 font-normal">{h.address || '—'}</div>
                       </td>
-                      <td className="py-3.5 px-4 text-slate-700">
-                        {linkedAdmin ? (
-                          <div>
-                            <div className="font-semibold text-slate-900">{linkedAdmin.name}</div>
-                            <div className="text-xs text-slate-500 font-mono tabular-nums">{linkedAdmin.phone || '—'}</div>
-                          </div>
-                        ) : (
-                          <div>
-                            <div className="font-medium text-slate-700">{h.contactPerson || '—'}</div>
-                            <div className="text-xs text-slate-500 font-mono tabular-nums">{h.phone || 'No admin account'}</div>
-                          </div>
-                        )}
+                      <td className="py-3.5 px-4 text-slate-700 text-xs">
+                        {h.email || linkedAdmin?.email || '—'}
                       </td>
-                      <td className="py-3.5 px-4 text-slate-700 tabular-nums font-medium">
+                      <td className="py-3.5 px-4 text-slate-700 tabular-nums font-medium text-xs">
                         {h.phone}
                       </td>
                       <td className="py-3.5 px-4 whitespace-nowrap">
-                        {linkedFd ? (
-                          <div className="space-y-0.5">
-                            <div className="flex items-center gap-2">
-                              <span
-                                className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-xs font-semibold border ${
-                                  linkedFd.status === 'active'
-                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                    : 'bg-amber-50 text-amber-700 border-amber-200'
-                                }`}
-                              >
-                                <span
-                                  className={`w-1.5 h-1.5 rounded-full ${
-                                    linkedFd.status === 'active' ? 'bg-emerald-500' : 'bg-amber-500'
-                                  }`}
-                                />
-                                {linkedFd.status === 'active' ? 'Active' : 'Deactivated'}
-                              </span>
-                              <span className="font-semibold text-slate-900 text-xs">{linkedFd.name}</span>
-                            </div>
-                            <div className="text-xs text-slate-500 tabular-nums font-mono">
-                              {linkedFd.phone}
-                            </div>
-                          </div>
-                        ) : (
-                          <span className="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-semibold bg-slate-100 text-slate-600 border border-slate-200">
-                            Not Assigned
-                          </span>
-                        )}
+                        <span
+                          className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-xs font-semibold border ${
+                            h.status === 'active'
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : 'bg-rose-50 text-rose-700 border-rose-200'
+                          }`}
+                        >
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full ${
+                              h.status === 'active' ? 'bg-emerald-500' : 'bg-rose-500'
+                            }`}
+                          />
+                          {h.status === 'active' ? 'Active' : 'Inactive'}
+                        </span>
+                      </td>
+                      <td className="py-3.5 px-4 text-xs text-slate-500 tabular-nums whitespace-nowrap">
+                        {h.createdAt ? new Date(h.createdAt).toLocaleDateString() : '—'}
                       </td>
                       <td className="py-3.5 px-5 text-right whitespace-nowrap">
                         <div className="inline-flex items-center justify-end gap-2">
@@ -730,132 +894,281 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
             </tbody>
           </table>
         </div>
+
+        {totalHospPages > 1 && (
+          <div className="px-5 py-3 border-t border-slate-200 bg-slate-50/50 flex items-center justify-between text-xs text-slate-500">
+            <div>
+              Showing page <span className="font-semibold text-slate-700">{hospPage}</span> of <span className="font-semibold text-slate-700">{totalHospPages}</span> ({filteredHospitals.length} hospitals)
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={hospPage === 1}
+                onClick={() => setHospPage((p) => Math.max(1, p - 1))}
+                className="p-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                disabled={hospPage >= totalHospPages}
+                onClick={() => setHospPage((p) => Math.min(totalHospPages, p + 1))}
+                className="p-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
       </section>
 
       {/* ========================================================================
-          Sales Staff Management
+          2. Staff Management Section
       ======================================================================== */}
-      <section aria-labelledby="section-b-heading" className="bg-white border border-slate-200/90 rounded-xl shadow-[0_1px_3px_rgba(15,23,42,0.04)] overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
-            <h3 id="section-b-heading" className="font-display text-sm font-bold text-slate-900">
-              Sales Staff Management ({salesUsers.length})
-            </h3>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Manage Sales accounts independently of hospitals. Sales staff only access their own authorized appointments, leads, and follow-ups.
-            </p>
+      <section aria-labelledby="staff-management-heading" className="bg-white border border-slate-200/90 rounded-xl shadow-[0_1px_3px_rgba(15,23,42,0.04)] overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-lg bg-emerald-50 border border-emerald-100 text-emerald-600 flex items-center justify-center shrink-0">
+              <Users className="w-4 h-4" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h3 id="staff-management-heading" className="font-display text-sm font-bold text-slate-900">
+                  Staff Management
+                </h3>
+                <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 tabular-nums">
+                  {filteredStaffList.length}
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Manage administrative, front desk, sales executive, and doctor accounts across all hospitals.
+              </p>
+            </div>
           </div>
 
-          <button
-            type="button"
-            data-testid="add-sales-staff-btn"
-            onClick={openAddSalesModal}
-            className="inline-flex items-center gap-1.5 h-10 px-4 rounded-lg text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 transition-colors shadow-xs cursor-pointer shrink-0 whitespace-nowrap"
-          >
-            <span>+ Add Sales Staff</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2.5">
+            {/* Search staff */}
+            <div className="relative w-full sm:w-56">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={staffSearch}
+                onChange={(e) => {
+                  setStaffSearch(e.target.value);
+                  setStaffPage(1);
+                }}
+                placeholder="Search staff..."
+                className="w-full h-9 pl-9 pr-3 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+              />
+            </div>
+
+            {/* Hospital Filter */}
+            <div className="relative">
+              <select
+                value={staffHospitalFilter}
+                onChange={(e) => {
+                  setStaffHospitalFilter(e.target.value);
+                  setStaffPage(1);
+                }}
+                className="h-9 px-3 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+              >
+                <option value="all">All Hospitals</option>
+                <option value="none">No Hospital (Global)</option>
+                {hospitals.map((h) => (
+                  <option key={h.id} value={h.id}>
+                    {h.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Role Filter */}
+            <div className="relative">
+              <select
+                value={staffRoleFilter}
+                onChange={(e) => {
+                  setStaffRoleFilter(e.target.value);
+                  setStaffPage(1);
+                }}
+                className="h-9 px-3 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+              >
+                <option value="all">All Roles</option>
+                <option value="front_desk">Front Desk</option>
+                <option value="sales">Sales</option>
+                <option value="doctor">Doctor</option>
+                <option value="hospital_admin">Hospital Admin</option>
+              </select>
+            </div>
+
+            <button
+              type="button"
+              data-testid="add-staff-member-btn"
+              onClick={openAddStaffModal}
+              className="inline-flex items-center gap-1.5 h-9 px-4 rounded-lg text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 transition-colors shadow-xs cursor-pointer shrink-0 whitespace-nowrap"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Add Staff Member</span>
+            </button>
+          </div>
         </div>
 
         <div className="hms-table-wrap">
           <table className="hms-table w-full text-left border-collapse" data-testid="sales-staff-table">
             <thead>
               <tr>
-                <th className="py-3.5 px-5">Full Name</th>
-                <th className="py-3.5 px-4">Phone Number</th>
-                <th className="py-3.5 px-4">Account Status</th>
-                <th className="py-3.5 px-4">Created Date</th>
+                <th className="py-3.5 px-5">Staff Name</th>
+                <th className="py-3.5 px-4">Role</th>
+                <th className="py-3.5 px-4">Assigned Hospital</th>
+                <th className="py-3.5 px-4">Email / Phone</th>
+                <th className="py-3.5 px-4">Status</th>
                 <th className="py-3.5 px-5 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-[13px]">
-              {loading && salesUsers.length === 0 ? (
+              {loading && paginatedStaffList.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="py-12 text-center text-xs text-slate-500">
-                    Loading Sales staff accounts...
+                  <td colSpan={6} className="py-12 text-center text-xs text-slate-500">
+                    Loading staff accounts...
                   </td>
                 </tr>
-              ) : salesUsers.length === 0 ? (
+              ) : paginatedStaffList.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="py-12 text-center text-xs text-slate-500">
-                    No Sales staff accounts created yet. Click "+ Add Sales Staff" to register a sales executive.
+                  <td colSpan={6} className="py-12 text-center text-xs text-slate-500">
+                    No staff members found matching the selected filters.
                   </td>
                 </tr>
               ) : (
-                salesUsers.map((u) => (
-                  <tr key={u.id} className="hover:bg-blue-50/40 transition-colors">
-                    <td className="py-3.5 px-5 font-semibold text-slate-900">
-                      {u.name}
-                    </td>
-                    <td className="py-3.5 px-4 font-mono text-xs text-slate-700 tabular-nums">
-                      {u.phone}
-                    </td>
-                    <td className="py-3.5 px-4 whitespace-nowrap">
-                      <span
-                        className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-xs font-semibold border ${
-                          u.status === 'active'
-                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                            : 'bg-slate-100 text-slate-600 border-slate-200'
-                        }`}
-                      >
+                paginatedStaffList.map((u) => {
+                  let badgeClass = 'bg-slate-100 text-slate-700 border-slate-200';
+                  let roleLabel: string = u.role;
+                  if (u.role === 'front_desk') {
+                    badgeClass = 'bg-blue-50 text-blue-700 border-blue-200';
+                    roleLabel = 'Front Desk';
+                  } else if (u.role === 'sales') {
+                    badgeClass = 'bg-emerald-50 text-emerald-700 border-emerald-200';
+                    roleLabel = 'Sales Executive';
+                  } else if (u.role === 'doctor') {
+                    badgeClass = 'bg-purple-50 text-purple-700 border-purple-200';
+                    roleLabel = 'Doctor';
+                  } else if (u.role === 'hospital_admin') {
+                    badgeClass = 'bg-amber-50 text-amber-700 border-amber-200';
+                    roleLabel = 'Hospital Admin';
+                  }
+
+                  return (
+                    <tr key={u.id} className="hover:bg-blue-50/40 transition-colors">
+                      <td className="py-3.5 px-5 font-semibold text-slate-900">
+                        {u.name}
+                      </td>
+                      <td className="py-3.5 px-4 whitespace-nowrap">
+                        <span className={`inline-flex items-center px-2 py-0.5 rounded-md text-xs font-semibold border ${badgeClass}`}>
+                          {roleLabel}
+                        </span>
+                      </td>
+                      <td className="py-3.5 px-4 text-xs text-slate-700">
+                        {resolveHospitalName(u.hospitalId)}
+                      </td>
+                      <td className="py-3.5 px-4">
+                        <div className="text-xs text-slate-900">{u.email || '—'}</div>
+                        <div className="text-xs text-slate-500 font-mono tabular-nums">{u.phone}</div>
+                      </td>
+                      <td className="py-3.5 px-4 whitespace-nowrap">
                         <span
-                          className={`w-1.5 h-1.5 rounded-full ${
-                            u.status === 'active' ? 'bg-emerald-500' : 'bg-slate-400'
-                          }`}
-                        />
-                        {u.status === 'active' ? 'Active' : 'Inactive'}
-                      </span>
-                    </td>
-                    <td className="py-3.5 px-4 text-xs text-slate-500 whitespace-nowrap tabular-nums">
-                      {u.createdAt ? new Date(u.createdAt).toLocaleDateString() : '—'}
-                    </td>
-                    <td className="py-3.5 px-5 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center justify-end gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => openEditSalesModal(u)}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 cursor-pointer"
-                        >
-                          <Edit3 className="w-3.5 h-3.5 text-slate-500" />
-                          <span>Edit</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => openResetPasswordSalesModal(u)}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 cursor-pointer"
-                        >
-                          <KeyRound className="w-3.5 h-3.5 text-teal-600" />
-                          <span>Reset Password</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={togglingUserId === u.id}
-                          onClick={() => handleToggleUserStatus(u)}
-                          className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer disabled:opacity-50 ${
+                          className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-xs font-semibold border ${
                             u.status === 'active'
-                              ? 'text-amber-700 bg-amber-50 border-amber-200 hover:bg-amber-100'
-                              : 'text-emerald-700 bg-emerald-50 border-emerald-200 hover:bg-emerald-100'
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : 'bg-slate-100 text-slate-600 border-slate-200'
                           }`}
                         >
-                          {u.status === 'active' ? (
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full ${
+                              u.status === 'active' ? 'bg-emerald-500' : 'bg-slate-400'
+                            }`}
+                          />
+                          {u.status === 'active' ? 'Active' : 'Inactive'}
+                        </span>
+                      </td>
+                      <td className="py-3.5 px-5 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          {!u.isDoctor && u.rawUser ? (
                             <>
-                              <UserX className="w-3.5 h-3.5" />
-                              <span>Deactivate</span>
+                              <button
+                                type="button"
+                                onClick={() => openEditStaffModal(u.rawUser!)}
+                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 cursor-pointer"
+                              >
+                                <Edit3 className="w-3.5 h-3.5 text-slate-500" />
+                                <span>Edit</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openResetPasswordStaffModal(u.rawUser!)}
+                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 cursor-pointer"
+                              >
+                                <KeyRound className="w-3.5 h-3.5 text-teal-600" />
+                                <span>Reset Password</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={togglingUserId === u.rawUser!.id}
+                                onClick={() => handleToggleUserStatus(u.rawUser!)}
+                                className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer disabled:opacity-50 ${
+                                  u.status === 'active'
+                                    ? 'text-amber-700 bg-amber-50 border-amber-200 hover:bg-amber-100'
+                                    : 'text-emerald-700 bg-emerald-50 border-emerald-200 hover:bg-emerald-100'
+                                }`}
+                              >
+                                {u.status === 'active' ? (
+                                  <>
+                                    <UserX className="w-3.5 h-3.5" />
+                                    <span>Deactivate</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <UserCheck className="w-3.5 h-3.5" />
+                                    <span>Activate</span>
+                                  </>
+                                )}
+                              </button>
                             </>
                           ) : (
-                            <>
-                              <UserCheck className="w-3.5 h-3.5" />
-                              <span>Activate</span>
-                            </>
+                            <span className="text-xs text-slate-400 italic">Managed in Doctors Directory</span>
                           )}
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
         </div>
+
+        {totalStaffPages > 1 && (
+          <div className="px-5 py-3 border-t border-slate-200 bg-slate-50/50 flex items-center justify-between text-xs text-slate-500">
+            <div>
+              Showing page <span className="font-semibold text-slate-700">{staffPage}</span> of <span className="font-semibold text-slate-700">{totalStaffPages}</span> ({filteredStaffList.length} staff members)
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={staffPage === 1}
+                onClick={() => setStaffPage((p) => Math.max(1, p - 1))}
+                className="p-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                disabled={staffPage >= totalStaffPages}
+                onClick={() => setStaffPage((p) => Math.min(totalStaffPages, p + 1))}
+                className="p-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
       </section>
 
       {/* Modal: Front Desk Add / Manage */}
@@ -1014,8 +1327,8 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
         </div>
       )}
 
-      {/* Modal: Sales Staff Add / Edit / Reset Password */}
-      {salesModalOpen && (
+      {/* Modal: Add / Edit / Reset Password Staff Member */}
+      {staffModalOpen && (
         <div
           className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-900/50 backdrop-blur-[1px] p-4"
           role="dialog"
@@ -1024,70 +1337,121 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
           <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl max-w-md w-full overflow-hidden">
             <div className="flex items-center justify-between px-5 sm:px-6 py-4 border-b border-slate-200 bg-white">
               <h3 className="font-display text-base font-bold text-slate-900">
-                {salesModalMode === 'create'
-                  ? 'Add Sales Staff'
-                  : salesModalMode === 'reset_password'
-                    ? `Reset Password — ${editingSalesUser?.name}`
-                    : `Edit Sales Staff — ${editingSalesUser?.name}`}
+                {staffModalMode === 'create'
+                  ? 'Add New Staff Member'
+                  : staffModalMode === 'reset_password'
+                    ? `Reset Password — ${editingStaffUser?.name}`
+                    : `Edit Staff Member — ${editingStaffUser?.name}`}
               </h3>
               <button
                 type="button"
-                onClick={closeSalesModal}
+                onClick={closeStaffModal}
                 className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleSaveSalesStaff} noValidate>
+            <form onSubmit={handleSaveStaffMember} noValidate>
               <div className="p-5 sm:p-6 space-y-4 max-h-[75vh] overflow-y-auto">
-                {salesModalError && (
+                {staffModalError && (
                   <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800">
-                    {salesModalError}
+                    {staffModalError}
                   </div>
                 )}
 
-                {salesModalMode !== 'reset_password' && (
+                {staffModalMode !== 'reset_password' && (
                   <>
                     <div>
-                      <label htmlFor="sales-full-name" className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      <label htmlFor="staff-role-select" className="block text-xs font-semibold text-slate-700 mb-1.5">
+                        Staff Role <span className="text-rose-600">*</span>
+                      </label>
+                      <select
+                        id="staff-role-select"
+                        value={staffRole}
+                        onChange={(e) => setStaffRole(e.target.value as UserRole)}
+                        className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                      >
+                        <option value="sales">Sales Executive</option>
+                        <option value="front_desk">Front Desk</option>
+                        <option value="hospital_admin">Hospital Admin</option>
+                      </select>
+                    </div>
+
+                    {(staffRole === 'front_desk' || staffRole === 'hospital_admin') && (
+                      <div>
+                        <label htmlFor="staff-hospital-select" className="block text-xs font-semibold text-slate-700 mb-1.5">
+                          Assigned Hospital <span className="text-rose-600">*</span>
+                        </label>
+                        <select
+                          id="staff-hospital-select"
+                          value={staffHospitalId}
+                          onChange={(e) => setStaffHospitalId(e.target.value)}
+                          className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                        >
+                          <option value="">Select Hospital...</option>
+                          {hospitals.map((h) => (
+                            <option key={h.id} value={h.id}>
+                              {h.name} ({h.code})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+
+                    <div>
+                      <label htmlFor="staff-full-name" className="block text-xs font-semibold text-slate-700 mb-1.5">
                         Staff Name <span className="text-rose-600">*</span>
                       </label>
                       <input
-                        id="sales-full-name"
+                        id="staff-full-name"
                         type="text"
                         required
-                        value={salesName}
-                        onChange={(e) => setSalesName(e.target.value)}
+                        value={staffName}
+                        onChange={(e) => setStaffName(e.target.value)}
                         placeholder="Rahul Verma"
                         className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
                       />
                     </div>
 
                     <div>
-                      <label htmlFor="sales-phone-number" className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      <label htmlFor="staff-email-input" className="block text-xs font-semibold text-slate-700 mb-1.5">
+                        Email Address
+                      </label>
+                      <input
+                        id="staff-email-input"
+                        type="email"
+                        value={staffEmail}
+                        onChange={(e) => setStaffEmail(e.target.value)}
+                        placeholder="staff@example.com"
+                        className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                      />
+                    </div>
+
+                    <div>
+                      <label htmlFor="staff-phone-number" className="block text-xs font-semibold text-slate-700 mb-1.5">
                         Mobile Number <span className="text-rose-600">*</span>
                       </label>
                       <input
-                        id="sales-phone-number"
+                        id="staff-phone-number"
                         type="tel"
                         required
-                        value={salesPhone}
-                        onChange={(e) => setSalesPhone(e.target.value)}
+                        value={staffPhone}
+                        onChange={(e) => setStaffPhone(e.target.value)}
                         placeholder="9876543210"
                         className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
                       />
                     </div>
 
-                    {editingSalesUser && (
+                    {editingStaffUser && (
                       <div>
-                        <label htmlFor="sales-account-status" className="block text-xs font-semibold text-slate-700 mb-1.5">
+                        <label htmlFor="staff-account-status" className="block text-xs font-semibold text-slate-700 mb-1.5">
                           Account Status
                         </label>
                         <select
-                          id="sales-account-status"
-                          value={salesStatus}
-                          onChange={(e) => setSalesStatus(e.target.value as UserStatus)}
+                          id="staff-account-status"
+                          value={staffStatus}
+                          onChange={(e) => setStaffStatus(e.target.value as UserStatus)}
                           className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
                         >
                           <option value="active">Active</option>
@@ -1099,30 +1463,30 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
                 )}
 
                 <div>
-                  <label htmlFor="sales-password-input" className="block text-xs font-semibold text-slate-700 mb-1.5">
-                    {salesModalMode === 'create'
+                  <label htmlFor="staff-password-input" className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    {staffModalMode === 'create'
                       ? 'Password *'
-                      : salesModalMode === 'reset_password'
+                      : staffModalMode === 'reset_password'
                         ? 'New Password *'
                         : 'New Password (Optional Reset)'}
                   </label>
                   <div className="relative">
                     <input
-                      id="sales-password-input"
-                      type={showSalesPassword ? 'text' : 'password'}
-                      value={salesPassword}
-                      onChange={(e) => setSalesPassword(e.target.value)}
+                      id="staff-password-input"
+                      type={showStaffPassword ? 'text' : 'password'}
+                      value={staffPassword}
+                      onChange={(e) => setStaffPassword(e.target.value)}
                       placeholder={
-                        salesModalMode === 'edit' ? 'Leave blank to keep existing password' : 'Min 6 characters'
+                        staffModalMode === 'edit' ? 'Leave blank to keep existing password' : 'Min 6 characters'
                       }
                       className="w-full h-10 pl-3 pr-10 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
                     />
                     <button
                       type="button"
-                      onClick={() => setShowSalesPassword((prev) => !prev)}
+                      onClick={() => setShowStaffPassword((prev) => !prev)}
                       className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
                     >
-                      {showSalesPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      {showStaffPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
                   </div>
                 </div>
@@ -1131,21 +1495,21 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
               <div className="flex justify-end gap-2.5 px-5 sm:px-6 py-3.5 border-t border-slate-200 bg-slate-50/80">
                 <button
                   type="button"
-                  onClick={closeSalesModal}
+                  onClick={closeStaffModal}
                   className="h-9 px-4 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  disabled={submittingSales}
+                  disabled={submittingStaff}
                   className="h-9 px-5 rounded-lg bg-blue-600 hover:bg-blue-700 text-xs font-semibold text-white disabled:opacity-60 cursor-pointer shadow-xs"
                 >
-                  {submittingSales
+                  {submittingStaff
                     ? 'Saving...'
-                    : salesModalMode === 'create'
-                      ? 'Create Sales Staff'
-                      : salesModalMode === 'reset_password'
+                    : staffModalMode === 'create'
+                      ? 'Create Staff Member'
+                      : staffModalMode === 'reset_password'
                         ? 'Update Password'
                         : 'Save Changes'}
                 </button>

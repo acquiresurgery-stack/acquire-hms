@@ -17,11 +17,14 @@ import {
   Eye,
   Pencil,
   ShieldAlert,
+  StickyNote,
 } from 'lucide-react';
 import type {
   AdminTab,
   Appointment,
   Doctor,
+  FollowUpRecord,
+  FollowUpStaffOption,
   Hospital,
   HospitalStatus,
   Patient,
@@ -66,6 +69,7 @@ import { AdminGlobalPatientRegistryView } from './AdminGlobalPatientRegistryView
 import { HospitalStaffManagementView } from './HospitalStaffManagementView';
 import { SalesAppointmentsView } from './SalesAppointmentsView';
 import { SalesPendingFollowUpsView } from './SalesPendingFollowUpsView';
+import { SalesStageFollowUpView } from './SalesStageFollowUpView';
 import { SalesHospitalDirectoryView } from './SalesHospitalDirectoryView';
 
 interface AdminDashboardProps {
@@ -76,6 +80,8 @@ interface AdminDashboardProps {
   doctors: Doctor[];
   patients: Patient[];
   appointments: Appointment[];
+  followUps?: FollowUpRecord[];
+  followUpStaff?: FollowUpStaffOption[];
   stats: Stats;
   loading: boolean;
   onOpenBooking: (initialMobile?: string) => void;
@@ -111,7 +117,14 @@ interface AdminDashboardProps {
   onAddFollowUp?: (apt: Appointment) => void;
   onEditFollowUp?: (apt: Appointment) => void;
   onCompleteFollowUp?: (apt: Appointment) => void;
+  onAddStageFollowUpNote?: (apt: Appointment, linkedFollowUp: FollowUpRecord | null) => void;
+  onOpenNextStageStatusModal?: (apt: Appointment) => void;
   onRevisitArrived?: (row: MasterAdminPatientRow) => void;
+  onAddPatientNote?: (payload: {
+    appointment?: Appointment | null;
+    patient?: Patient | null;
+    followUp?: FollowUpRecord | null;
+  }) => void;
   reportsTriggerKey?: number;
 }
 
@@ -123,6 +136,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   doctors,
   patients,
   appointments,
+  followUps = [],
+  followUpStaff = [],
   stats,
   loading,
   onOpenBooking,
@@ -154,7 +169,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onAddFollowUp,
   onEditFollowUp,
   onCompleteFollowUp,
+  onAddStageFollowUpNote,
+  onOpenNextStageStatusModal,
   onRevisitArrived,
+  onAddPatientNote,
   reportsTriggerKey = 0,
 }) => {
   const [hospSearch, setHospSearch] = useState('');
@@ -652,6 +670,33 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 variant="teal"
                                 onClick={() => onOpenStatusModal(apt)}
                               />
+                              <ActionMenu
+                                ariaLabel={`More actions for ${apt.patientName}`}
+                                items={[
+                                  onAddPatientNote && {
+                                    label: 'Add Note',
+                                    icon: StickyNote,
+                                    onClick: () =>
+                                      onAddPatientNote({ appointment: apt, patient: pat }),
+                                  },
+                                  {
+                                    label: 'View Details',
+                                    icon: Eye,
+                                    onClick: () => onViewAppointmentDetails(apt),
+                                  },
+                                  onEditAppointment &&
+                                    canUserEditAppointment(currentUser, apt) && {
+                                      label: 'Edit Record',
+                                      icon: Pencil,
+                                      onClick: () => onEditAppointment(apt),
+                                    },
+                                  {
+                                    label: 'Update Status',
+                                    icon: RefreshCw,
+                                    onClick: () => onOpenStatusModal(apt),
+                                  },
+                                ].filter(Boolean) as any[]}
+                              />
                             </div>
                           </td>
                         </tr>
@@ -678,6 +723,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             activeDateRangeLabel={activeDateRangeLabel}
             onClose={() => setSelectedOverviewCard(null)}
             onViewDetails={onViewAppointmentDetails}
+            onAddPatientNote={
+              onAddPatientNote
+                ? (apt) => onAddPatientNote({ appointment: apt })
+                : undefined
+            }
           />
         </div>
       );
@@ -710,6 +760,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       <HospitalStaffManagementView
         currentUser={currentUser}
         hospitals={hospitals}
+        doctors={doctors}
         onNotify={onNotify}
         onManageTreatments={onManageTreatments}
         onEditHospital={onEditHospital}
@@ -738,6 +789,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           onUpdateStatus={onOpenStatusModal}
           onCancelAppointment={onCancelAppointment}
           onAddFollowUp={onAddFollowUp}
+          onAddPatientNote={
+            onAddPatientNote
+              ? (apt) => onAddPatientNote({ appointment: apt })
+              : undefined
+          }
         />
       );
     }
@@ -781,6 +837,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         }
         onExportCSV={onExportCSV}
         onBookNew={() => onOpenBooking()}
+        onAddPatientNote={
+          onAddPatientNote
+            ? (apt) => onAddPatientNote({ appointment: apt })
+            : undefined
+        }
       />
     );
   }
@@ -788,19 +849,57 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   if (activeTab === 'pending-followups') {
     return (
       <SalesPendingFollowUpsView
+        followUps={followUps}
+        followUpStaff={followUpStaff}
         appointments={appointments}
         allAppointments={appointments}
         hospitals={hospitals}
         patients={patients}
+        currentUser={currentUser}
         currentUserRole={currentUser.role}
         loading={loading}
         onBackToAppointments={() => onChangeTab('appointments')}
         onViewDetails={onViewAppointmentDetails}
+        onViewPatientHistory={onViewPatientHistory}
         onAddFollowUp={(apt) => onAddFollowUp?.(apt)}
         onEditFollowUp={(apt) => onEditFollowUp?.(apt)}
         onCompleteFollowUp={(apt) => onCompleteFollowUp?.(apt)}
+        onAddPatientNote={
+          onAddPatientNote
+            ? (rec) => onAddPatientNote({ followUp: rec })
+            : undefined
+        }
         onSuccess={() => onRefreshData?.()}
         onNotify={onNotify}
+      />
+    );
+  }
+
+  if (
+    activeTab === 'package-followup' ||
+    activeTab === 'surgery-recommended-followup' ||
+    activeTab === 'followup'
+  ) {
+    return (
+      <SalesStageFollowUpView
+        stageTab={activeTab}
+        appointments={appointments}
+        followUps={followUps}
+        hospitals={hospitals}
+        loading={loading}
+        onAddFollowUpNote={(apt, linkedFollowUp) =>
+          onAddStageFollowUpNote?.(apt, linkedFollowUp)
+        }
+        onUpdateStatus={(apt) =>
+          onOpenNextStageStatusModal
+            ? onOpenNextStageStatusModal(apt)
+            : onOpenStatusModal(apt)
+        }
+        onAddPatientNote={
+          onAddPatientNote
+            ? (apt) => onAddPatientNote({ appointment: apt })
+            : undefined
+        }
       />
     );
   }
@@ -823,6 +922,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         onOpenStatusModal={onOpenStatusModal}
         onRefreshData={onRefreshData}
         onNotify={onNotify}
+        onAddPatientNote={
+          onAddPatientNote
+            ? (pat, apt) => onAddPatientNote({ patient: pat, appointment: apt })
+            : undefined
+        }
       />
     );
   }
@@ -845,6 +949,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         onRefreshData={onRefreshData}
         onScheduleRevisit={onScheduleRevisit}
         onRevisitArrived={onRevisitArrived}
+        onAddPatientNote={
+          onAddPatientNote
+            ? (pat, apt) => onAddPatientNote({ patient: pat, appointment: apt })
+            : undefined
+        }
       />
     );
   }
@@ -859,6 +968,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         onBookForPatient={(mobile) => onOpenBooking(mobile)}
         onScheduleRevisit={
           onScheduleRevisit ? (pat) => onScheduleRevisit(pat, null) : undefined
+        }
+        onAddPatientNote={
+          onAddPatientNote
+            ? (pat) => onAddPatientNote({ patient: pat })
+            : undefined
         }
       />
     );
@@ -889,6 +1003,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       onExportCSV={onExportCSV}
       onRefreshData={onRefreshData}
       onViewAppointmentDetails={onViewAppointmentDetails}
+      onAddPatientNote={
+        onAddPatientNote
+          ? (apt) => onAddPatientNote({ appointment: apt })
+          : undefined
+      }
     />
   );
 };

@@ -21,10 +21,13 @@ import type {
   AdminTab,
   Appointment,
   Doctor,
+  FollowUpRecord,
+  FollowUpStaffOption,
   Hospital,
   HospitalStatus,
   HospitalTab,
   Patient,
+  PatientNoteTarget,
   RoleMode,
   Stats,
   ToastMessage,
@@ -33,8 +36,12 @@ import type {
 import {
   computePendingArrivalTasks,
   formatAppointmentsCSV,
-  getActionablePendingFollowUps,
+  getActualAppointmentStatus,
   getLocalIsoDate,
+  getSalesStageFollowUpCounts,
+  getValidNextStageStatuses,
+  organizeFollowUpsDashboard,
+  resolvePatientNoteTarget,
   type BookingFormValues,
   type MasterAdminPatientRow,
 } from './utils/hmsLogic';
@@ -77,7 +84,9 @@ import {
   SalesFollowUpModal,
   type SalesFollowUpModalMode,
 } from './components/modals/SalesFollowUpModal';
+import { SalesStageNoteModal } from './components/modals/SalesStageNoteModal';
 import { PendingTasksModal } from './components/modals/PendingTasksModal';
+import { PatientNotesModal } from './components/modals/PatientNotesModal';
 import { LoginPortal } from './views/LoginPortal';
 import { AdminDashboard } from './views/AdminDashboard';
 import { HospitalDashboard } from './views/HospitalDashboard';
@@ -152,6 +161,9 @@ const ADMIN_TITLES: Record<AdminTab, string> = {
   'hospital-directory': 'Hospital Directory',
   appointments: 'System Appointments & Bookings',
   'pending-followups': 'Pending Follow-Ups',
+  'package-followup': 'Package Follow-up',
+  'surgery-recommended-followup': 'Surgery Recommended Follow-up',
+  followup: 'Follow-up',
   'arrived-patients': 'Arrived Patients',
   'global-patient-registry': 'Global Patient Registry',
   patients: 'Patient Records Directory',
@@ -196,6 +208,8 @@ export default function App() {
   const [doctors, setDoctors] = useState<Doctor[]>([]);
   const [patients, setPatients] = useState<Patient[]>([]);
   const [appointments, setAppointments] = useState<Appointment[]>([]);
+  const [followUps, setFollowUps] = useState<FollowUpRecord[]>([]);
+  const [followUpStaff, setFollowUpStaff] = useState<FollowUpStaffOption[]>([]);
   const [stats, setStats] = useState<Stats>({});
   const [loading, setLoading] = useState(false);
   const [nowTick, setNowTick] = useState<Date>(() => new Date());
@@ -209,6 +223,9 @@ export default function App() {
   const [editingHospital, setEditingHospital] = useState<Hospital | null>(null);
   const [statusModalOpen, setStatusModalOpen] = useState(false);
   const [statusModalTargetStatus, setStatusModalTargetStatus] = useState<string | null>(null);
+  const [statusModalAllowedStatuses, setStatusModalAllowedStatuses] = useState<string[] | null>(
+    null
+  );
   const [selectedAppointment, setSelectedAppointment] = useState<Appointment | null>(null);
   const [detailsModalOpen, setDetailsModalOpen] = useState(false);
   const [detailsTargetPatient, setDetailsTargetPatient] = useState<Patient | null>(null);
@@ -222,6 +239,9 @@ export default function App() {
   const [selectedPatientHistory, setSelectedPatientHistory] = useState<Patient | null>(null);
   const [historyOverrideAppointments, setHistoryOverrideAppointments] = useState<
     Appointment[] | null
+  >(null);
+  const [historyOverrideFollowUps, setHistoryOverrideFollowUps] = useState<
+    FollowUpRecord[] | null
   >(null);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [doctorModalOpen, setDoctorModalOpen] = useState(false);
@@ -247,7 +267,14 @@ export default function App() {
   const [salesFollowUpModalOpen, setSalesFollowUpModalOpen] = useState(false);
   const [salesFollowUpMode, setSalesFollowUpMode] = useState<SalesFollowUpModalMode>('add');
   const [salesFollowUpTarget, setSalesFollowUpTarget] = useState<Appointment | null>(null);
+  const [stageNoteModalOpen, setStageNoteModalOpen] = useState(false);
+  const [stageNoteTarget, setStageNoteTarget] = useState<Appointment | null>(null);
+  const [stageNoteLinkedFollowUp, setStageNoteLinkedFollowUp] = useState<FollowUpRecord | null>(
+    null
+  );
   const [pendingTasksModalOpen, setPendingTasksModalOpen] = useState(false);
+  const [patientNotesModalOpen, setPatientNotesModalOpen] = useState(false);
+  const [patientNotesTarget, setPatientNotesTarget] = useState<PatientNoteTarget | null>(null);
 
   // Confirm Dialog & Toasts
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -285,18 +312,23 @@ export default function App() {
     setDoctors([]);
     setPatients([]);
     setAppointments([]);
+    setFollowUps([]);
+    setFollowUpStaff([]);
     setStats({});
     setMobileMenuOpen(false);
     setTodayConfirmationModalOpen(false);
     setBookingModalOpen(false);
     setHospitalModalOpen(false);
     setStatusModalOpen(false);
+    setStatusModalTargetStatus(null);
+    setStatusModalAllowedStatuses(null);
     setDetailsModalOpen(false);
     setDetailsTargetPatient(null);
     setEditModalOpen(false);
     setEditTargetAppointment(null);
     setEditTargetPatient(null);
     setHistoryModalOpen(false);
+    setHistoryOverrideFollowUps(null);
     setDoctorModalOpen(false);
     setAvailabilityModalOpen(false);
     setTreatmentsModalOpen(false);
@@ -307,7 +339,12 @@ export default function App() {
     setRevisitSearchModalOpen(false);
     setSalesFollowUpModalOpen(false);
     setSalesFollowUpTarget(null);
+    setStageNoteModalOpen(false);
+    setStageNoteTarget(null);
+    setStageNoteLinkedFollowUp(null);
     setPendingTasksModalOpen(false);
+    setPatientNotesModalOpen(false);
+    setPatientNotesTarget(null);
     if (window.location.pathname !== '/login' && window.location.pathname !== '/') {
       window.history.replaceState(null, '', '/login');
     }
@@ -410,12 +447,14 @@ export default function App() {
             ? `?hospitalId=${encodeURIComponent(selectedHospital.id)}`
             : '';
 
-        const [hospRes, docRes, patRes, aptRes, statsRes] = await Promise.all([
+        const [hospRes, docRes, patRes, aptRes, statsRes, followUpsRes, staffRes] = await Promise.all([
           apiFetch('/api/hospitals', { cache: 'no-store' }),
           apiFetch('/api/doctors', { cache: 'no-store' }),
           apiFetch('/api/patients', { cache: 'no-store' }),
           apiFetch(`/api/appointments${hospIdParam}`, { cache: 'no-store' }),
           apiFetch(`/api/stats${hospIdParam}`, { cache: 'no-store' }),
+          apiFetch(`/api/follow-ups${hospIdParam}`, { cache: 'no-store' }),
+          apiFetch('/api/follow-ups/staff', { cache: 'no-store' }),
         ]);
 
         if (
@@ -423,25 +462,35 @@ export default function App() {
           docRes.status === 401 ||
           patRes.status === 401 ||
           aptRes.status === 401 ||
-          statsRes.status === 401
+          statsRes.status === 401 ||
+          followUpsRes.status === 401
         ) {
           return;
         }
 
-        const [hospData, docData, patData, aptData, statsData] = await Promise.all([
-          hospRes.ok ? hospRes.json() : [],
-          docRes.ok ? docRes.json() : [],
-          patRes.ok ? patRes.json() : [],
-          aptRes.ok ? aptRes.json() : [],
-          statsRes.ok ? statsRes.json() : {},
-        ]);
+        const [hospData, docData, patData, aptData, statsData, followUpsPayload, staffData] =
+          await Promise.all([
+            hospRes.ok ? hospRes.json() : [],
+            docRes.ok ? docRes.json() : [],
+            patRes.ok ? patRes.json() : [],
+            aptRes.ok ? aptRes.json() : [],
+            statsRes.ok ? statsRes.json() : {},
+            followUpsRes.ok ? followUpsRes.json() : { followUps: [] },
+            staffRes.ok ? staffRes.json() : [],
+          ]);
 
         const safePat = Array.isArray(patData) ? (patData as Patient[]) : [];
         const safeApts = Array.isArray(aptData) ? (aptData as Appointment[]) : [];
+        const safeFollowUps = Array.isArray((followUpsPayload as { followUps?: unknown })?.followUps)
+          ? ((followUpsPayload as { followUps: FollowUpRecord[] }).followUps)
+          : [];
+        const safeStaff = Array.isArray(staffData) ? (staffData as FollowUpStaffOption[]) : [];
         setHospitals(Array.isArray(hospData) ? hospData : []);
         setDoctors(Array.isArray(docData) ? docData : []);
         setPatients(safePat);
         setAppointments(safeApts);
+        setFollowUps(safeFollowUps);
+        setFollowUpStaff(safeStaff);
         setStats(statsData && typeof statsData === 'object' ? statsData : {});
         setSelectedAppointment((prev) =>
           prev ? safeApts.find((a) => a.id === prev.id) || prev : null
@@ -615,6 +664,7 @@ export default function App() {
     async (pat: Patient | null) => {
       setSelectedPatientHistory(pat);
       setHistoryOverrideAppointments(null);
+      setHistoryOverrideFollowUps(null);
       setHistoryModalOpen(true);
       if (!pat) return;
 
@@ -630,6 +680,7 @@ export default function App() {
           const data = (await res.json()) as {
             patient?: Patient;
             appointments?: Appointment[];
+            followUps?: FollowUpRecord[];
           };
           if (data.patient) {
             setSelectedPatientHistory((prev) =>
@@ -640,6 +691,9 @@ export default function App() {
           }
           if (Array.isArray(data.appointments)) {
             setHistoryOverrideAppointments(data.appointments);
+          }
+          if (Array.isArray(data.followUps)) {
+            setHistoryOverrideFollowUps(data.followUps);
           }
         }
       } catch {
@@ -912,6 +966,25 @@ export default function App() {
     setEditModalOpen(true);
   };
 
+  const openPatientNotesModal = useCallback(
+    (payload: {
+      appointment?: Appointment | null;
+      patient?: Patient | null;
+      followUp?: FollowUpRecord | null;
+    }) => {
+      const target = resolvePatientNoteTarget({
+        appointment: payload.appointment,
+        patient: payload.patient,
+        followUp: payload.followUp,
+        appointments,
+        patients,
+      });
+      setPatientNotesTarget(target);
+      setPatientNotesModalOpen(true);
+    },
+    [appointments, patients]
+  );
+
   const scopedHospitalAppointments = useMemo(() => {
     if (portalMode === 'hospital' && selectedHospital) {
       return appointments.filter((a) => a.hospitalId === selectedHospital.id);
@@ -919,27 +992,43 @@ export default function App() {
     return appointments;
   }, [portalMode, selectedHospital, appointments]);
 
+  const scopedHospitalFollowUps = useMemo(() => {
+    if (portalMode === 'hospital' && selectedHospital) {
+      return followUps.filter((f) => f.hospitalId === selectedHospital.id);
+    }
+    return followUps;
+  }, [portalMode, selectedHospital, followUps]);
+
+  const todayIsoDate = getLocalIsoDate(nowTick);
+
   const pendingBadgeCount = useMemo(() => {
-    return getActionablePendingFollowUps(scopedHospitalAppointments, nowTick).length;
-  }, [scopedHospitalAppointments, nowTick]);
+    return organizeFollowUpsDashboard(scopedHospitalFollowUps, todayIsoDate).counts.actionableTotal;
+  }, [scopedHospitalFollowUps, todayIsoDate]);
 
   const adminPendingFollowUpCount = useMemo(() => {
     if (currentUser?.role !== 'admin') return 0;
-    return getActionablePendingFollowUps(appointments, nowTick).length;
-  }, [currentUser?.role, appointments, nowTick]);
+    return organizeFollowUpsDashboard(followUps, todayIsoDate).counts.actionableTotal;
+  }, [currentUser?.role, followUps, todayIsoDate]);
 
-  const salesPendingFollowUpCount = useMemo(() => {
-    if (currentUser?.role !== 'sales') return 0;
-    return getActionablePendingFollowUps(appointments, nowTick).length;
-  }, [currentUser?.role, appointments, nowTick]);
+  const salesStageFollowUpCounts = useMemo(() => {
+    if (currentUser?.role !== 'sales') {
+      return {
+        'package-followup': 0,
+        'surgery-recommended-followup': 0,
+        followup: 0,
+        total: 0,
+      };
+    }
+    return getSalesStageFollowUpCounts(appointments, followUps);
+  }, [currentUser?.role, appointments, followUps]);
 
   const totalPendingFollowUps = useMemo(() => {
     if (!currentUser) return 0;
-    if (currentUser.role === 'sales') return salesPendingFollowUpCount;
+    if (currentUser.role === 'sales') return salesStageFollowUpCounts.total;
     if (currentUser.role === 'front_desk' || currentUser.role === 'hospital_admin') return pendingBadgeCount;
     if (currentUser.role === 'admin') return adminPendingFollowUpCount;
     return pendingBadgeCount;
-  }, [currentUser, salesPendingFollowUpCount, pendingBadgeCount, adminPendingFollowUpCount]);
+  }, [currentUser, salesStageFollowUpCounts.total, pendingBadgeCount, adminPendingFollowUpCount]);
 
   const pendingArrivalTasks = useMemo(() => {
     return computePendingArrivalTasks(
@@ -963,11 +1052,25 @@ export default function App() {
               { id: 'hospital-directory', label: 'Hospital Directory', icon: Building2 },
               { id: 'appointments', label: 'Appointments', icon: Calendar },
               {
-                id: 'pending-followups',
-                label: 'Pending Follow-Ups',
+                id: 'package-followup',
+                label: 'Package Follow-up',
+                icon: ClipboardList,
+                badge: salesStageFollowUpCounts['package-followup'],
+                badgeTone: 'red',
+              },
+              {
+                id: 'surgery-recommended-followup',
+                label: 'Surgery Recommended Follow-up',
+                icon: Stethoscope,
+                badge: salesStageFollowUpCounts['surgery-recommended-followup'],
+                badgeTone: 'red',
+              },
+              {
+                id: 'followup',
+                label: 'Follow-up',
                 icon: PhoneCall,
-                badge: salesPendingFollowUpCount,
-                pulseAlert: salesPendingFollowUpCount > 0,
+                badge: salesStageFollowUpCounts.followup,
+                badgeTone: 'red',
               },
             ],
           },
@@ -1018,7 +1121,7 @@ export default function App() {
     portalMode,
     pendingBadgeCount,
     adminPendingFollowUpCount,
-    salesPendingFollowUpCount,
+    salesStageFollowUpCounts,
   ]);
 
   if (!currentUser || portalMode === 'login') {
@@ -1059,7 +1162,11 @@ export default function App() {
     : getDefaultHospitalTabForRole(currentUser.role);
   const isPendingFollowUpActive =
     (portalMode === 'hospital' && resolvedActiveHospitalTab === 'pending-followup') ||
-    (portalMode === 'admin' && resolvedActiveAdminTab === 'pending-followups');
+    (portalMode === 'admin' &&
+      (resolvedActiveAdminTab === 'pending-followups' ||
+        resolvedActiveAdminTab === 'package-followup' ||
+        resolvedActiveAdminTab === 'surgery-recommended-followup' ||
+        resolvedActiveAdminTab === 'followup'));
 
   const currentPageTitle =
     portalMode === 'admin'
@@ -1330,6 +1437,8 @@ export default function App() {
               doctors={doctors}
               patients={patients}
               appointments={appointments}
+              followUps={followUps}
+              followUpStaff={followUpStaff}
               stats={stats}
               loading={loading}
               onOpenBooking={openBooking}
@@ -1361,6 +1470,7 @@ export default function App() {
               onOpenStatusModal={(apt, targetStatus) => {
                 setSelectedAppointment(apt);
                 setStatusModalTargetStatus(targetStatus ?? null);
+                setStatusModalAllowedStatuses(null);
                 setStatusModalOpen(true);
               }}
               onViewAppointmentDetails={(apt) => {
@@ -1406,10 +1516,25 @@ export default function App() {
                 setSalesFollowUpMode('complete');
                 setSalesFollowUpModalOpen(true);
               }}
+              onAddStageFollowUpNote={(apt, linkedFollowUp) => {
+                setStageNoteTarget(apt);
+                setStageNoteLinkedFollowUp(linkedFollowUp);
+                setStageNoteModalOpen(true);
+              }}
+              onOpenNextStageStatusModal={(apt) => {
+                const currentStage = getActualAppointmentStatus(apt);
+                setSelectedAppointment(apt);
+                setStatusModalTargetStatus(null);
+                setStatusModalAllowedStatuses(
+                  getValidNextStageStatuses(currentStage, currentUser.role)
+                );
+                setStatusModalOpen(true);
+              }}
               onExportCSV={handleExportCSV}
               onRefreshData={() => fetchAllData(false)}
               onNotify={notify}
               onRevisitArrived={openRevisitArrivedForPatient}
+              onAddPatientNote={openPatientNotesModal}
               reportsTriggerKey={reportsTriggerKey}
             />
           ) : (
@@ -1423,6 +1548,8 @@ export default function App() {
                 doctors={doctors}
                 patients={patients}
                 appointments={appointments}
+                followUps={followUps}
+                followUpStaff={followUpStaff}
                 stats={stats}
                 loading={loading}
                 onOpenBooking={openBooking}
@@ -1480,6 +1607,7 @@ export default function App() {
                 }}
                 onExportCSV={handleExportCSV}
                 onRevisitArrived={openRevisitArrivedForPatient}
+                onAddPatientNote={openPatientNotesModal}
               />
             )
           )}
@@ -1523,12 +1651,14 @@ export default function App() {
         open={statusModalOpen}
         appointment={selectedAppointment}
         targetStatus={statusModalTargetStatus}
+        allowedStatuses={statusModalAllowedStatuses}
         role={portalMode}
         selectedHospital={selectedHospital}
         hideArrivedOption={currentUser.role === 'sales'}
         onClose={() => {
           setStatusModalOpen(false);
           setStatusModalTargetStatus(null);
+          setStatusModalAllowedStatuses(null);
         }}
         onRequireRegistration={
           canRegisterPatientArrival(currentUser.role)
@@ -1627,6 +1757,7 @@ export default function App() {
         onUpdateStatus={(apt) => {
           setSelectedAppointment(apt);
           setStatusModalTargetStatus(null);
+          setStatusModalAllowedStatuses(null);
           setStatusModalOpen(true);
         }}
         onEditRecord={({ appointment: apt, patient: pat }) => {
@@ -1671,16 +1802,34 @@ export default function App() {
         onNotify={notify}
       />
 
+      <SalesStageNoteModal
+        open={stageNoteModalOpen}
+        appointment={stageNoteTarget}
+        followUpRecord={stageNoteLinkedFollowUp}
+        onClose={() => {
+          setStageNoteModalOpen(false);
+          setStageNoteTarget(null);
+          setStageNoteLinkedFollowUp(null);
+        }}
+        onSuccess={async () => {
+          await fetchAllData();
+          setRegistryRefreshKey((k) => k + 1);
+        }}
+        onNotify={notify}
+      />
+
       <PatientHistoryModal
         open={historyModalOpen}
         patient={resolvedHistoryPatient}
         appointments={appointments}
         overrideAppointments={historyOverrideAppointments}
+        followUps={historyOverrideFollowUps ?? followUps}
         loading={historyLoading}
         hospitals={hospitals}
         onClose={() => {
           setHistoryModalOpen(false);
           setHistoryOverrideAppointments(null);
+          setHistoryOverrideFollowUps(null);
         }}
         onScheduleRevisit={
           canRevisitHistoryPatient
@@ -1754,12 +1903,13 @@ export default function App() {
         open={pendingTasksModalOpen}
         onClose={() => setPendingTasksModalOpen(false)}
         tasks={pendingArrivalTasks}
-        disableEscape={statusModalOpen || detailsModalOpen}
+        disableEscape={statusModalOpen || detailsModalOpen || patientNotesModalOpen}
         onViewDetails={(apt) => {
           setDetailsTargetPatient(null);
           setSelectedAppointment(apt);
           setDetailsModalOpen(true);
         }}
+        onAddPatientNote={(apt) => openPatientNotesModal({ appointment: apt })}
         onOpenStatusModal={(apt, targetStatus) => {
           setSelectedAppointment(apt);
           setStatusModalTargetStatus(targetStatus);
@@ -1830,6 +1980,22 @@ export default function App() {
         }}
         onSuccess={fetchAllData}
         onNotify={notify}
+      />
+
+      <PatientNotesModal
+        isOpen={patientNotesModalOpen}
+        target={patientNotesTarget}
+        onClose={() => {
+          setPatientNotesModalOpen(false);
+          setPatientNotesTarget(null);
+        }}
+        onNotify={(type, msg) =>
+          notify(
+            type,
+            type === 'error' ? 'Patient Note Error' : 'Patient Note',
+            msg
+          )
+        }
       />
 
       {/* Confirmation Dialog */}

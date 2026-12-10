@@ -1,15 +1,17 @@
 import React from 'react';
-import { AlertTriangle, CalendarClock, Clock, UserCheck, UserX } from 'lucide-react';
+import { AlertTriangle, CalendarClock, Clock, StickyNote, UserCheck, UserX } from 'lucide-react';
 import type { Appointment } from '../types/hms';
 import type { PendingArrivalAlertItem } from '../utils/hmsLogic';
 import { resolveRecordSource } from '../utils/hmsLogic';
 import { ConfirmationBadge } from './ConfirmationBadge';
+import { ActionMenu } from './ActionMenu';
 
 interface PendingArrivalAlertsProps {
   alerts: PendingArrivalAlertItem[];
   onMarkArrived: (apt: Appointment) => void;
   onMarkNotArrived: (apt: Appointment) => void;
   onReschedule: (apt: Appointment) => void;
+  onAddPatientNote?: (apt: Appointment) => void;
 }
 
 export const PendingArrivalAlerts: React.FC<PendingArrivalAlertsProps> = ({
@@ -17,6 +19,7 @@ export const PendingArrivalAlerts: React.FC<PendingArrivalAlertsProps> = ({
   onMarkArrived,
   onMarkNotArrived,
   onReschedule,
+  onAddPatientNote,
 }) => {
   if (alerts.length === 0) return null;
 
@@ -121,6 +124,23 @@ export const PendingArrivalAlerts: React.FC<PendingArrivalAlertsProps> = ({
                       <CalendarClock className="w-3.5 h-3.5" />
                       <span>Reschedule</span>
                     </button>
+                    {onAddPatientNote && (
+                      <ActionMenu
+                        ariaLabel={`More actions for ${appointment.patientName}`}
+                        items={[
+                          {
+                            label: 'Add Note',
+                            icon: StickyNote,
+                            onClick: () => onAddPatientNote(appointment),
+                          },
+                          {
+                            label: 'Reschedule',
+                            icon: CalendarClock,
+                            onClick: () => onReschedule(appointment),
+                          },
+                        ]}
+                      />
+                    )}
                   </div>
                 </td>
               </tr>
@@ -175,6 +195,16 @@ export const PendingArrivalAlerts: React.FC<PendingArrivalAlertsProps> = ({
                 <CalendarClock className="w-3.5 h-3.5" />
                 <span>Reschedule</span>
               </button>
+              {onAddPatientNote && (
+                <button
+                  type="button"
+                  onClick={() => onAddPatientNote(appointment)}
+                  className="w-full h-9 inline-flex items-center justify-center gap-1 px-3 font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer"
+                >
+                  <StickyNote className="w-3.5 h-3.5 text-blue-600" />
+                  <span>Add Note</span>
+                </button>
+              )}
             </div>
           </div>
         ))}

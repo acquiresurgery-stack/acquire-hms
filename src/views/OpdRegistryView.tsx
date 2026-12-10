@@ -4,6 +4,11 @@ import {
   Download,
   Search,
   X,
+  StickyNote,
+  Eye,
+  RefreshCw,
+  History,
+  RotateCcw,
 } from 'lucide-react';
 import type { Appointment, Doctor, Hospital, Patient } from '../types/hms';
 import { STATUS_LIST } from '../types/hms';
@@ -23,6 +28,7 @@ import { VisitTypeBadge } from '../components/VisitTypeBadge';
 import { SearchableSelect } from '../components/SearchableSelect';
 import { Pagination } from '../components/Pagination';
 import { UnifiedFilterPanel } from '../components/UnifiedFilterPanel';
+import { ActionMenu } from '../components/ActionMenu';
 
 interface OpdRegistryViewProps {
   hospital: Hospital;
@@ -38,6 +44,7 @@ interface OpdRegistryViewProps {
   onViewPatientHistory: (patient: Patient | null) => void;
   onScheduleRevisit: (patient: Patient | null, sourceApt?: Appointment | null) => void;
   onExportCSV: (filtered: Appointment[]) => void;
+  onAddPatientNote?: (apt: Appointment, pat: Patient | null) => void;
 }
 
 export const OpdRegistryView: React.FC<OpdRegistryViewProps> = ({
@@ -51,7 +58,10 @@ export const OpdRegistryView: React.FC<OpdRegistryViewProps> = ({
   subtitle,
   onUpdateStatus,
   onViewDetails,
+  onViewPatientHistory,
+  onScheduleRevisit,
   onExportCSV,
+  onAddPatientNote,
 }) => {
   const todayDate = getLocalIsoDate();
   const [dateFilter, setDateFilter] = useState<string>(todayDate);
@@ -346,7 +356,8 @@ export const OpdRegistryView: React.FC<OpdRegistryViewProps> = ({
               <th className="py-3.5 px-2.5 whitespace-nowrap">Arrival Date</th>
               <th className="py-3.5 px-2.5 whitespace-nowrap">Visit Type</th>
               <th className="py-3.5 px-2.5 whitespace-nowrap">Source</th>
-              <th className="py-3.5 pl-2.5 pr-4 whitespace-nowrap">Status</th>
+              <th className="py-3.5 px-2.5 whitespace-nowrap">Status</th>
+              <th className="py-3.5 pl-2.5 pr-4 text-right whitespace-nowrap">Actions</th>
             </tr>
           </thead>
 
@@ -354,14 +365,14 @@ export const OpdRegistryView: React.FC<OpdRegistryViewProps> = ({
             {loading ? (
               Array.from({ length: 4 }).map((_, i) => (
                 <tr key={i} className="animate-pulse">
-                  <td colSpan={9} className="py-4 px-5">
+                  <td colSpan={10} className="py-4 px-5">
                     <div className="h-4 bg-slate-100 rounded w-full" />
                   </td>
                 </tr>
               ))
             ) : paginated.items.length === 0 ? (
               <tr>
-                <td colSpan={9} className="py-14 px-4 text-center">
+                <td colSpan={10} className="py-14 px-4 text-center">
                   <ClipboardCheck className="w-9 h-9 text-slate-300 mx-auto mb-2" />
                   <p className="text-sm font-semibold text-slate-700">
                     No registered OPD patients found
@@ -463,7 +474,7 @@ export const OpdRegistryView: React.FC<OpdRegistryViewProps> = ({
                         {sourceDetail ? ` · ${sourceDetail}` : ''}
                       </div>
                     </td>
-                    <td className="py-3.5 pl-2.5 pr-4 align-middle whitespace-nowrap">
+                    <td className="py-3.5 px-2.5 align-middle whitespace-nowrap">
                       <button
                         type="button"
                         onClick={() => onUpdateStatus(apt)}
@@ -472,6 +483,38 @@ export const OpdRegistryView: React.FC<OpdRegistryViewProps> = ({
                       >
                         <StatusBadge status={actualStatus} />
                       </button>
+                    </td>
+                    <td className="py-3.5 pl-2.5 pr-4 align-middle text-right whitespace-nowrap">
+                      <ActionMenu
+                        ariaLabel={`More actions for ${patientName}`}
+                        items={[
+                          onAddPatientNote && {
+                            label: 'Add Note',
+                            icon: StickyNote,
+                            onClick: () => onAddPatientNote(apt, pat),
+                          },
+                          {
+                            label: 'View Details',
+                            icon: Eye,
+                            onClick: () => onViewDetails(apt),
+                          },
+                          {
+                            label: 'Update Status',
+                            icon: RefreshCw,
+                            onClick: () => onUpdateStatus(apt),
+                          },
+                          {
+                            label: 'View Patient History',
+                            icon: History,
+                            onClick: () => onViewPatientHistory(pat),
+                          },
+                          {
+                            label: 'Schedule Revisit',
+                            icon: RotateCcw,
+                            onClick: () => onScheduleRevisit(pat, apt),
+                          },
+                        ].filter(Boolean) as any[]}
+                      />
                     </td>
                   </tr>
                 );

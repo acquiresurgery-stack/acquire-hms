@@ -22,6 +22,7 @@ interface AdminGlobalPatientRegistryViewProps {
   onRefreshData?: () => void;
   onScheduleRevisit?: (patient: Patient | null, sourceApt?: Appointment | null) => void;
   onRevisitArrived?: (row: MasterAdminPatientRow) => void;
+  onAddPatientNote?: (patient: Patient | null, appointment: Appointment | null) => void;
 }
 
 function buildFallbackPatientFromRow(row: MasterAdminPatientRow): Patient {
@@ -57,6 +58,7 @@ export const AdminGlobalPatientRegistryView: React.FC<AdminGlobalPatientRegistry
   onRefreshData,
   onScheduleRevisit,
   onRevisitArrived,
+  onAddPatientNote,
 }) => {
   const [serverRows, setServerRows] = useState<MasterAdminPatientRow[] | null>(null);
   const [fetchingRows, setFetchingRows] = useState(false);
@@ -173,6 +175,14 @@ export const AdminGlobalPatientRegistryView: React.FC<AdminGlobalPatientRegistry
             : undefined
         }
         onRevisitArrived={onRevisitArrived}
+        onAddPatientNote={
+          onAddPatientNote
+            ? (row) => {
+                const { pat, apt } = resolveRowTarget(row);
+                onAddPatientNote(pat, apt);
+              }
+            : undefined
+        }
       />
     </div>
   );
