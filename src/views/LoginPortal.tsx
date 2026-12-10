@@ -52,30 +52,48 @@ export const LoginPortal: React.FC<LoginPortalProps> = ({
   } | null>(null);
 
   const [showConfig, setShowConfig] = useState(false);
-  const [configUrl, setConfigUrl] = useState(() => getSupabaseUrlStorage() || 'https://ukkyoxsogixnjmijmgtt.supabase.co');
+  const [configUrl, setConfigUrl] = useState(
+    () => getSupabaseUrlStorage() || 'https://ukkyoxsogixnjmijmgtt.supabase.co'
+  );
   const [configKey, setConfigKey] = useState(() => getSupabaseAnonKeyStorage() || '');
   const [configSaved, setConfigSaved] = useState(false);
 
-  const handleSaveConfig = (e: React.FormEvent) => {
-    e.preventDefault();
-    setSupabaseUrlStorage(configUrl);
-    setSupabaseAnonKeyStorage(configKey);
-    resetSupabaseClient();
-    setConfigSaved(true);
-    setTimeout(() => setConfigSaved(false), 3000);
-    handleCheckSupabase();
-  };
+  useEffect(() => {
+    if (!checkingSession) {
+      const storedUrl = getSupabaseUrlStorage();
+      const storedKey = getSupabaseAnonKeyStorage();
+      if (storedUrl) setConfigUrl(storedUrl);
+      if (storedKey) setConfigKey(storedKey);
+    }
+  }, [checkingSession]);
 
   const passwordInputRef = useRef<HTMLInputElement>(null);
 
-  const handleCheckSupabase = async () => {
+  const handleCheckSupabase = async (override?: { url?: string; anonKey?: string }) => {
     if (checkingSupabase) return;
     setCheckingSupabase(true);
     try {
+      const effectiveUrl = (override?.url ?? configUrl ?? getSupabaseUrlStorage() ?? '').trim();
+      const effectiveKey = (override?.anonKey ?? configKey ?? getSupabaseAnonKeyStorage() ?? '').trim();
+
+      if (effectiveUrl) {
+        setSupabaseUrlStorage(effectiveUrl);
+      }
+      if (effectiveKey) {
+        setSupabaseAnonKeyStorage(effectiveKey);
+      }
+      if (effectiveUrl || effectiveKey) {
+        resetSupabaseClient();
+      }
+
       const headers: Record<string, string> = {};
-      const browserUrl = getSupabaseBrowserUrl();
+      const browserUrl = effectiveUrl || getSupabaseBrowserUrl();
       if (browserUrl) {
         headers['X-Frontend-Supabase-Url'] = browserUrl;
+        headers['X-Supabase-Url'] = browserUrl;
+      }
+      if (effectiveKey) {
+        headers['X-Supabase-Anon-Key'] = effectiveKey;
       }
       try {
         const supaClient = getSupabaseClient();
@@ -96,15 +114,30 @@ export const LoginPortal: React.FC<LoginPortalProps> = ({
       });
       const data = await res.json().catch(() => null);
       if (res.ok && data && typeof data.connected === 'boolean') {
+        if (data.publicSupabaseConfig) {
+          if (data.publicSupabaseConfig.url && !effectiveUrl) {
+            setConfigUrl(data.publicSupabaseConfig.url);
+            setSupabaseUrlStorage(data.publicSupabaseConfig.url);
+          }
+          if (data.publicSupabaseConfig.anonKey && !effectiveKey) {
+            setConfigKey(data.publicSupabaseConfig.anonKey);
+            setSupabaseAnonKeyStorage(data.publicSupabaseConfig.anonKey);
+            resetSupabaseClient();
+          }
+        }
+        const msg =
+          String(data.message || '').trim() ||
+          (data.connected ? 'Supabase is connected.' : 'Supabase is not connected.');
         setSupabaseStatus({
           connected: Boolean(data.connected),
           profilesReady: Boolean(data.profilesReady),
           projectAligned: data.projectAligned !== false,
           schemaCacheReady: data.schemaCacheReady ?? null,
-          message:
-            String(data.message || '').trim() ||
-            (data.connected ? 'Supabase is connected.' : 'Supabase is not connected.'),
+          message: msg,
         });
+        if (!data.connected && /missing API key/i.test(msg)) {
+          setShowConfig(true);
+        }
         return;
       }
       setSupabaseStatus({
@@ -121,6 +154,34 @@ export const LoginPortal: React.FC<LoginPortalProps> = ({
     } finally {
       setCheckingSupabase(false);
     }
+  };
+
+  const handleSaveConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmedUrl = configUrl.trim() || 'https://ukkyoxsogixnjmijmgtt.supabase.co';
+    const trimmedKey = configKey.trim();
+    setSupabaseUrlStorage(trimmedUrl);
+    setSupabaseAnonKeyStorage(trimmedKey);
+    resetSupabaseClient();
+    try {
+      await apiFetch('/api/auth/supabase-config', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Supabase-Url': trimmedUrl,
+          'X-Supabase-Anon-Key': trimmedKey,
+        },
+        body: JSON.stringify({
+          url: trimmedUrl,
+          anonKey: trimmedKey,
+        }),
+      });
+    } catch {
+      // Proceed with header-based check even if config save request encountered a transient error
+    }
+    setConfigSaved(true);
+    setTimeout(() => setConfigSaved(false), 3000);
+    await handleCheckSupabase({ url: trimmedUrl, anonKey: trimmedKey });
   };
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
@@ -145,6 +206,14 @@ export const LoginPortal: React.FC<LoginPortalProps> = ({
     if (password.length < 6) {
       setError('Password must be at least 6 characters.');
       return;
+    }
+
+    if (configUrl.trim()) {
+      setSupabaseUrlStorage(configUrl.trim());
+    }
+    if (configKey.trim()) {
+      setSupabaseAnonKeyStorage(configKey.trim());
+      resetSupabaseClient();
     }
 
     const normalizedPhone = normalizePhoneNumber(cleanPhone, '+91');
@@ -308,7 +377,7 @@ export const LoginPortal: React.FC<LoginPortalProps> = ({
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={handleCheckSupabase}
+                        onClick={() => handleCheckSupabase()}
                         disabled={checkingSupabase}
                         className="flex-1 h-10 px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-60 cursor-pointer"
                       >

@@ -5,6 +5,7 @@ import { FOLLOW_UP_TYPES, STATUS_LIST, SURGERY_CANCELLATION_REASONS } from '../.
 import {
   getActualAppointmentStatus,
   getLeadStatus,
+  getValidNextStageStatuses,
   inferFollowUpTypeFromAppointment,
   normalizeFollowUpTime24,
   parseCurrencyInput,
@@ -91,9 +92,9 @@ export const StatusModal: React.FC<StatusModalProps> = ({
     }
     initializedKeyRef.current = initKey;
 
-    const hasAllowedFilter = Boolean(!targetStatus && allowedStatuses && allowedStatuses.length > 0);
+    const isChoosingNextStage = !targetStatus;
     const rawTarget = targetStatus || getActualAppointmentStatus(appointment);
-    const initialStatus = hasAllowedFilter
+    const initialStatus = isChoosingNextStage
       ? ''
       : rawTarget === 'Follow-Up'
         ? 'Follow Up'
@@ -105,8 +106,8 @@ export const StatusModal: React.FC<StatusModalProps> = ({
       rawCancel !== 'Other Reason';
     const cleanedOtherReason = rawCancel.replace(/^Other:\s*/i, '').trim();
 
-    let initialRemarks = hasAllowedFilter ? '' : appointment.remarks || '';
-    if (!hasAllowedFilter) {
+    let initialRemarks = isChoosingNextStage ? '' : appointment.remarks || '';
+    if (!isChoosingNextStage) {
       if (initialStatus === 'Package Proposal' || initialStatus === 'Surgery Scheduled') {
         initialRemarks = appointment.packageRemarks || appointment.remarks || '';
       } else if (initialStatus === 'Surgery Recommended') {
@@ -124,12 +125,12 @@ export const StatusModal: React.FC<StatusModalProps> = ({
         followUpType: appointment.followUpType,
       }),
       remarks: initialRemarks,
-      followUpDate: hasAllowedFilter
+      followUpDate: isChoosingNextStage
         ? ''
         : initialStatus === 'Follow Up'
           ? appointment.nextFollowUpDate || appointment.followUpDate || ''
           : appointment.followUpDate || '',
-      followUpTime: hasAllowedFilter
+      followUpTime: isChoosingNextStage
         ? ''
         : normalizeFollowUpTime24(
             appointment.nextFollowUpTime || appointment.followUpTime || ''
@@ -137,14 +138,14 @@ export const StatusModal: React.FC<StatusModalProps> = ({
       surgeryDate: appointment.surgeryDate || '',
       surgeryName: appointment.surgeryName || '',
       packageAmount: existingPkg != null ? String(existingPkg) : '',
-      cancellationReason: hasAllowedFilter
+      cancellationReason: isChoosingNextStage
         ? ''
         : rawCancel
           ? isKnownCancel
             ? rawCancel
             : 'Other Reason'
           : '',
-      otherCancellationReason: hasAllowedFilter
+      otherCancellationReason: isChoosingNextStage
         ? ''
         : rawCancel && !isKnownCancel && cleanedOtherReason !== 'Other Reason'
           ? cleanedOtherReason
@@ -162,7 +163,15 @@ export const StatusModal: React.FC<StatusModalProps> = ({
 
   if (!open || !appointment) return null;
 
-  const hasAllowedFilter = Boolean(!targetStatus && allowedStatuses && allowedStatuses.length > 0);
+  const currentStage = getActualAppointmentStatus(appointment);
+  const effectiveNextStageOptions =
+    allowedStatuses && allowedStatuses.length > 0
+      ? allowedStatuses
+      : getValidNextStageStatuses(
+          currentStage,
+          hideArrivedOption ? 'sales' : role === 'admin' ? 'admin' : 'hospital_admin'
+        );
+  const hasAllowedFilter = !targetStatus;
   const isFocusedStatusPopup = Boolean(targetStatus && FOCUSED_POPUP_STATUSES.has(targetStatus));
   const isPureFollowUp = form.status === 'Follow Up' || form.status === 'Follow-Up';
   const isFollowUpSurgery = form.status === 'Follow-Up Surgery';
@@ -389,6 +398,12 @@ export const StatusModal: React.FC<StatusModalProps> = ({
                 </>
               )}
             </p>
+            <div className="flex flex-wrap items-center gap-2 mt-2">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                Current Stage:
+              </span>
+              <StatusBadge status={currentStage} />
+            </div>
           </div>
           <button
             type="button"
@@ -461,7 +476,11 @@ export const StatusModal: React.FC<StatusModalProps> = ({
                         !prev.remarks &&
                         (appointment.packageRemarks || appointment.remarks)
                           ? appointment.packageRemarks || appointment.remarks || ''
-                          : prev.remarks,
+                          : val === 'Follow Up' &&
+                              !prev.remarks &&
+                              (appointment.followUpNotes || appointment.followUpRemarks)
+                            ? appointment.followUpNotes || appointment.followUpRemarks || ''
+                            : prev.remarks,
                     };
                   });
                   setErrors({});
@@ -469,7 +488,7 @@ export const StatusModal: React.FC<StatusModalProps> = ({
                 }}
                 options={
                   hasAllowedFilter
-                    ? allowedStatuses!.map((st) => ({
+                    ? effectiveNextStageOptions.map((st) => ({
                         value: st,
                         label: st === 'Follow Up' ? 'Follow-up' : st,
                       }))

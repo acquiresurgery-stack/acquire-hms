@@ -6115,6 +6115,7 @@ export function getValidNextStageStatuses(
       'Surgery Scheduled',
       'Follow Up',
       'Follow-Up Surgery',
+      'Medication Done',
       'Surgery Completed',
       'Surgery Cancelled',
     ];
@@ -6126,6 +6127,7 @@ export function getValidNextStageStatuses(
       'Surgery Scheduled',
       'Follow Up',
       'Follow-Up Surgery',
+      'Medication Done',
       'Surgery Completed',
       'Surgery Cancelled',
     ];
@@ -6137,6 +6139,7 @@ export function getValidNextStageStatuses(
       'Surgery Recommended',
       'Surgery Scheduled',
       'Follow-Up Surgery',
+      'Medication Done',
       'Surgery Completed',
       'Surgery Cancelled',
     ];

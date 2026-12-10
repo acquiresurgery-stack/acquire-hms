@@ -904,6 +904,13 @@ export const SalesAppointmentsView: React.FC<SalesAppointmentsViewProps> = ({
                   )}
                   <button
                     type="button"
+                    onClick={() => onUpdateStatus(apt)}
+                    className="px-2.5 py-1.5 text-xs font-semibold text-teal-700 bg-teal-50 border border-teal-200 rounded-lg"
+                  >
+                    Update Stage
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => onScheduleRevisit(pat, apt)}
                     className="px-2.5 py-1.5 text-xs font-semibold text-cyan-800 bg-cyan-50 rounded-lg"
                   >

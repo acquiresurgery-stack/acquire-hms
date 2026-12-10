@@ -69,5 +69,9 @@
   ],
   "patients": [],
   "appointments": [],
-  "users": []
+  "users": [],
+  "supabaseConfig": {
+    "url": "https://ukkyoxsogixnjmijmgtt.supabase.co",
+    "anonKey": "sb_publishable_B_tDPRCnhQoBw02EaKkjOw_9W1e7Pj0"
+  }
 }

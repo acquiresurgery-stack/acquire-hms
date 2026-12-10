@@ -60,7 +60,16 @@ import {
   resolveAuthorizedRoute,
   ROLE_LABELS,
 } from './utils/rbac';
-import { apiFetch, setAuthToken, setUnauthorizedHandler } from './utils/api';
+import {
+  apiFetch,
+  getSupabaseAnonKeyStorage,
+  getSupabaseUrlStorage,
+  setAuthToken,
+  setSupabaseAnonKeyStorage,
+  setSupabaseUrlStorage,
+  setUnauthorizedHandler,
+} from './utils/api';
+import { resetSupabaseClient } from './utils/supabaseClient';
 import { AcquireLogo } from './components/AcquireLogo';
 import { Sidebar, type SidebarNavGroup } from './components/Sidebar';
 import { ToastContainer } from './components/ToastContainer';
@@ -374,8 +383,27 @@ export default function App() {
           authenticated: boolean;
           user: UserAccount | null;
           hospital: Hospital | null;
+          publicSupabaseConfig?: {
+            url?: string;
+            anonKey?: string;
+          };
         };
         if (!active) return;
+
+        if (data.publicSupabaseConfig) {
+          let updatedConfig = false;
+          if (data.publicSupabaseConfig.url && !getSupabaseUrlStorage()) {
+            setSupabaseUrlStorage(data.publicSupabaseConfig.url);
+            updatedConfig = true;
+          }
+          if (data.publicSupabaseConfig.anonKey && !getSupabaseAnonKeyStorage()) {
+            setSupabaseAnonKeyStorage(data.publicSupabaseConfig.anonKey);
+            updatedConfig = true;
+          }
+          if (updatedConfig) {
+            resetSupabaseClient();
+          }
+        }
 
         if (data.authenticated && data.user) {
           setCurrentUser(data.user);

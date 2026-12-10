@@ -326,10 +326,11 @@ export function isAppointmentOwnedBySalesUser(
   if (user.role !== 'sales') return true;
   const ownerUserId = String(apt.bookedByUserId || '').trim();
   const originalOwnerUserId = String(apt.originalBookedByUserId || '').trim();
-  if (ownerUserId || originalOwnerUserId) {
-    return Boolean(
-      user.id && (ownerUserId === user.id || originalOwnerUserId === user.id)
-    );
+  if (
+    user.id &&
+    (ownerUserId === user.id || originalOwnerUserId === user.id)
+  ) {
+    return true;
   }
   const userNameNorm = String(user.name || '').trim().toLowerCase();
   const candidates = [

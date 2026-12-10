@@ -3,10 +3,34 @@ import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
+import {
+  getPublicSupabaseConfig,
+  setPersistedSupabaseConfig,
+} from './supabaseServer.ts';
+
+function resolveBuildTimePublicSupabaseConfig(): { url: string; anonKey: string } {
+  try {
+    const dataPath = path.resolve(import.meta.dirname, 'hms_data.json');
+    if (fs.existsSync(dataPath)) {
+      const parsed = JSON.parse(fs.readFileSync(dataPath, 'utf-8'));
+      if (parsed?.supabaseConfig && typeof parsed.supabaseConfig === 'object') {
+        setPersistedSupabaseConfig(parsed.supabaseConfig);
+      }
+    }
+  } catch {
+    // Ignore read errors at build time
+  }
+  return getPublicSupabaseConfig();
+}
 
 export default defineConfig(() => {
+  const buildSupa = resolveBuildTimePublicSupabaseConfig();
   return {
     envPrefix: ['VITE_', 'NEXT_PUBLIC_'],
+    define: {
+      __BUILD_PUBLIC_SUPABASE_URL__: JSON.stringify(buildSupa.url || ''),
+      __BUILD_PUBLIC_SUPABASE_ANON_KEY__: JSON.stringify(buildSupa.anonKey || ''),
+    },
     build: {
       chunkSizeWarningLimit: 2000,
     },
