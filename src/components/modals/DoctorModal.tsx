@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { X } from 'lucide-react';
-import type { Hospital, RoleMode } from '../../types/hms';
+import type { Doctor, Hospital, RoleMode } from '../../types/hms';
 import { DEPARTMENTS } from '../../types/hms';
 import { SearchableSelect } from '../SearchableSelect';
 import { apiFetch } from '../../utils/api';
@@ -10,6 +10,7 @@ interface DoctorModalProps {
   role: RoleMode;
   selectedHospital: Hospital | null;
   hospitals: Hospital[];
+  editingDoctor?: Doctor | null;
   onClose: () => void;
   onSuccess: () => Promise<void> | void;
   onNotify: (type: 'success' | 'error', title: string, message?: string) => void;
@@ -20,6 +21,7 @@ export const DoctorModal: React.FC<DoctorModalProps> = ({
   role,
   selectedHospital,
   hospitals,
+  editingDoctor,
   onClose,
   onSuccess,
   onNotify,
@@ -30,25 +32,78 @@ export const DoctorModal: React.FC<DoctorModalProps> = ({
     department: 'Cardiology',
     specialization: '',
     phone: '',
+    treatmentsText: '',
+    minSurgeryCost: '',
+    maxSurgeryCost: '',
   });
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
+  const initializedKeyRef = useRef<string>('');
 
   useEffect(() => {
-    if (open) {
+    if (!open) {
+      initializedKeyRef.current = '';
+      setForm({
+        hospitalId: '',
+        name: '',
+        department: 'Cardiology',
+        specialization: '',
+        phone: '',
+        treatmentsText: '',
+        minSurgeryCost: '',
+        maxSurgeryCost: '',
+      });
+      setErrors({});
+      setSubmitting(false);
+      return;
+    }
+
+    const sessionKey = editingDoctor
+      ? `edit::${editingDoctor.id}`
+      : `add::${role}::${selectedHospital?.id || ''}`;
+    if (initializedKeyRef.current === sessionKey) {
+      return;
+    }
+    initializedKeyRef.current = sessionKey;
+
+    if (editingDoctor) {
+      setForm({
+        hospitalId: editingDoctor.hospitalId || '',
+        name: editingDoctor.name || '',
+        department: editingDoctor.department || 'Cardiology',
+        specialization: editingDoctor.specialization || '',
+        phone: editingDoctor.phone || '',
+        treatmentsText: Array.isArray(editingDoctor.treatments)
+          ? editingDoctor.treatments.join(', ')
+          : '',
+        minSurgeryCost:
+          typeof editingDoctor.minSurgeryCost === 'number' && editingDoctor.minSurgeryCost > 0
+            ? String(editingDoctor.minSurgeryCost)
+            : '',
+        maxSurgeryCost:
+          typeof editingDoctor.maxSurgeryCost === 'number' && editingDoctor.maxSurgeryCost > 0
+            ? String(editingDoctor.maxSurgeryCost)
+            : '',
+      });
+    } else {
       setForm({
         hospitalId: role === 'hospital' && selectedHospital ? selectedHospital.id : '',
         name: '',
         department: 'Cardiology',
         specialization: '',
         phone: '',
+        treatmentsText: '',
+        minSurgeryCost: '',
+        maxSurgeryCost: '',
       });
-      setErrors({});
-      setSubmitting(false);
     }
-  }, [open, role, selectedHospital]);
+    setErrors({});
+    setSubmitting(false);
+  }, [open, role, selectedHospital, editingDoctor]);
 
   if (!open) return null;
+
+  const isEditing = Boolean(editingDoctor);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -67,21 +122,51 @@ export const DoctorModal: React.FC<DoctorModalProps> = ({
       return;
     }
 
+    const parsedTreatments = form.treatmentsText
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const minNum = form.minSurgeryCost.trim() ? Number(form.minSurgeryCost) : undefined;
+    const maxNum = form.maxSurgeryCost.trim()
+      ? Number(form.maxSurgeryCost)
+      : minNum;
+
     setSubmitting(true);
     try {
-      const res = await apiFetch('/api/doctors', {
-        method: 'POST',
+      const url = isEditing && editingDoctor ? `/api/doctors/${editingDoctor.id}` : '/api/doctors';
+      const method = isEditing ? 'PUT' : 'POST';
+      const res = await apiFetch(url, {
+        method,
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...form, hospitalId: targetHospId }),
+        body: JSON.stringify({
+          hospitalId: targetHospId,
+          name: form.name.trim(),
+          department: form.department,
+          specialization: form.specialization.trim(),
+          phone: form.phone.trim(),
+          treatments: parsedTreatments,
+          minSurgeryCost:
+            typeof minNum === 'number' && !Number.isNaN(minNum) && minNum >= 0
+              ? minNum
+              : undefined,
+          maxSurgeryCost:
+            typeof maxNum === 'number' && !Number.isNaN(maxNum) && maxNum >= 0
+              ? maxNum
+              : undefined,
+        }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data?.error || 'Failed to add doctor');
+      if (!res.ok) throw new Error(data?.error || 'Failed to save doctor');
 
-      onNotify('success', 'Doctor Added', `${form.name} assigned to ${form.department}.`);
+      onNotify(
+        'success',
+        isEditing ? 'Doctor Updated' : 'Doctor Added',
+        `${form.name} ${isEditing ? 'updated' : 'assigned'} under ${form.department}.`
+      );
       await onSuccess();
       onClose();
     } catch (err: any) {
-      onNotify('error', 'Save Failed', err?.message || 'Unable to register doctor.');
+      onNotify('error', 'Save Failed', err?.message || 'Unable to save doctor.');
     } finally {
       setSubmitting(false);
     }
@@ -98,16 +183,18 @@ export const DoctorModal: React.FC<DoctorModalProps> = ({
         <div className="flex items-start justify-between gap-3 px-5 sm:px-6 py-4 border-b border-slate-200 bg-white shrink-0">
           <div className="min-w-0">
             <h2 id="doctor-modal-title" className="font-display text-base sm:text-lg font-bold text-slate-900">
-              Add Physician
+              {isEditing ? 'Edit Physician Details' : 'Add Physician'}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Assign a doctor to a hospital department.
+              {isEditing
+                ? 'Update doctor profile, treatments performed, and surgery cost range.'
+                : 'Assign a doctor to a hospital department.'}
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close add doctor modal"
+            aria-label="Close doctor modal"
             className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 shrink-0 cursor-pointer"
           >
             <X className="w-5 h-5" />
@@ -177,11 +264,59 @@ export const DoctorModal: React.FC<DoctorModalProps> = ({
               <input
                 id="doc-spec"
                 type="text"
-                placeholder="e.g. Interventional Cardiology"
+                placeholder="e.g. Laparoscopic & General Surgery"
                 value={form.specialization}
                 onChange={(e) => setForm((prev) => ({ ...prev, specialization: e.target.value }))}
                 className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
               />
+            </div>
+
+            <div>
+              <label htmlFor="doc-treatments" className="block text-xs font-semibold text-slate-700 mb-1">
+                Treatments / Surgeries Performed
+              </label>
+              <input
+                id="doc-treatments"
+                type="text"
+                placeholder="e.g. Hernia, Gallstone, Piles, Fibroid"
+                value={form.treatmentsText}
+                onChange={(e) => setForm((prev) => ({ ...prev, treatmentsText: e.target.value }))}
+                className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+              />
+              <p className="text-[11px] text-slate-400 mt-1">
+                Comma-separated list of treatments and surgeries performed by this doctor.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="doc-min-cost" className="block text-xs font-semibold text-slate-700 mb-1">
+                  Min Surgery Cost (₹)
+                </label>
+                <input
+                  id="doc-min-cost"
+                  type="number"
+                  min={0}
+                  placeholder="30000"
+                  value={form.minSurgeryCost}
+                  onChange={(e) => setForm((prev) => ({ ...prev, minSurgeryCost: e.target.value }))}
+                  className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums"
+                />
+              </div>
+              <div>
+                <label htmlFor="doc-max-cost" className="block text-xs font-semibold text-slate-700 mb-1">
+                  Max Surgery Cost (₹)
+                </label>
+                <input
+                  id="doc-max-cost"
+                  type="number"
+                  min={0}
+                  placeholder="50000"
+                  value={form.maxSurgeryCost}
+                  onChange={(e) => setForm((prev) => ({ ...prev, maxSurgeryCost: e.target.value }))}
+                  className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums"
+                />
+              </div>
             </div>
 
             <div>
@@ -219,7 +354,7 @@ export const DoctorModal: React.FC<DoctorModalProps> = ({
               disabled={submitting}
               className="h-9 px-4 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg disabled:opacity-50 cursor-pointer whitespace-nowrap transition-colors shadow-xs"
             >
-              {submitting ? 'Adding...' : 'Add Doctor'}
+              {submitting ? 'Saving...' : isEditing ? 'Save Changes' : 'Add Doctor'}
             </button>
           </div>
         </form>

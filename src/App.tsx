@@ -35,6 +35,7 @@ import {
   formatAppointmentsCSV,
   getActionablePendingFollowUps,
   getLocalIsoDate,
+  type BookingFormValues,
   type MasterAdminPatientRow,
 } from './utils/hmsLogic';
 import {
@@ -101,6 +102,7 @@ const buildAdminGroups = (pendingFollowUpBadgeCount: number): SidebarNavGroup[] 
   {
     heading: 'Directories',
     items: [
+      { id: 'hospital-directory', label: 'Hospital Directory', icon: Building2 },
       { id: 'global-patient-registry', label: 'Global Patient Registry', icon: Database },
       { id: 'patients', label: 'Patient Records', icon: Users },
       { id: 'doctors', label: 'Doctor Directory', icon: Stethoscope },
@@ -147,6 +149,7 @@ const buildHospitalGroups = (pendingBadgeCount: number): SidebarNavGroup[] => [
 const ADMIN_TITLES: Record<AdminTab, string> = {
   overview: 'Dashboard Overview',
   hospitals: 'Hospital & Staff Access Management',
+  'hospital-directory': 'Hospital Directory',
   appointments: 'System Appointments & Bookings',
   'pending-followups': 'Pending Follow-Ups',
   'arrived-patients': 'Arrived Patients',
@@ -200,6 +203,8 @@ export default function App() {
   // Modals
   const [bookingModalOpen, setBookingModalOpen] = useState(false);
   const [bookingInitialMobile, setBookingInitialMobile] = useState('');
+  const [bookingInitialPrefill, setBookingInitialPrefill] =
+    useState<Partial<BookingFormValues> | null>(null);
   const [hospitalModalOpen, setHospitalModalOpen] = useState(false);
   const [editingHospital, setEditingHospital] = useState<Hospital | null>(null);
   const [statusModalOpen, setStatusModalOpen] = useState(false);
@@ -220,6 +225,7 @@ export default function App() {
   >(null);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [doctorModalOpen, setDoctorModalOpen] = useState(false);
+  const [editingDoctor, setEditingDoctor] = useState<Doctor | null>(null);
   const [availabilityModalOpen, setAvailabilityModalOpen] = useState(false);
   const [availabilityTargetDoctor, setAvailabilityTargetDoctor] = useState<Doctor | null>(null);
   const [treatmentsModalOpen, setTreatmentsModalOpen] = useState(false);
@@ -747,7 +753,14 @@ export default function App() {
   };
 
   const openBooking = (initialMobile = '') => {
+    setBookingInitialPrefill(null);
     setBookingInitialMobile(initialMobile);
+    setBookingModalOpen(true);
+  };
+
+  const openBookingWithPrefill = (prefill: Partial<BookingFormValues>) => {
+    setBookingInitialMobile(prefill.patientMobile || '');
+    setBookingInitialPrefill(prefill);
     setBookingModalOpen(true);
   };
 
@@ -947,6 +960,7 @@ export default function App() {
           {
             heading: 'Sales Workspace',
             items: [
+              { id: 'hospital-directory', label: 'Hospital Directory', icon: Building2 },
               { id: 'appointments', label: 'Appointments', icon: Calendar },
               {
                 id: 'pending-followups',
@@ -1319,6 +1333,7 @@ export default function App() {
               stats={stats}
               loading={loading}
               onOpenBooking={openBooking}
+              onOpenDirectoryBooking={openBookingWithPrefill}
               onOpenNewHospital={() => {
                 if (currentUser.role !== 'admin') return;
                 setEditingHospital(null);
@@ -1366,6 +1381,13 @@ export default function App() {
               onOpenRevisitSearch={() => setRevisitSearchModalOpen(true)}
               onOpenAddDoctor={() => {
                 if (canManageDoctors(currentUser.role)) {
+                  setEditingDoctor(null);
+                  setDoctorModalOpen(true);
+                }
+              }}
+              onEditDoctor={(doc) => {
+                if (canManageDoctors(currentUser.role)) {
+                  setEditingDoctor(doc);
                   setDoctorModalOpen(true);
                 }
               }}
@@ -1434,7 +1456,20 @@ export default function App() {
                 onNotify={notify}
                 onOpenAddDoctor={() => {
                   if (canManageDoctors(currentUser.role)) {
+                    setEditingDoctor(null);
                     setDoctorModalOpen(true);
+                  }
+                }}
+                onEditDoctor={(doc) => {
+                  if (canManageDoctors(currentUser.role)) {
+                    setEditingDoctor(doc);
+                    setDoctorModalOpen(true);
+                  }
+                }}
+                onManageTreatments={(hosp) => {
+                  if (currentUser.role === 'hospital_admin' || currentUser.role === 'admin') {
+                    setTreatmentsTargetHospital(hosp);
+                    setTreatmentsModalOpen(true);
                   }
                 }}
                 onOpenDoctorAvailability={(doc) => {
@@ -1461,7 +1496,12 @@ export default function App() {
         patients={patients}
         existingAppointments={appointments}
         initialMobile={bookingInitialMobile}
-        onClose={() => setBookingModalOpen(false)}
+        initialPrefill={bookingInitialPrefill}
+        onClose={() => {
+          setBookingModalOpen(false);
+          setBookingInitialMobile('');
+          setBookingInitialPrefill(null);
+        }}
         onSuccess={fetchAllData}
         onNotify={notify}
       />
@@ -1470,7 +1510,10 @@ export default function App() {
         <HospitalModal
           open={hospitalModalOpen}
           editingHospital={editingHospital}
-          onClose={() => setHospitalModalOpen(false)}
+          onClose={() => {
+            setHospitalModalOpen(false);
+            setEditingHospital(null);
+          }}
           onSuccess={fetchAllData}
           onNotify={notify}
         />
@@ -1655,7 +1698,11 @@ export default function App() {
           role={portalMode}
           selectedHospital={selectedHospital}
           hospitals={hospitals}
-          onClose={() => setDoctorModalOpen(false)}
+          editingDoctor={editingDoctor}
+          onClose={() => {
+            setDoctorModalOpen(false);
+            setEditingDoctor(null);
+          }}
           onSuccess={fetchAllData}
           onNotify={notify}
         />
@@ -1667,17 +1714,23 @@ export default function App() {
           doctor={availabilityTargetDoctor}
           role={portalMode}
           selectedHospital={selectedHospital}
-          onClose={() => setAvailabilityModalOpen(false)}
+          onClose={() => {
+            setAvailabilityModalOpen(false);
+            setAvailabilityTargetDoctor(null);
+          }}
           onSuccess={fetchAllData}
           onNotify={notify}
         />
       )}
 
-      {currentUser.role === 'admin' && (
+      {(currentUser.role === 'admin' || currentUser.role === 'hospital_admin') && (
         <HospitalTreatmentsModal
           open={treatmentsModalOpen}
           hospital={treatmentsTargetHospital}
-          onClose={() => setTreatmentsModalOpen(false)}
+          onClose={() => {
+            setTreatmentsModalOpen(false);
+            setTreatmentsTargetHospital(null);
+          }}
           onSuccess={fetchAllData}
           onNotify={notify}
         />
@@ -1757,7 +1810,10 @@ export default function App() {
         existingAppointments={appointments}
         role={portalMode}
         selectedHospital={selectedHospital}
-        onClose={() => setRescheduleModalOpen(false)}
+        onClose={() => {
+          setRescheduleModalOpen(false);
+          setRescheduleTarget(null);
+        }}
         onSuccess={fetchAllData}
         onNotify={notify}
       />
@@ -1768,7 +1824,10 @@ export default function App() {
         appointment={actionNoteTarget}
         role={portalMode}
         selectedHospital={selectedHospital}
-        onClose={() => setActionNoteModalOpen(false)}
+        onClose={() => {
+          setActionNoteModalOpen(false);
+          setActionNoteTarget(null);
+        }}
         onSuccess={fetchAllData}
         onNotify={notify}
       />

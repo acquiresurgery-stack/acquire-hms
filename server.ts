@@ -2273,29 +2273,32 @@ app.post('/api/auth/login', async (req, res) => {
   const users = (db.users || []) as StoredUser[];
   const cleanPhone = normalizePhoneNumber(rawPhone, countryCode);
 
-  // 1. Verify via Supabase hms_user_profiles or Supabase Auth
-  const supaPhoneResult = await authenticateWithSupabase(
-    {
-      mode: 'phone',
-      phone: cleanPhone,
-      password,
-    },
-    req.headers
-  );
-  if (supaPhoneResult.handled) {
-    if (!supaPhoneResult.ok) {
-      return res.status(supaPhoneResult.status).json({ error: supaPhoneResult.error });
+  // 1. Primary Check: Local registered users (ensures newly added sales & reset accounts work reliably)
+  const user = findUserByNormalizedPhone(users, cleanPhone, countryCode);
+  if (user && verifyPassword(password, user.passwordHash, user.passwordSalt)) {
+    if (user.status !== 'active') {
+      return res.status(403).json({ error: 'Your user account is inactive. Contact your administrator.' });
     }
-    const token = signSessionToken(supaPhoneResult.user, 'supabase');
+    let hospital: any | null = null;
+    if (isHospitalScopedRole(user.role)) {
+      hospital = (db.hospitals as any[]).find((h) => h.id === user.hospitalId) || null;
+      if (!hospital) {
+        return res.status(403).json({ error: 'No valid hospital is assigned to this account.' });
+      }
+      if (hospital.status !== 'active') {
+        return res.status(403).json({ error: `${hospital.name} access is currently ${hospital.status}.` });
+      }
+    }
+    const token = signSessionToken(user, 'local');
     setSessionCookie(req, res, token);
     return res.json({
       token,
-      user: sanitizeUser(supaPhoneResult.user),
-      hospital: supaPhoneResult.hospital,
+      user: sanitizeUser(user),
+      hospital,
     });
   }
 
-  // 2. Fallback: optional environment admin credentials if configured
+  // 2. Fallback: Optional environment admin credentials if configured
   if (
     ENV_ADMIN_PASSCODE &&
     ENV_ADMIN_PHONE &&
@@ -2334,34 +2337,29 @@ app.post('/api/auth/login', async (req, res) => {
     return res.json({ token, user: sanitizeUser(adminUser), hospital: null });
   }
 
-  // 3. Fallback: local registered users
-  const user = findUserByNormalizedPhone(users, cleanPhone, countryCode);
-  if (!user || !verifyPassword(password, user.passwordHash, user.passwordSalt)) {
-    return res.status(401).json({ error: 'Invalid phone number or password.' });
-  }
-
-  if (user.status !== 'active') {
-    return res.status(403).json({ error: 'Your user account is inactive. Contact your administrator.' });
-  }
-
-  let hospital: any | null = null;
-  if (isHospitalScopedRole(user.role)) {
-    hospital = (db.hospitals as any[]).find((h) => h.id === user.hospitalId) || null;
-    if (!hospital) {
-      return res.status(403).json({ error: 'No valid hospital is assigned to this account.' });
+  // 3. Fallback: Supabase hms_user_profiles or Supabase Auth
+  const supaPhoneResult = await authenticateWithSupabase(
+    {
+      mode: 'phone',
+      phone: cleanPhone,
+      password,
+    },
+    req.headers
+  );
+  if (supaPhoneResult.handled) {
+    if (!supaPhoneResult.ok) {
+      return res.status(supaPhoneResult.status).json({ error: supaPhoneResult.error });
     }
-    if (hospital.status !== 'active') {
-      return res.status(403).json({ error: `${hospital.name} access is currently ${hospital.status}.` });
-    }
+    const token = signSessionToken(supaPhoneResult.user, 'supabase');
+    setSessionCookie(req, res, token);
+    return res.json({
+      token,
+      user: sanitizeUser(supaPhoneResult.user),
+      hospital: supaPhoneResult.hospital,
+    });
   }
 
-  const token = signSessionToken(user, 'local');
-  setSessionCookie(req, res, token);
-  return res.json({
-    token,
-    user: sanitizeUser(user),
-    hospital,
-  });
+  return res.status(401).json({ error: 'Invalid phone number or password.' });
 });
 
 app.post('/api/auth/forgot-password', (_req, res) => {
@@ -2511,6 +2509,63 @@ async function loadMergedUsers(reqHeaders?: any): Promise<StoredUser[]> {
   }
 }
 
+function encodeTreatmentDescriptionWithRange(
+  cleanDescription: string,
+  minPrice?: number,
+  maxPrice?: number
+): string {
+  const base = String(cleanDescription || '').replace(/\s*\[HMS_RANGE:\d+(?:\.\d+)?:\d+(?:\.\d+)?\]\s*$/i, '').trim();
+  const minVal = typeof minPrice === 'number' && Number.isFinite(minPrice) && minPrice >= 0 ? minPrice : null;
+  const maxVal = typeof maxPrice === 'number' && Number.isFinite(maxPrice) && maxPrice >= 0 ? maxPrice : null;
+  if (minVal !== null && maxVal !== null && (minVal > 0 || maxVal > 0)) {
+    const low = Math.min(minVal, maxVal);
+    const high = Math.max(minVal, maxVal);
+    return `${base}${base ? ' ' : ''}[HMS_RANGE:${low}:${high}]`;
+  }
+  return base;
+}
+
+function decodeTreatmentDescriptionAndRange(
+  rawDescription: unknown,
+  rawPrice: unknown,
+  rawMinPrice?: unknown,
+  rawMaxPrice?: unknown
+): { description: string; price: number; minPrice: number; maxPrice: number } {
+  const rawDescStr = String(rawDescription || '').trim();
+  const tagMatch = rawDescStr.match(/\[HMS_RANGE:(\d+(?:\.\d+)?):(\d+(?:\.\d+)?)\]\s*$/i);
+  const cleanDescription = rawDescStr.replace(/\s*\[HMS_RANGE:\d+(?:\.\d+)?:\d+(?:\.\d+)?\]\s*$/i, '').trim();
+
+  const basePrice = rawPrice != null && Number.isFinite(Number(rawPrice)) && Number(rawPrice) >= 0 ? Number(rawPrice) : 0;
+  let minPrice =
+    rawMinPrice != null && Number.isFinite(Number(rawMinPrice)) && Number(rawMinPrice) >= 0
+      ? Number(rawMinPrice)
+      : tagMatch
+      ? Number(tagMatch[1])
+      : basePrice;
+  let maxPrice =
+    rawMaxPrice != null && Number.isFinite(Number(rawMaxPrice)) && Number(rawMaxPrice) >= 0
+      ? Number(rawMaxPrice)
+      : tagMatch
+      ? Number(tagMatch[2])
+      : minPrice || basePrice;
+
+  if (minPrice > maxPrice && maxPrice > 0) {
+    const tmp = minPrice;
+    minPrice = maxPrice;
+    maxPrice = tmp;
+  } else if (maxPrice < minPrice) {
+    maxPrice = minPrice;
+  }
+  const effectivePrice = minPrice > 0 ? minPrice : basePrice;
+
+  return {
+    description: cleanDescription,
+    price: effectivePrice,
+    minPrice,
+    maxPrice,
+  };
+}
+
 async function loadMergedHospitals(reqHeaders?: any): Promise<any[]> {
   const localHospitals = ((db.hospitals || []) as any[]).map((h) => ({ ...h }));
   const { dataClient, adminClient } = resolveSupabaseTargetClients(reqHeaders);
@@ -2538,13 +2593,21 @@ async function loadMergedHospitals(reqHeaders?: any): Promise<any[]> {
           if (!tr || !tr.hospital_id) continue;
           const hid = String(tr.hospital_id).trim();
           const list = treatmentsByHosp.get(hid) || [];
+          const decoded = decodeTreatmentDescriptionAndRange(
+            tr.description,
+            tr.price,
+            tr.min_price ?? tr.minPrice,
+            tr.max_price ?? tr.maxPrice
+          );
           list.push({
             id: String(tr.id || ''),
             hospitalId: hid,
             name: String(tr.name || '').trim(),
             department: String(tr.department || 'General Surgery').trim(),
-            description: String(tr.description || '').trim(),
-            price: tr.price != null ? Number(tr.price) : 0,
+            description: decoded.description,
+            price: decoded.price,
+            minPrice: decoded.minPrice,
+            maxPrice: decoded.maxPrice,
           });
           treatmentsByHosp.set(hid, list);
         }
@@ -2566,7 +2629,22 @@ async function loadMergedHospitals(reqHeaders?: any): Promise<any[]> {
       const localTrts = existingIdx >= 0 && Array.isArray(merged[existingIdx].treatments) ? merged[existingIdx].treatments : [];
       let mergedTrts: any[];
       if (trtQuerySucceeded && isValidUuid(rowId)) {
-        mergedTrts = [...remoteTrts];
+        mergedTrts = remoteTrts.map((rt: any) => {
+          const localMatch = localTrts.find(
+            (lt: any) =>
+              lt.id === rt.id ||
+              (String(lt.name || '').toLowerCase() === String(rt.name || '').toLowerCase() &&
+                String(lt.department || '').toLowerCase() === String(rt.department || '').toLowerCase())
+          );
+          if (localMatch && rt.minPrice === rt.price && rt.maxPrice === rt.price && (localMatch.minPrice || localMatch.maxPrice)) {
+            return {
+              ...rt,
+              minPrice: localMatch.minPrice ?? rt.minPrice,
+              maxPrice: localMatch.maxPrice ?? rt.maxPrice,
+            };
+          }
+          return rt;
+        });
       } else {
         mergedTrts = [...localTrts];
         for (const rt of remoteTrts) {
@@ -2590,6 +2668,10 @@ async function loadMergedHospitals(reqHeaders?: any): Promise<any[]> {
         email: String(row.email || ''),
         contactPerson: String(row.contact_person || row.contactPerson || ''),
         status: String(row.status || 'active'),
+        ...(row.area ? { area: String(row.area) } : {}),
+        ...(row.city ? { city: String(row.city) } : {}),
+        ...(row.pin_code || row.pinCode ? { pinCode: String(row.pin_code || row.pinCode) } : {}),
+        ...(row.timings ? { timings: String(row.timings) } : {}),
         treatments: mergedTrts,
         createdAt: row.created_at || row.createdAt || (existingIdx >= 0 ? merged[existingIdx].createdAt : new Date().toISOString()),
       };
@@ -2618,12 +2700,17 @@ async function syncTreatmentToSupabase(treatment: any, reqHeaders?: any): Promis
     const rawId = String(treatment.id || '').trim();
     const trtId = isValidUuid(rawId) ? rawId : crypto.randomUUID();
     treatment.id = trtId;
+    const encodedDescription = encodeTreatmentDescriptionWithRange(
+      String(treatment.description || '').trim(),
+      treatment.minPrice,
+      treatment.maxPrice
+    );
     await client.schema('public').from('hms_hospital_treatments').upsert({
       id: trtId,
       hospital_id: hospId,
       name: String(treatment.name || '').trim(),
       department: String(treatment.department || 'General Surgery').trim(),
-      description: String(treatment.description || '').trim(),
+      description: encodedDescription,
       price: treatment.price != null ? Number(treatment.price) : 0,
     }, { onConflict: 'id' });
   } catch {
@@ -2771,13 +2858,38 @@ async function loadMergedDoctors(reqHeaders?: any): Promise<any[]> {
         schedQuerySucceeded &&
         (docsWithAnyScheduleRow.has(rowId) || Boolean(row.availability_updated_at));
 
+      const rawSpec = String(row.specialization || '').trim();
+      const docMetaMatch = rawSpec.match(/\[HMS_DOC_META:([^\]]+)\]\s*$/i);
+      const cleanSpec = rawSpec.replace(/\s*\[HMS_DOC_META:[^\]]+\]\s*$/i, '').trim();
+      let decodedTreatments: string[] | undefined;
+      let decodedMinCost: number | undefined;
+      let decodedMaxCost: number | undefined;
+      if (docMetaMatch && docMetaMatch[1]) {
+        try {
+          const parsedMeta = JSON.parse(Buffer.from(docMetaMatch[1], 'base64url').toString('utf8'));
+          if (Array.isArray(parsedMeta.t)) {
+            decodedTreatments = parsedMeta.t.map((x: unknown) => String(x || '').trim()).filter(Boolean);
+          }
+          if (typeof parsedMeta.min === 'number' && parsedMeta.min >= 0) decodedMinCost = parsedMeta.min;
+          if (typeof parsedMeta.max === 'number' && parsedMeta.max >= 0) decodedMaxCost = parsedMeta.max;
+        } catch {
+          // ignore malformed meta tag
+        }
+      }
+      if (!decodedTreatments && Array.isArray(row.treatments)) {
+        decodedTreatments = row.treatments.map((x: unknown) => String(x || '').trim()).filter(Boolean);
+      }
+
       const supaDoc: any = {
         id: rowId,
         hospitalId: String(row.hospital_id || row.hospitalId || ''),
         name: rowName || 'Doctor',
         department: String(row.department || 'General'),
-        specialization: String(row.specialization || ''),
+        specialization: cleanSpec,
         phone: String(row.phone || ''),
+        ...(decodedTreatments ? { treatments: decodedTreatments } : {}),
+        ...(decodedMinCost !== undefined ? { minSurgeryCost: decodedMinCost } : {}),
+        ...(decodedMaxCost !== undefined ? { maxSurgeryCost: decodedMaxCost } : {}),
         ...(row.availability_status ? { availabilityStatus: String(row.availability_status) } : {}),
         ...(Number.isFinite(docSlotDurationRaw) &&
         docSlotDurationRaw >= 5 &&
@@ -2894,6 +3006,22 @@ async function syncDoctorToSupabase(doctor: any, reqHeaders?: any): Promise<{ er
     const cleanHospId = rawHospId.startsWith('hosp-') ? rawHospId.slice(5) : rawHospId;
     const hospId = isValidUuid(cleanHospId) ? cleanHospId : (isValidUuid(rawHospId) ? rawHospId : null);
 
+    const cleanSpec = String(doctor.specialization || '').replace(/\s*\[HMS_DOC_META:[^\]]+\]\s*$/i, '').trim();
+    const hasMeta =
+      (Array.isArray(doctor.treatments) && doctor.treatments.length > 0) ||
+      (typeof doctor.minSurgeryCost === 'number' && doctor.minSurgeryCost > 0) ||
+      (typeof doctor.maxSurgeryCost === 'number' && doctor.maxSurgeryCost > 0);
+    const encodedSpec = hasMeta
+      ? `${cleanSpec}${cleanSpec ? ' ' : ''}[HMS_DOC_META:${Buffer.from(
+          JSON.stringify({
+            ...(Array.isArray(doctor.treatments) && doctor.treatments.length > 0 ? { t: doctor.treatments } : {}),
+            ...(typeof doctor.minSurgeryCost === 'number' && doctor.minSurgeryCost > 0 ? { min: doctor.minSurgeryCost } : {}),
+            ...(typeof doctor.maxSurgeryCost === 'number' && doctor.maxSurgeryCost > 0 ? { max: doctor.maxSurgeryCost } : {}),
+          }),
+          'utf8'
+        ).toString('base64url')}]`
+      : cleanSpec;
+
     const res = await client
       .schema('public')
       .from('hms_doctors')
@@ -2903,7 +3031,7 @@ async function syncDoctorToSupabase(doctor: any, reqHeaders?: any): Promise<{ er
           hospital_id: hospId,
           name: doctor.name,
           department: doctor.department || '',
-          specialization: doctor.specialization || '',
+          specialization: encodedSpec,
           phone: doctor.phone || '',
         },
         { onConflict: 'id' }
@@ -3346,6 +3474,8 @@ async function syncAppointmentToSupabase(apt: any, reqHeaders?: any): Promise<{ 
     const followUpDate = apt.followUpDate ? String(apt.followUpDate).slice(0, 10) : null;
     const nextFollowUpDate = apt.nextFollowUpDate ? String(apt.nextFollowUpDate).slice(0, 10) : (followUpDate || null);
     const lastFollowUpDate = apt.lastFollowUpDate ? String(apt.lastFollowUpDate).slice(0, 10) : null;
+    const surgeryDate = apt.surgeryDate ? String(apt.surgeryDate).slice(0, 10) : null;
+    const surgeryCompletedDate = apt.surgeryCompletedDate ? String(apt.surgeryCompletedDate).slice(0, 10) : null;
 
     // 1. Sync to public.hms_appointments
     const hmsPayload: any = {
@@ -3373,12 +3503,45 @@ async function syncAppointmentToSupabase(apt: any, reqHeaders?: any): Promise<{ 
       follow_up_completed_at: apt.followUpCompletedAt || null,
       follow_up_completed_by: apt.followUpCompletedBy || null,
       follow_up_history: Array.isArray(apt.followUpHistory) ? apt.followUpHistory : [],
+      surgery_date: surgeryDate,
+      surgery_name: apt.surgeryName || null,
+      surgeon_name: apt.surgeonName || null,
+      surgery_budget: apt.surgeryBudget != null ? Number(apt.surgeryBudget) : null,
+      package_amount: apt.packageAmount != null ? Number(apt.packageAmount) : null,
+      package_remarks: apt.packageRemarks || null,
+      package_updated_at: apt.packageUpdatedAt || null,
+      final_surgery_amount: apt.finalSurgeryAmount != null ? Number(apt.finalSurgeryAmount) : null,
+      surgery_completed_date: surgeryCompletedDate,
+      lead_status: apt.leadStatus || 'Open',
+      lead_closed_at: apt.leadClosedAt || null,
+      lead_closed_by: apt.leadClosedBy || null,
     };
 
-    const hmsRes = await client
+    let hmsRes = await client
       .schema('public')
       .from('hms_appointments')
       .upsert(hmsPayload, { onConflict: 'id' });
+
+    // Fallback if hms_appointments has not yet had the surgery columns added
+    if (hmsRes.error && (String(hmsRes.error.code || '') === 'PGRST204' || /column .* of relation "hms_appointments" does not exist|Could not find the .* column of 'hms_appointments'/i.test(String(hmsRes.error.message || '')))) {
+      const strippedHms = { ...hmsPayload };
+      delete strippedHms.surgery_date;
+      delete strippedHms.surgery_name;
+      delete strippedHms.surgeon_name;
+      delete strippedHms.surgery_budget;
+      delete strippedHms.package_amount;
+      delete strippedHms.package_remarks;
+      delete strippedHms.package_updated_at;
+      delete strippedHms.final_surgery_amount;
+      delete strippedHms.surgery_completed_date;
+      delete strippedHms.lead_status;
+      delete strippedHms.lead_closed_at;
+      delete strippedHms.lead_closed_by;
+      hmsRes = await client
+        .schema('public')
+        .from('hms_appointments')
+        .upsert(strippedHms, { onConflict: 'id' });
+    }
 
     let hmsHardError: any = null;
     if (hmsRes.error) {
@@ -3427,7 +3590,7 @@ async function syncAppointmentToSupabase(apt: any, reqHeaders?: any): Promise<{ 
       status_history: Array.isArray(apt.statusHistory) ? apt.statusHistory : [],
       remarks: apt.remarks || '',
       follow_up_date: followUpDate,
-      surgery_date: apt.surgeryDate ? String(apt.surgeryDate).slice(0, 10) : null,
+      surgery_date: surgeryDate,
       surgery_name: apt.surgeryName || null,
       surgeon_name: apt.surgeonName || null,
       surgery_budget: apt.surgeryBudget != null ? Number(apt.surgeryBudget) : null,
@@ -3435,7 +3598,7 @@ async function syncAppointmentToSupabase(apt: any, reqHeaders?: any): Promise<{ 
       package_remarks: apt.packageRemarks || null,
       package_updated_at: apt.packageUpdatedAt || null,
       final_surgery_amount: apt.finalSurgeryAmount != null ? Number(apt.finalSurgeryAmount) : null,
-      surgery_completed_date: apt.surgeryCompletedDate ? String(apt.surgeryCompletedDate).slice(0, 10) : null,
+      surgery_completed_date: surgeryCompletedDate,
       revenue: apt.revenue != null ? Number(apt.revenue) : null,
       cancellation_reason: apt.cancellationReason || null,
       surgery_cancelled_at: apt.surgeryCancelledAt || null,
@@ -4362,6 +4525,8 @@ app.post('/api/hospitals/:id/treatments', requireAuth, requireRoles(['admin', 'h
   const department = String(req.body.department || '').trim();
   const description = String(req.body.description || '').trim();
   const priceRaw = req.body.price;
+  const minPriceRaw = req.body.minPrice;
+  const maxPriceRaw = req.body.maxPrice;
 
   if (!name) return res.status(400).json({ error: 'Treatment name is required.' });
   if (!department) return res.status(400).json({ error: 'Department is required.' });
@@ -4378,9 +4543,18 @@ app.post('/api/hospitals/:id/treatments', requireAuth, requireRoles(['admin', 'h
   }
 
   const parsedPrice = parseCurrencyField(priceRaw);
-  if (!parsedPrice.valid) {
-    return res.status(400).json({ error: 'Treatment price must be a valid non-negative number.' });
+  const parsedMin = minPriceRaw !== undefined && minPriceRaw !== '' ? parseCurrencyField(minPriceRaw) : { valid: true, value: null };
+  const parsedMax = maxPriceRaw !== undefined && maxPriceRaw !== '' ? parseCurrencyField(maxPriceRaw) : { valid: true, value: null };
+  if (!parsedPrice.valid || !parsedMin.valid || !parsedMax.valid) {
+    return res.status(400).json({ error: 'Treatment surgery price values must be valid non-negative numbers.' });
   }
+
+  const resolvedMin = parsedMin.value ?? parsedPrice.value ?? 0;
+  const resolvedMax = parsedMax.value ?? (resolvedMin > 0 ? resolvedMin : parsedPrice.value ?? 0);
+  if (resolvedMax > 0 && resolvedMin > resolvedMax) {
+    return res.status(400).json({ error: 'Maximum surgery price cannot be less than minimum surgery price.' });
+  }
+  const resolvedBasePrice = resolvedMin > 0 ? resolvedMin : (parsedPrice.value ?? resolvedMax ?? 0);
 
   const newTreatment = {
     id: crypto.randomUUID(),
@@ -4388,7 +4562,9 @@ app.post('/api/hospitals/:id/treatments', requireAuth, requireRoles(['admin', 'h
     name,
     department,
     description,
-    price: parsedPrice.value ?? 0,
+    price: resolvedBasePrice,
+    minPrice: resolvedMin,
+    maxPrice: resolvedMax,
   };
 
   treatments.push(newTreatment);
@@ -4414,10 +4590,13 @@ app.put('/api/hospitals/:hospitalId/treatments/:treatmentId', requireAuth, requi
   const trtIndex = treatments.findIndex(t => t.id === treatmentId);
   if (trtIndex === -1) return res.status(404).json({ error: 'Treatment not found' });
 
-  const name = req.body.name !== undefined ? String(req.body.name).trim() : treatments[trtIndex].name;
-  const department = req.body.department !== undefined ? String(req.body.department).trim() : treatments[trtIndex].department;
-  const description = req.body.description !== undefined ? String(req.body.description).trim() : treatments[trtIndex].description;
-  const priceRaw = req.body.price !== undefined ? req.body.price : treatments[trtIndex].price;
+  const existingTrt: any = treatments[trtIndex];
+  const name = req.body.name !== undefined ? String(req.body.name).trim() : existingTrt.name;
+  const department = req.body.department !== undefined ? String(req.body.department).trim() : existingTrt.department;
+  const description = req.body.description !== undefined ? String(req.body.description).trim() : existingTrt.description;
+  const priceRaw = req.body.price !== undefined ? req.body.price : existingTrt.price;
+  const minPriceRaw = req.body.minPrice !== undefined ? req.body.minPrice : existingTrt.minPrice;
+  const maxPriceRaw = req.body.maxPrice !== undefined ? req.body.maxPrice : existingTrt.maxPrice;
 
   if (!name) return res.status(400).json({ error: 'Treatment name is required.' });
   if (!department) return res.status(400).json({ error: 'Department is required.' });
@@ -4430,16 +4609,27 @@ app.put('/api/hospitals/:hospitalId/treatments/:treatmentId', requireAuth, requi
   }
 
   const parsedPrice = parseCurrencyField(priceRaw);
-  if (!parsedPrice.valid) {
-    return res.status(400).json({ error: 'Treatment price must be a valid non-negative number.' });
+  const parsedMin = minPriceRaw !== undefined && minPriceRaw !== '' ? parseCurrencyField(minPriceRaw) : { valid: true, value: null };
+  const parsedMax = maxPriceRaw !== undefined && maxPriceRaw !== '' ? parseCurrencyField(maxPriceRaw) : { valid: true, value: null };
+  if (!parsedPrice.valid || !parsedMin.valid || !parsedMax.valid) {
+    return res.status(400).json({ error: 'Treatment surgery price values must be valid non-negative numbers.' });
   }
 
+  const resolvedMin = parsedMin.value ?? parsedPrice.value ?? 0;
+  const resolvedMax = parsedMax.value ?? (resolvedMin > 0 ? resolvedMin : parsedPrice.value ?? 0);
+  if (resolvedMax > 0 && resolvedMin > resolvedMax) {
+    return res.status(400).json({ error: 'Maximum surgery price cannot be less than minimum surgery price.' });
+  }
+  const resolvedBasePrice = resolvedMin > 0 ? resolvedMin : (parsedPrice.value ?? resolvedMax ?? 0);
+
   const updatedTreatment = {
-    ...treatments[trtIndex],
+    ...existingTrt,
     name,
     department,
     description,
-    price: parsedPrice.value ?? 0,
+    price: resolvedBasePrice,
+    minPrice: resolvedMin,
+    maxPrice: resolvedMax,
   };
 
   treatments[trtIndex] = updatedTreatment;
@@ -4501,13 +4691,25 @@ app.post('/api/doctors', requireAuth, requireRoles(['admin', 'hospital_admin']),
   const cleanHospId = rawHospId.startsWith('hosp-') ? rawHospId.slice(5) : rawHospId;
   const effectiveHospId = isValidUuid(cleanHospId) ? cleanHospId : rawHospId;
 
-  const newDoc = {
+  const rawTreatments = Array.isArray(req.body.treatments)
+    ? req.body.treatments
+    : typeof req.body.treatments === 'string' && req.body.treatments.trim()
+      ? req.body.treatments.split(',')
+      : [];
+  const cleanTreatments = rawTreatments.map((t: unknown) => String(t || '').trim()).filter(Boolean);
+  const parsedMinCost = req.body.minSurgeryCost !== undefined && req.body.minSurgeryCost !== '' ? parseCurrencyField(req.body.minSurgeryCost) : { valid: true, value: null };
+  const parsedMaxCost = req.body.maxSurgeryCost !== undefined && req.body.maxSurgeryCost !== '' ? parseCurrencyField(req.body.maxSurgeryCost) : { valid: true, value: null };
+
+  const newDoc: any = {
     id: docId,
     hospitalId: effectiveHospId,
     name: String(req.body.name || '').trim(),
     department: String(req.body.department || '').trim(),
     specialization: String(req.body.specialization || '').trim(),
     phone: String(req.body.phone || '').trim(),
+    ...(cleanTreatments.length > 0 ? { treatments: cleanTreatments } : {}),
+    ...(parsedMinCost.valid && parsedMinCost.value != null && parsedMinCost.value > 0 ? { minSurgeryCost: parsedMinCost.value } : {}),
+    ...(parsedMaxCost.valid && parsedMaxCost.value != null && parsedMaxCost.value > 0 ? { maxSurgeryCost: parsedMaxCost.value } : {}),
   };
 
   if (!newDoc.name || !newDoc.department) {
@@ -4523,6 +4725,68 @@ app.post('/api/doctors', requireAuth, requireRoles(['admin', 'hospital_admin']),
   db.doctors.push(newDoc);
   saveDb();
   res.json(newDoc);
+});
+
+app.put('/api/doctors/:id', requireAuth, requireRoles(['admin', 'hospital_admin']), async (req: AuthenticatedRequest, res) => {
+  const actor = req.authUser!;
+  const { id } = req.params;
+  await loadMergedDoctors(req.headers);
+  const index = db.doctors.findIndex((d) => d.id === id);
+  if (index === -1) {
+    return res.status(404).json({ error: 'Doctor not found.' });
+  }
+  const existingDoc: any = db.doctors[index];
+  if (actor.role === 'hospital_admin' && (!actor.hospitalId || actor.hospitalId !== existingDoc.hospitalId)) {
+    return res.status(403).json({ error: 'Cannot modify doctors from another hospital.' });
+  }
+
+  const rawTreatments =
+    req.body.treatments !== undefined
+      ? Array.isArray(req.body.treatments)
+        ? req.body.treatments
+        : typeof req.body.treatments === 'string'
+          ? req.body.treatments.split(',')
+          : []
+      : existingDoc.treatments || [];
+  const cleanTreatments = rawTreatments.map((t: unknown) => String(t || '').trim()).filter(Boolean);
+
+  const parsedMinCost =
+    req.body.minSurgeryCost !== undefined
+      ? req.body.minSurgeryCost === '' || req.body.minSurgeryCost === null
+        ? { valid: true, value: null }
+        : parseCurrencyField(req.body.minSurgeryCost)
+      : { valid: true, value: existingDoc.minSurgeryCost ?? null };
+  const parsedMaxCost =
+    req.body.maxSurgeryCost !== undefined
+      ? req.body.maxSurgeryCost === '' || req.body.maxSurgeryCost === null
+        ? { valid: true, value: null }
+        : parseCurrencyField(req.body.maxSurgeryCost)
+      : { valid: true, value: existingDoc.maxSurgeryCost ?? null };
+
+  const updatedDoc: any = {
+    ...existingDoc,
+    name: req.body.name !== undefined ? String(req.body.name).trim() : existingDoc.name,
+    department: req.body.department !== undefined ? String(req.body.department).trim() : existingDoc.department,
+    specialization: req.body.specialization !== undefined ? String(req.body.specialization).trim() : existingDoc.specialization,
+    phone: req.body.phone !== undefined ? String(req.body.phone).trim() : existingDoc.phone,
+    treatments: cleanTreatments,
+    minSurgeryCost: parsedMinCost.valid && parsedMinCost.value != null && parsedMinCost.value > 0 ? parsedMinCost.value : undefined,
+    maxSurgeryCost: parsedMaxCost.valid && parsedMaxCost.value != null && parsedMaxCost.value > 0 ? parsedMaxCost.value : undefined,
+  };
+
+  if (!updatedDoc.name || !updatedDoc.department) {
+    return res.status(400).json({ error: 'Doctor name and department are required.' });
+  }
+
+  const syncRes = await syncDoctorToSupabase(updatedDoc, req.headers);
+  if (syncRes.error) {
+    const errMsg = String(syncRes.error.message || '');
+    return res.status(500).json({ error: `Could not update doctor in database: ${errMsg}` });
+  }
+
+  db.doctors[index] = updatedDoc;
+  saveDb();
+  res.json(updatedDoc);
 });
 
 const VALID_WEEK_DAYS = new Set(['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']);
@@ -6996,6 +7260,7 @@ app.put('/api/appointments/:id', requireAuth, async (req: AuthenticatedRequest, 
       : {}),
     surgeryBudget: nextPackageAmount,
     finalSurgeryAmount: nextFinalSurgeryAmount,
+    surgeryCompletedDate: nextSurgeryCompletedDate,
     ...followUpHistoryPatch,
     statusHistory,
   };

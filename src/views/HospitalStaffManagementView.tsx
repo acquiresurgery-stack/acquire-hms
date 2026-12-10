@@ -99,6 +99,36 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
   const salesUsers = useMemo(() => users.filter((u) => u.role === 'sales'), [users]);
   const hospitalAdminUsers = useMemo(() => users.filter((u) => u.role === 'hospital_admin'), [users]);
 
+  const resetRegisterHospitalForm = () => {
+    setHospName('');
+    setHospPhone('');
+    setAdminPassword('');
+    setShowAdminPassword(false);
+    setHospFormError('');
+  };
+
+  const closeFrontDeskModal = () => {
+    setFrontDeskModalOpen(false);
+    setTargetHospitalForFd(null);
+    setFdName('');
+    setFdPhone('');
+    setFdPassword('');
+    setShowFdPassword(false);
+    setFdStatus('active');
+    setFdModalError('');
+  };
+
+  const closeSalesModal = () => {
+    setSalesModalOpen(false);
+    setEditingSalesUser(null);
+    setSalesName('');
+    setSalesPhone('');
+    setSalesPassword('');
+    setShowSalesPassword(false);
+    setSalesStatus('active');
+    setSalesModalError('');
+  };
+
   // Register Hospital Handler
   const handleRegisterHospital = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -134,9 +164,7 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
       }
 
       onNotify('success', 'Hospital Registered', `Successfully registered ${hospName} and created Hospital Admin account.`);
-      setHospName('');
-      setHospPhone('');
-      setAdminPassword('');
+      resetRegisterHospitalForm();
       setShowRegisterHospitalForm(false);
       await onRefreshHospitals();
       await loadUsers();
@@ -155,11 +183,13 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
       setFdName(existing.name);
       setFdPhone(existing.phone);
       setFdPassword('');
+      setShowFdPassword(false);
       setFdStatus(existing.status);
     } else {
       setFdName('');
       setFdPhone('');
       setFdPassword('');
+      setShowFdPassword(false);
       setFdStatus('active');
     }
     setFdModalError('');
@@ -234,7 +264,7 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
         onNotify('success', 'Front Desk Created', `Created Front Desk staff for ${targetHospitalForFd.name}.`);
       }
 
-      setFrontDeskModalOpen(false);
+      closeFrontDeskModal();
       await loadUsers();
     } catch {
       setFdModalError('Network error while saving Front Desk account.');
@@ -396,7 +426,7 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
         onNotify('success', 'Sales Staff Created', `Created Sales executive ${data.name}.`);
       }
 
-      setSalesModalOpen(false);
+      closeSalesModal();
       await loadUsers();
     } catch {
       setSalesModalError('Network error while saving Sales staff.');
@@ -425,7 +455,10 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
 
         <button
           type="button"
-          onClick={() => setShowRegisterHospitalForm((prev) => !prev)}
+          onClick={() => {
+            resetRegisterHospitalForm();
+            setShowRegisterHospitalForm((prev) => !prev);
+          }}
           className="inline-flex items-center gap-2 h-10 px-4 rounded-lg text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 transition-colors shadow-xs cursor-pointer shrink-0 whitespace-nowrap"
         >
           <Plus className="w-4 h-4" />
@@ -445,7 +478,10 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
             </div>
             <button
               type="button"
-              onClick={() => setShowRegisterHospitalForm(false)}
+              onClick={() => {
+                resetRegisterHospitalForm();
+                setShowRegisterHospitalForm(false);
+              }}
               className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 cursor-pointer"
             >
               <X className="w-4 h-4" />
@@ -516,7 +552,10 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => setShowRegisterHospitalForm(false)}
+                onClick={() => {
+                  resetRegisterHospitalForm();
+                  setShowRegisterHospitalForm(false);
+                }}
                 className="h-9 px-4 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors cursor-pointer"
               >
                 Cancel
@@ -842,7 +881,7 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
                     </div>
                     <button
                       type="button"
-                      onClick={() => setFrontDeskModalOpen(false)}
+                      onClick={closeFrontDeskModal}
                       className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 cursor-pointer"
                     >
                       <X className="w-5 h-5" />
@@ -950,7 +989,7 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
                     <div className="flex justify-end gap-2.5 px-5 sm:px-6 py-3.5 border-t border-slate-200 bg-slate-50/80">
                       <button
                         type="button"
-                        onClick={() => setFrontDeskModalOpen(false)}
+                        onClick={closeFrontDeskModal}
                         className="h-9 px-4 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
                       >
                         Cancel
@@ -993,7 +1032,7 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
               </h3>
               <button
                 type="button"
-                onClick={() => setSalesModalOpen(false)}
+                onClick={closeSalesModal}
                 className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -1092,7 +1131,7 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
               <div className="flex justify-end gap-2.5 px-5 sm:px-6 py-3.5 border-t border-slate-200 bg-slate-50/80">
                 <button
                   type="button"
-                  onClick={() => setSalesModalOpen(false)}
+                  onClick={closeSalesModal}
                   className="h-9 px-4 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
                 >
                   Cancel

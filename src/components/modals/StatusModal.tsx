@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { AlertCircle, X, IndianRupee } from 'lucide-react';
 import type { Appointment, Hospital, RoleMode } from '../../types/hms';
 import { STATUS_LIST, SURGERY_CANCELLATION_REASONS } from '../../types/hms';
@@ -37,6 +37,20 @@ const FOCUSED_POPUP_STATUSES = new Set([
   'Follow-Up',
 ]);
 
+const EMPTY_STATUS_FORM = {
+  status: 'Scheduled',
+  remarks: '',
+  followUpDate: '',
+  followUpTime: '',
+  surgeryDate: '',
+  surgeryName: '',
+  packageAmount: '',
+  cancellationReason: '',
+  otherCancellationReason: '',
+  finalSurgeryAmount: '',
+  surgeryCompletedDate: '',
+};
+
 export const StatusModal: React.FC<StatusModalProps> = ({
   open,
   appointment,
@@ -50,76 +64,78 @@ export const StatusModal: React.FC<StatusModalProps> = ({
   onSuccess,
   onNotify,
 }) => {
-  const [form, setForm] = useState({
-    status: 'Scheduled',
-    remarks: '',
-    followUpDate: '',
-    followUpTime: '',
-    surgeryDate: '',
-    surgeryName: '',
-    packageAmount: '',
-    cancellationReason: '',
-    otherCancellationReason: '',
-    finalSurgeryAmount: '',
-    surgeryCompletedDate: '',
-  });
+  const [form, setForm] = useState(EMPTY_STATUS_FORM);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const initializedKeyRef = useRef<string>('');
 
   useEffect(() => {
-    if (open && appointment) {
-      const rawTarget = targetStatus || getActualAppointmentStatus(appointment);
-      const initialStatus = rawTarget === 'Follow-Up' ? 'Follow Up' : rawTarget;
-      const existingPkg = appointment.packageAmount ?? appointment.surgeryBudget;
-      const rawCancel = (appointment.cancellationReason || '').trim();
-      const isKnownCancel =
-        SURGERY_CANCELLATION_REASONS.includes(rawCancel as any) &&
-        rawCancel !== 'Other Reason';
-      const cleanedOtherReason = rawCancel.replace(/^Other:\s*/i, '').trim();
-
-      let initialRemarks = appointment.remarks || '';
-      if (initialStatus === 'Package Proposal' || initialStatus === 'Surgery Scheduled') {
-        initialRemarks = appointment.packageRemarks || appointment.remarks || '';
-      } else if (initialStatus === 'Surgery Recommended') {
-        initialRemarks = appointment.remarks || '';
-      } else if (initialStatus === 'Follow Up') {
-        initialRemarks =
-          appointment.followUpNotes || appointment.followUpRemarks || '';
-      }
-
-      setForm({
-        status: initialStatus,
-        remarks: initialRemarks,
-        followUpDate:
-          initialStatus === 'Follow Up'
-            ? appointment.nextFollowUpDate || appointment.followUpDate || ''
-            : appointment.followUpDate || '',
-        followUpTime: normalizeFollowUpTime24(
-          appointment.nextFollowUpTime || appointment.followUpTime || ''
-        ),
-        surgeryDate: appointment.surgeryDate || '',
-        surgeryName: appointment.surgeryName || '',
-        packageAmount: existingPkg != null ? String(existingPkg) : '',
-        cancellationReason: rawCancel
-          ? isKnownCancel
-            ? rawCancel
-            : 'Other Reason'
-          : '',
-        otherCancellationReason:
-          rawCancel && !isKnownCancel && cleanedOtherReason !== 'Other Reason'
-            ? cleanedOtherReason
-            : '',
-        finalSurgeryAmount:
-          appointment.finalSurgeryAmount != null
-            ? String(appointment.finalSurgeryAmount)
-            : '',
-        surgeryCompletedDate: appointment.surgeryCompletedDate || '',
-      });
+    if (!open || !appointment) {
+      initializedKeyRef.current = '';
+      setForm(EMPTY_STATUS_FORM);
       setErrors({});
       setSubmitError(null);
       setSubmitting(false);
+      return;
     }
+
+    const initKey = `${appointment.id}::${targetStatus || ''}`;
+    if (initializedKeyRef.current === initKey) {
+      return;
+    }
+    initializedKeyRef.current = initKey;
+
+    const rawTarget = targetStatus || getActualAppointmentStatus(appointment);
+    const initialStatus = rawTarget === 'Follow-Up' ? 'Follow Up' : rawTarget;
+    const existingPkg = appointment.packageAmount ?? appointment.surgeryBudget;
+    const rawCancel = (appointment.cancellationReason || '').trim();
+    const isKnownCancel =
+      SURGERY_CANCELLATION_REASONS.includes(rawCancel as any) &&
+      rawCancel !== 'Other Reason';
+    const cleanedOtherReason = rawCancel.replace(/^Other:\s*/i, '').trim();
+
+    let initialRemarks = appointment.remarks || '';
+    if (initialStatus === 'Package Proposal' || initialStatus === 'Surgery Scheduled') {
+      initialRemarks = appointment.packageRemarks || appointment.remarks || '';
+    } else if (initialStatus === 'Surgery Recommended') {
+      initialRemarks = appointment.remarks || '';
+    } else if (initialStatus === 'Follow Up') {
+      initialRemarks =
+        appointment.followUpNotes || appointment.followUpRemarks || '';
+    }
+
+    setForm({
+      status: initialStatus,
+      remarks: initialRemarks,
+      followUpDate:
+        initialStatus === 'Follow Up'
+          ? appointment.nextFollowUpDate || appointment.followUpDate || ''
+          : appointment.followUpDate || '',
+      followUpTime: normalizeFollowUpTime24(
+        appointment.nextFollowUpTime || appointment.followUpTime || ''
+      ),
+      surgeryDate: appointment.surgeryDate || '',
+      surgeryName: appointment.surgeryName || '',
+      packageAmount: existingPkg != null ? String(existingPkg) : '',
+      cancellationReason: rawCancel
+        ? isKnownCancel
+          ? rawCancel
+          : 'Other Reason'
+        : '',
+      otherCancellationReason:
+        rawCancel && !isKnownCancel && cleanedOtherReason !== 'Other Reason'
+          ? cleanedOtherReason
+          : '',
+      finalSurgeryAmount:
+        appointment.finalSurgeryAmount != null
+          ? String(appointment.finalSurgeryAmount)
+          : '',
+      surgeryCompletedDate: appointment.surgeryCompletedDate || '',
+    });
+    setErrors({});
+    setSubmitError(null);
+    setSubmitting(false);
   }, [open, appointment, targetStatus]);
 
   if (!open || !appointment) return null;

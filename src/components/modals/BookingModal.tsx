@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { X } from 'lucide-react';
 import type {
   Appointment,
@@ -35,6 +35,7 @@ interface BookingModalProps {
   patients: Patient[];
   existingAppointments: Appointment[];
   initialMobile?: string;
+  initialPrefill?: Partial<BookingFormValues> | null;
   onClose: () => void;
   onSuccess: () => Promise<void> | void;
   onNotify: (type: 'success' | 'error', title: string, message?: string) => void;
@@ -43,19 +44,22 @@ interface BookingModalProps {
 const makeInitialForm = (
   role: RoleMode,
   selectedHospital: Hospital | null,
-  initialMobile = ''
+  initialMobile = '',
+  initialPrefill?: Partial<BookingFormValues> | null
 ): BookingFormValues => ({
-  hospitalId: role === 'hospital' && selectedHospital ? selectedHospital.id : '',
-  bookingSource: SOURCE_LIST[0],
-  sourceDetails: '',
-  patientMobile: initialMobile,
-  patientName: '',
-  department: '',
-  doctorName: '',
-  appointmentDate: getLocalIsoDate(),
-  appointmentTime: '',
-  chiefComplaint: '',
-  remarks: '',
+  hospitalId:
+    initialPrefill?.hospitalId ||
+    (role === 'hospital' && selectedHospital ? selectedHospital.id : ''),
+  bookingSource: initialPrefill?.bookingSource || SOURCE_LIST[0],
+  sourceDetails: initialPrefill?.sourceDetails || '',
+  patientMobile: initialPrefill?.patientMobile || initialMobile,
+  patientName: initialPrefill?.patientName || '',
+  department: initialPrefill?.department || '',
+  doctorName: initialPrefill?.doctorName || '',
+  appointmentDate: initialPrefill?.appointmentDate || getLocalIsoDate(),
+  appointmentTime: initialPrefill?.appointmentTime || '',
+  chiefComplaint: initialPrefill?.chiefComplaint || '',
+  remarks: initialPrefill?.remarks || '',
 });
 
 export const BookingModal: React.FC<BookingModalProps> = ({
@@ -64,15 +68,15 @@ export const BookingModal: React.FC<BookingModalProps> = ({
   selectedHospital,
   hospitals,
   doctors,
-  patients,
   existingAppointments,
   initialMobile = '',
+  initialPrefill = null,
   onClose,
   onSuccess,
   onNotify,
 }) => {
   const [form, setForm] = useState<BookingFormValues>(() =>
-    makeInitialForm(role, selectedHospital, initialMobile)
+    makeInitialForm(role, selectedHospital, initialMobile, initialPrefill)
   );
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
@@ -82,18 +86,37 @@ export const BookingModal: React.FC<BookingModalProps> = ({
   const [liveDoctors, setLiveDoctors] = useState<Doctor[]>(doctors);
   const [loadingDoctors, setLoadingDoctors] = useState(false);
   const [doctorsError, setDoctorsError] = useState('');
+  const initializedSessionRef = useRef<string>('');
 
   useEffect(() => {
     setLiveDoctors(doctors);
   }, [doctors]);
 
   useEffect(() => {
-    if (open) {
-      setForm(makeInitialForm(role, selectedHospital, initialMobile));
+    if (!open) {
+      initializedSessionRef.current = '';
+      setForm(makeInitialForm(role, selectedHospital, '', null));
+      setErrors({});
+      setSubmitting(false);
+      return;
+    }
+
+    const prefillKey = initialPrefill
+      ? JSON.stringify({
+          h: initialPrefill.hospitalId || '',
+          d: initialPrefill.doctorName || '',
+          c: initialPrefill.chiefComplaint || '',
+          s: initialPrefill.bookingSource || '',
+        })
+      : '';
+    const sessionKey = `${role}::${selectedHospital?.id || ''}::${initialMobile || ''}::${prefillKey}`;
+    if (initializedSessionRef.current !== sessionKey) {
+      initializedSessionRef.current = sessionKey;
+      setForm(makeInitialForm(role, selectedHospital, initialMobile, initialPrefill));
       setErrors({});
       setSubmitting(false);
     }
-  }, [open, role, selectedHospital, initialMobile]);
+  }, [open, role, selectedHospital, initialMobile, initialPrefill]);
 
   const activeHospitalId =
     role === 'hospital' && selectedHospital ? selectedHospital.id : form.hospitalId;
@@ -128,17 +151,16 @@ export const BookingModal: React.FC<BookingModalProps> = ({
         setLiveDoctors(freshDoctors);
 
         setForm((prev) => {
+          if (!prev.doctorName) {
+            return prev;
+          }
           const matchedDoc = freshDoctors.find(
             (d) =>
               d.name === prev.doctorName &&
               (!activeHospitalId || d.hospitalId === activeHospitalId)
           );
           if (!matchedDoc) {
-            return prev.doctorName
-              ? { ...prev, doctorName: '', appointmentTime: '' }
-              : prev.appointmentTime
-                ? { ...prev, appointmentTime: '' }
-                : prev;
+            return { ...prev, doctorName: '', appointmentTime: '' };
           }
           const nextTime =
             prev.appointmentTime &&
@@ -166,7 +188,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [open, activeHospitalId, form.doctorName]);
+  }, [open, activeHospitalId]);
 
   useEffect(() => {
     if (!open || !activeHospitalId) {
@@ -177,9 +199,11 @@ export const BookingModal: React.FC<BookingModalProps> = ({
     }
 
     let cancelled = false;
+    const cachedHospitalTreatments =
+      hospitals.find((h) => h.id === activeHospitalId)?.treatments || [];
+    setHospitalTreatments(cachedHospitalTreatments);
     setLoadingTreatments(true);
     setTreatmentsError('');
-    setHospitalTreatments([]);
 
     apiFetch(`/api/hospitals/${encodeURIComponent(activeHospitalId)}/treatments`, {
       cache: 'no-store',
@@ -205,14 +229,17 @@ export const BookingModal: React.FC<BookingModalProps> = ({
           buildHospitalTreatmentOptions(scoped, activeHospitalId).map((opt) => opt.value)
         );
         setForm((prev) =>
-          prev.chiefComplaint && !validValues.has(prev.chiefComplaint)
+          prev.chiefComplaint &&
+          validValues.size > 0 &&
+          !validValues.has(prev.chiefComplaint) &&
+          prev.chiefComplaint !== initialPrefill?.chiefComplaint
             ? { ...prev, chiefComplaint: '' }
             : prev
         );
       })
       .catch(() => {
         if (cancelled) return;
-        setHospitalTreatments([]);
+        setHospitalTreatments(cachedHospitalTreatments);
         setTreatmentsError('Unable to load treatments for this hospital. Please try again.');
       })
       .finally(() => {
@@ -222,7 +249,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [open, activeHospitalId]);
+  }, [open, activeHospitalId, hospitals, initialPrefill?.chiefComplaint]);
 
   const availableDoctors = useMemo(() => {
     return liveDoctors.filter((d) =>
@@ -230,10 +257,28 @@ export const BookingModal: React.FC<BookingModalProps> = ({
     );
   }, [liveDoctors, activeHospitalId]);
 
-  const treatmentOptions = useMemo(
-    () => buildHospitalTreatmentOptions(hospitalTreatments, activeHospitalId),
-    [hospitalTreatments, activeHospitalId]
-  );
+  const treatmentOptions = useMemo(() => {
+    const base = buildHospitalTreatmentOptions(hospitalTreatments, activeHospitalId);
+    const prefilledComplaint = (form.chiefComplaint || initialPrefill?.chiefComplaint || '').trim();
+    if (prefilledComplaint && !base.some((opt) => opt.value === prefilledComplaint)) {
+      return [{ value: prefilledComplaint, label: prefilledComplaint }, ...base];
+    }
+    return base;
+  }, [hospitalTreatments, activeHospitalId, form.chiefComplaint, initialPrefill?.chiefComplaint]);
+
+  const leadSourceOptions = useMemo(() => {
+    const base: Array<{ value: string; label: string }> = SOURCE_LIST.map((src) => ({
+      value: src,
+      label: src,
+    }));
+    if (
+      (form.bookingSource === 'Sales' || initialPrefill?.bookingSource === 'Sales') &&
+      !base.some((opt) => opt.value === 'Sales')
+    ) {
+      return [{ value: 'Sales', label: 'Sales' }, ...base];
+    }
+    return base;
+  }, [form.bookingSource, initialPrefill?.bookingSource]);
 
   if (!open) return null;
 
@@ -262,16 +307,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
   const showSourceDetails = isSourceDetailsRequired(form.bookingSource);
 
   const handleMobileChange = (mobile: string) => {
-    const existing = patients.find((p) => p.mobile.trim() === mobile.trim());
-    if (existing) {
-      setForm((prev) => ({
-        ...prev,
-        patientMobile: mobile,
-        patientName: existing.name || prev.patientName,
-      }));
-    } else {
-      setForm((prev) => ({ ...prev, patientMobile: mobile }));
-    }
+    setForm((prev) => ({ ...prev, patientMobile: mobile }));
     setErrors((prev) => ({ ...prev, patientMobile: '' }));
   };
 
@@ -691,7 +727,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
                   setForm((prev) => ({ ...prev, bookingSource: val }));
                   setErrors((prev) => ({ ...prev, bookingSource: '', sourceDetails: '' }));
                 }}
-                options={SOURCE_LIST.map((src) => ({ value: src, label: src }))}
+                options={leadSourceOptions}
               />
             </div>
 

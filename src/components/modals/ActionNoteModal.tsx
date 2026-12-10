@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { AlertTriangle, PhoneOff, UserX, X } from 'lucide-react';
 import type { Appointment, Hospital, RoleMode } from '../../types/hms';
 import { validateActionNote } from '../../utils/hmsLogic';
@@ -30,13 +30,25 @@ export const ActionNoteModal: React.FC<ActionNoteModalProps> = ({
   const [note, setNote] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const initializedKeyRef = useRef<string>('');
 
   useEffect(() => {
-    if (open && appointment) {
+    if (!open || !appointment) {
+      initializedKeyRef.current = '';
       setNote('');
       setError('');
       setSubmitting(false);
+      return;
     }
+
+    const initKey = `${appointment.id}::${mode}`;
+    if (initializedKeyRef.current === initKey) {
+      return;
+    }
+    initializedKeyRef.current = initKey;
+    setNote('');
+    setError('');
+    setSubmitting(false);
   }, [open, appointment, mode]);
 
   if (!open || !appointment) return null;

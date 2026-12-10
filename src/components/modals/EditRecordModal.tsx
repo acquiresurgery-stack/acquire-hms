@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { X, Save, AlertCircle, Building2, UserCheck, Calendar } from 'lucide-react';
 import type {
   Appointment,
@@ -122,6 +122,8 @@ export const EditRecordModal: React.FC<EditRecordModalProps> = ({
   const [hydrating, setHydrating] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [hospitalTreatments, setHospitalTreatments] = useState<HospitalTreatment[]>([]);
+  const initializedKeyRef = useRef<string>('');
+  const touchedFieldsRef = useRef<Set<keyof PatientAppointmentEditFormValues>>(new Set());
 
   const targetHospitalId = useMemo(
     () => liveAppointment?.hospitalId || livePatient?.hospitalId || '',
@@ -129,7 +131,26 @@ export const EditRecordModal: React.FC<EditRecordModalProps> = ({
   );
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      initializedKeyRef.current = '';
+      touchedFieldsRef.current.clear();
+      setLiveAppointment(null);
+      setLivePatient(null);
+      setEditableAptIds(null);
+      setForm(EMPTY_FORM);
+      setErrors({});
+      setServerError('');
+      setHydrating(false);
+      setSubmitting(false);
+      return;
+    }
+
+    const recordKey = `${mode}::${appointment?.id || ''}::${patient?.id || patient?.patientId || ''}`;
+    if (initializedKeyRef.current === recordKey) {
+      return;
+    }
+    initializedKeyRef.current = recordKey;
+    touchedFieldsRef.current.clear();
 
     setLiveAppointment(appointment);
     setLivePatient(patient);
@@ -149,6 +170,18 @@ export const EditRecordModal: React.FC<EditRecordModalProps> = ({
 
     let cancelled = false;
     setHydrating(true);
+
+    const mergeHydratedWithTouched = (
+      hydrated: PatientAppointmentEditFormValues
+    ) => {
+      setForm((prev) => {
+        const merged = { ...hydrated };
+        touchedFieldsRef.current.forEach((field) => {
+          (merged as Record<string, unknown>)[field] = prev[field];
+        });
+        return merged;
+      });
+    };
 
     const hydrate = async () => {
       try {
@@ -183,7 +216,7 @@ export const EditRecordModal: React.FC<EditRecordModalProps> = ({
 
             setLivePatient(freshPat || null);
             setLiveAppointment(resolvedApt);
-            setForm(buildInitialEditValues(resolvedApt, freshPat || null));
+            mergeHydratedWithTouched(buildInitialEditValues(resolvedApt, freshPat || null));
             return;
           }
         }
@@ -200,7 +233,7 @@ export const EditRecordModal: React.FC<EditRecordModalProps> = ({
             const freshPat = payload.patient ?? patient;
             setLiveAppointment(freshApt);
             setLivePatient(freshPat || null);
-            setForm(buildInitialEditValues(freshApt, freshPat || null));
+            mergeHydratedWithTouched(buildInitialEditValues(freshApt, freshPat || null));
           }
         }
       } catch {
@@ -214,7 +247,7 @@ export const EditRecordModal: React.FC<EditRecordModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [open, appointment, patient]);
+  }, [open, mode, appointment, patient]);
 
   useEffect(() => {
     if (!open || !targetHospitalId) {
@@ -326,6 +359,7 @@ export const EditRecordModal: React.FC<EditRecordModalProps> = ({
     field: K,
     val: PatientAppointmentEditFormValues[K]
   ) => {
+    touchedFieldsRef.current.add(field);
     setForm((prev) => ({ ...prev, [field]: val }));
     setErrors((prev) => ({ ...prev, [field]: '' }));
     setServerError('');
@@ -640,6 +674,8 @@ export const EditRecordModal: React.FC<EditRecordModalProps> = ({
                           value={choice}
                           checked={selected}
                           onChange={() => {
+                            touchedFieldsRef.current.add('hasInsurance');
+                            touchedFieldsRef.current.add('insuranceCompany');
                             setForm((prev) => ({
                               ...prev,
                               hasInsurance: choice,
@@ -758,6 +794,8 @@ export const EditRecordModal: React.FC<EditRecordModalProps> = ({
                   value={form.doctorName}
                   error={Boolean(errors.doctorName)}
                   onChange={(val) => {
+                    touchedFieldsRef.current.add('doctorName');
+                    touchedFieldsRef.current.add('department');
                     const doc = scopedDoctors.find((d) => d.name === val);
                     setForm((prev) => ({
                       ...prev,

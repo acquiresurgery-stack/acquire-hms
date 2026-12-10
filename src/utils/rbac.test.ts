@@ -65,11 +65,16 @@ test('enforces Role & Permission Matrix across dashboards and tabs', () => {
   assert.deepEqual(getAllowedAdminTabs('admin'), ALL_ADMIN_TABS);
   assert.deepEqual(getAllowedHospitalTabs('admin'), []);
 
-  // Sales (Appointments & Pending Follow-Ups sections only)
+  // Sales (Hospital Directory, Appointments & Pending Follow-Ups sections only)
   assert.equal(canAccessAdminDashboard('sales'), true);
   assert.equal(canAccessHospitalDashboard('sales'), false);
-  assert.deepEqual(getAllowedAdminTabs('sales'), ['appointments', 'pending-followups']);
+  assert.deepEqual(getAllowedAdminTabs('sales'), [
+    'hospital-directory',
+    'appointments',
+    'pending-followups',
+  ]);
   assert.deepEqual(getAllowedAdminTabs('sales'), SALES_ALLOWED_ADMIN_TABS);
+  assert.equal(canAccessAdminTab('sales', 'hospital-directory'), true);
   assert.equal(canAccessAdminTab('sales', 'appointments'), true);
   assert.equal(canAccessAdminTab('sales', 'pending-followups'), true);
   assert.equal(canAccessAdminTab('sales', 'arrived-patients'), false);

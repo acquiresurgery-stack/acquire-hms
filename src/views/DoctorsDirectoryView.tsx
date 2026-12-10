@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { Search, Plus, Stethoscope, RefreshCw, Clock, X } from 'lucide-react';
+import { Search, Plus, Stethoscope, RefreshCw, Clock, X, Pencil } from 'lucide-react';
 import type { Doctor, Hospital } from '../types/hms';
 import { DEPARTMENTS } from '../types/hms';
 import {
@@ -19,6 +19,8 @@ interface DoctorsDirectoryViewProps {
   scopedHospitalId?: string;
   loading: boolean;
   onAddDoctor: () => void;
+  onEditDoctor?: (doctor: Doctor) => void;
+  onManageTreatments?: () => void;
   onUpdateAvailability?: (doctor: Doctor) => void;
 }
 
@@ -29,6 +31,8 @@ export const DoctorsDirectoryView: React.FC<DoctorsDirectoryViewProps> = ({
   scopedHospitalId,
   loading,
   onAddDoctor,
+  onEditDoctor,
+  onManageTreatments,
   onUpdateAvailability,
 }) => {
   const [search, setSearch] = useState('');
@@ -214,6 +218,17 @@ export const DoctorsDirectoryView: React.FC<DoctorsDirectoryViewProps> = ({
               )}
             </div>
           </UnifiedFilterPanel>
+
+          {onManageTreatments && (
+            <button
+              type="button"
+              onClick={onManageTreatments}
+              className="h-10 inline-flex items-center justify-center gap-1.5 px-3.5 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Stethoscope className="w-3.5 h-3.5" />
+              <span>Treatments & Surgery Costs</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -459,15 +474,26 @@ export const DoctorsDirectoryView: React.FC<DoctorsDirectoryViewProps> = ({
                           </div>
                         </td>
                         <td className="py-3.5 px-5 align-middle text-right whitespace-nowrap">
-                          {canEdit && onUpdateAvailability && (
-                            <IconButtonWithTooltip
-                              tooltip="Update Availability"
-                              ariaLabel={`Update availability for ${doc.name}`}
-                              icon={RefreshCw}
-                              variant="teal"
-                              onClick={() => onUpdateAvailability(doc)}
-                            />
-                          )}
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            {canEdit && onEditDoctor && (
+                              <IconButtonWithTooltip
+                                tooltip="Edit Doctor & Treatments"
+                                ariaLabel={`Edit details for ${doc.name}`}
+                                icon={Pencil}
+                                variant="blue"
+                                onClick={() => onEditDoctor(doc)}
+                              />
+                            )}
+                            {canEdit && onUpdateAvailability && (
+                              <IconButtonWithTooltip
+                                tooltip="Update Availability"
+                                ariaLabel={`Update availability for ${doc.name}`}
+                                icon={RefreshCw}
+                                variant="teal"
+                                onClick={() => onUpdateAvailability(doc)}
+                              />
+                            )}
+                          </div>
                         </td>
                       </>
                     )}

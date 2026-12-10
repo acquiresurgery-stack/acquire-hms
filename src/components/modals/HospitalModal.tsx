@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { X } from 'lucide-react';
 import type { Hospital, HospitalStatus } from '../../types/hms';
 import { validateHospitalForm } from '../../utils/hmsLogic';
@@ -13,6 +13,15 @@ interface HospitalModalProps {
   onNotify: (type: 'success' | 'error', title: string, message?: string) => void;
 }
 
+const EMPTY_HOSPITAL_FORM = {
+  name: '',
+  code: '',
+  address: '',
+  phone: '',
+  contactPerson: '',
+  status: 'active' as HospitalStatus,
+};
+
 export const HospitalModal: React.FC<HospitalModalProps> = ({
   open,
   editingHospital,
@@ -20,41 +29,40 @@ export const HospitalModal: React.FC<HospitalModalProps> = ({
   onSuccess,
   onNotify,
 }) => {
-  const [form, setForm] = useState({
-    name: '',
-    code: '',
-    address: '',
-    phone: '',
-    contactPerson: '',
-    status: 'active' as HospitalStatus,
-  });
+  const [form, setForm] = useState(EMPTY_HOSPITAL_FORM);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
+  const initializedKeyRef = useRef<string>('');
 
   useEffect(() => {
-    if (open) {
-      if (editingHospital) {
-        setForm({
-          name: editingHospital.name,
-          code: editingHospital.code,
-          address: editingHospital.address,
-          phone: editingHospital.phone,
-          contactPerson: editingHospital.contactPerson,
-          status: editingHospital.status,
-        });
-      } else {
-        setForm({
-          name: '',
-          code: '',
-          address: '',
-          phone: '',
-          contactPerson: '',
-          status: 'active',
-        });
-      }
+    if (!open) {
+      initializedKeyRef.current = '';
+      setForm(EMPTY_HOSPITAL_FORM);
       setErrors({});
       setSubmitting(false);
+      return;
     }
+
+    const initKey = editingHospital ? `edit::${editingHospital.id}` : 'new';
+    if (initializedKeyRef.current === initKey) {
+      return;
+    }
+    initializedKeyRef.current = initKey;
+
+    if (editingHospital) {
+      setForm({
+        name: editingHospital.name,
+        code: editingHospital.code,
+        address: editingHospital.address,
+        phone: editingHospital.phone,
+        contactPerson: editingHospital.contactPerson,
+        status: editingHospital.status,
+      });
+    } else {
+      setForm(EMPTY_HOSPITAL_FORM);
+    }
+    setErrors({});
+    setSubmitting(false);
   }, [open, editingHospital]);
 
   if (!open) return null;

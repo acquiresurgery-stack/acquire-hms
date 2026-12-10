@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { CalendarClock, X } from 'lucide-react';
 import type { Appointment, Hospital, RoleMode } from '../../types/hms';
 import { TIME_SLOTS } from '../../types/hms';
@@ -32,15 +32,28 @@ export const RescheduleModal: React.FC<RescheduleModalProps> = ({
   const [reason, setReason] = useState('');
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
+  const initializedKeyRef = useRef<string>('');
 
   useEffect(() => {
-    if (open && appointment) {
-      setAppointmentDate(appointment.appointmentDate || '');
-      setAppointmentTime(appointment.appointmentTime || TIME_SLOTS[0]);
+    if (!open || !appointment) {
+      initializedKeyRef.current = '';
+      setAppointmentDate('');
+      setAppointmentTime('');
       setReason('');
       setErrors({});
       setSubmitting(false);
+      return;
     }
+
+    if (initializedKeyRef.current === appointment.id) {
+      return;
+    }
+    initializedKeyRef.current = appointment.id;
+    setAppointmentDate(appointment.appointmentDate || '');
+    setAppointmentTime(appointment.appointmentTime || TIME_SLOTS[0]);
+    setReason('');
+    setErrors({});
+    setSubmitting(false);
   }, [open, appointment]);
 
   if (!open || !appointment) return null;

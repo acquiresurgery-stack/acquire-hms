@@ -7,6 +7,8 @@ export interface HospitalTreatment {
   department: string;
   description?: string;
   price?: number;
+  minPrice?: number;
+  maxPrice?: number;
 }
 
 export interface Hospital {
@@ -14,10 +16,16 @@ export interface Hospital {
   name: string;
   code: string;
   address: string;
+  area?: string;
+  city?: string;
+  pinCode?: string;
   phone: string;
   email?: string;
   contactPerson: string;
   status: HospitalStatus;
+  timings?: string;
+  logoUrl?: string;
+  distanceKm?: number | null;
   treatments?: HospitalTreatment[];
   createdAt?: string;
 }
@@ -53,6 +61,10 @@ export interface Doctor {
   department: string;
   specialization: string;
   phone: string;
+  treatments?: string[];
+  minSurgeryCost?: number;
+  maxSurgeryCost?: number;
+  photoUrl?: string;
   availabilityStatus?: DoctorAvailabilityStatus;
   availability?: DoctorScheduleSlot[];
   longLeaves?: DoctorLongLeave[];
@@ -321,6 +333,7 @@ export type RoleMode = 'login' | 'admin' | 'hospital';
 export type AdminTab =
   | 'overview'
   | 'hospitals'
+  | 'hospital-directory'
   | 'appointments'
   | 'pending-followups'
   | 'arrived-patients'

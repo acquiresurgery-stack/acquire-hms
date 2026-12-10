@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   CalendarClock,
@@ -101,33 +101,51 @@ export const DoctorAvailabilityModal: React.FC<DoctorAvailabilityModalProps> = (
   const [leaveError, setLeaveError] = useState('');
   const [formError, setFormError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const initializedDoctorIdRef = useRef<string>('');
 
   useEffect(() => {
-    if (open && doctor) {
-      const existingSchedules = getDoctorAvailabilitySchedule(doctor);
-      const existingLeaves = getDoctorLongLeaves(doctor);
-      const initialDay: WeekDay = existingSchedules[0]?.day || 'Mon';
-      const daySlots = existingSchedules.filter((s) => s.day === initialDay);
-      const suggested = suggestNextTimeRange(daySlots);
-
-      setAvailabilityStatus(getDoctorAvailabilityStatus(doctor));
-      setSchedules(existingSchedules);
-      setSelectedDay(initialDay);
-      setNewStartTime(suggested.start);
-      setNewEndTime(suggested.end);
+    if (!open || !doctor) {
+      initializedDoctorIdRef.current = '';
       setEditingSlotId(null);
-
-      setLongLeaves(existingLeaves);
       setLeaveStartDate('');
       setLeaveEndDate('');
       setLeaveReason('');
       setEditingLeaveId(null);
-
       setEntryError('');
       setLeaveError('');
       setFormError('');
       setSubmitting(false);
+      return;
     }
+
+    if (initializedDoctorIdRef.current === doctor.id) {
+      return;
+    }
+    initializedDoctorIdRef.current = doctor.id;
+
+    const existingSchedules = getDoctorAvailabilitySchedule(doctor);
+    const existingLeaves = getDoctorLongLeaves(doctor);
+    const initialDay: WeekDay = existingSchedules[0]?.day || 'Mon';
+    const daySlots = existingSchedules.filter((s) => s.day === initialDay);
+    const suggested = suggestNextTimeRange(daySlots);
+
+    setAvailabilityStatus(getDoctorAvailabilityStatus(doctor));
+    setSchedules(existingSchedules);
+    setSelectedDay(initialDay);
+    setNewStartTime(suggested.start);
+    setNewEndTime(suggested.end);
+    setEditingSlotId(null);
+
+    setLongLeaves(existingLeaves);
+    setLeaveStartDate('');
+    setLeaveEndDate('');
+    setLeaveReason('');
+    setEditingLeaveId(null);
+
+    setEntryError('');
+    setLeaveError('');
+    setFormError('');
+    setSubmitting(false);
   }, [open, doctor]);
 
   if (!open || !doctor) return null;

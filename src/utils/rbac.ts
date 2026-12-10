@@ -34,6 +34,7 @@ export const ROLE_DESCRIPTIONS: Record<UserRole, string> = {
 export const ALL_ADMIN_TABS: AdminTab[] = [
   'overview',
   'hospitals',
+  'hospital-directory',
   'appointments',
   'pending-followups',
   'arrived-patients',
@@ -66,7 +67,11 @@ export const HOSPITAL_ADMIN_ALLOWED_HOSPITAL_TABS: HospitalTab[] = [
   'doctors',
 ];
 
-export const SALES_ALLOWED_ADMIN_TABS: AdminTab[] = ['appointments', 'pending-followups'];
+export const SALES_ALLOWED_ADMIN_TABS: AdminTab[] = [
+  'hospital-directory',
+  'appointments',
+  'pending-followups',
+];
 
 export const FRONT_DESK_ALLOWED_HOSPITAL_TABS: HospitalTab[] = [
   'appointments',

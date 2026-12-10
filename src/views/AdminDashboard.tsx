@@ -46,6 +46,7 @@ import {
   getRegisteredPatientId,
   paginateItems,
   resolveRecordSource,
+  type BookingFormValues,
   type MasterAdminPatientRow,
 } from '../utils/hmsLogic';
 import { KpiCard, type KpiTheme } from '../components/KpiCard';
@@ -65,6 +66,7 @@ import { AdminGlobalPatientRegistryView } from './AdminGlobalPatientRegistryView
 import { HospitalStaffManagementView } from './HospitalStaffManagementView';
 import { SalesAppointmentsView } from './SalesAppointmentsView';
 import { SalesPendingFollowUpsView } from './SalesPendingFollowUpsView';
+import { SalesHospitalDirectoryView } from './SalesHospitalDirectoryView';
 
 interface AdminDashboardProps {
   currentUser: UserAccount;
@@ -77,6 +79,7 @@ interface AdminDashboardProps {
   stats: Stats;
   loading: boolean;
   onOpenBooking: (initialMobile?: string) => void;
+  onOpenDirectoryBooking?: (prefill: Partial<BookingFormValues>) => void;
   onOpenNewHospital: () => void;
   onEditHospital: (hospital: Hospital) => void;
   onChangeHospitalStatus: (hospital: Hospital, nextStatus: HospitalStatus) => void;
@@ -101,6 +104,7 @@ interface AdminDashboardProps {
   onScheduleRevisit?: (patient: Patient | null, sourceApt?: Appointment | null) => void;
   onOpenRevisitSearch?: () => void;
   onOpenAddDoctor: () => void;
+  onEditDoctor?: (doctor: Doctor) => void;
   onExportCSV: (filtered: Appointment[]) => void;
   onRefreshData?: () => Promise<void> | void;
   onNotify: (type: 'success' | 'error' | 'info', title: string, message?: string) => void;
@@ -122,6 +126,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   stats,
   loading,
   onOpenBooking,
+  onOpenDirectoryBooking,
   onOpenNewHospital,
   onEditHospital,
   onChangeHospitalStatus,
@@ -142,6 +147,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onScheduleRevisit,
   onOpenRevisitSearch,
   onOpenAddDoctor,
+  onEditDoctor,
   onExportCSV,
   onRefreshData,
   onNotify,
@@ -677,6 +683,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       );
     }
 
+  if (activeTab === 'hospital-directory') {
+    return (
+      <SalesHospitalDirectoryView
+        role={currentUser.role === 'admin' ? 'admin' : 'sales'}
+        hospitals={hospitals}
+        doctors={doctors}
+        onBookAppointment={(prefill) => {
+          if (onOpenDirectoryBooking) {
+            onOpenDirectoryBooking(prefill);
+          } else {
+            onOpenBooking(prefill.patientMobile);
+          }
+        }}
+        onManageHospitalTreatments={
+          currentUser.role === 'admin' ? onManageTreatments : undefined
+        }
+        onEditDoctor={currentUser.role === 'admin' ? onEditDoctor : undefined}
+        onNotify={onNotify}
+      />
+    );
+  }
+
   if (activeTab === 'hospitals') {
     return (
       <HospitalStaffManagementView
@@ -844,6 +872,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         isAdmin={true}
         loading={loading}
         onAddDoctor={onOpenAddDoctor}
+        onEditDoctor={onEditDoctor}
       />
     );
   }

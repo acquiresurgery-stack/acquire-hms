@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   X,
   CalendarClock,
@@ -65,13 +65,28 @@ export const SalesFollowUpModal: React.FC<SalesFollowUpModalProps> = ({
   const [editingEntryId, setEditingEntryId] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const initializedKeyRef = useRef<string>('');
 
   useEffect(() => {
     if (!open || !appointment) {
+      initializedKeyRef.current = '';
+      setFollowUpDate('');
+      setFollowUpTime('');
+      setRemarks('');
+      setConversationNotes('');
+      setNextFollowUpDate('');
+      setNextFollowUpTime('');
+      setEditingEntryId('');
       setError('');
       setSubmitting(false);
       return;
     }
+
+    const initKey = `${appointment.id}::${mode}`;
+    if (initializedKeyRef.current === initKey) {
+      return;
+    }
+    initializedKeyRef.current = initKey;
 
     const today = getLocalIsoDate();
     const history = Array.isArray(appointment.followUpHistory) ? appointment.followUpHistory : [];

@@ -4903,6 +4903,734 @@ export function applyTreatmentReportPopupFilters(
   });
 }
 
+export type BudgetMatchStatus =
+  | 'within_budget'
+  | 'partial_match'
+  | 'above_budget'
+  | 'no_price'
+  | 'no_filter';
+
+export interface PriceRange {
+  min: number;
+  max: number;
+}
+
+export interface BudgetMatchEvaluation {
+  status: BudgetMatchStatus;
+  label: string;
+  score: number;
+}
+
+export interface HospitalDirectoryFilters {
+  treatment?: string;
+  minBudget?: number | null;
+  maxBudget?: number | null;
+  location?: string;
+  hospitalName?: string;
+  doctorName?: string;
+  availabilityDay?: string;
+  availabilityTime?: string;
+  sortBy?: 'best_match' | 'price_low' | 'price_high' | 'name';
+}
+
+export interface DirectoryHospitalTreatmentMatch {
+  treatment: HospitalTreatment;
+  priceRange: PriceRange | null;
+  formattedPriceRange: string;
+  budgetEvaluation: BudgetMatchEvaluation;
+}
+
+export interface DirectoryHospitalMatch {
+  hospital: Hospital;
+  matchedTreatment: DirectoryHospitalTreatmentMatch | null;
+  allTreatments: DirectoryHospitalTreatmentMatch[];
+  overallPriceRange: PriceRange | null;
+  formattedOverallPriceRange: string;
+  budgetEvaluation: BudgetMatchEvaluation;
+  associatedDoctors: Doctor[];
+  matchingDoctors: Doctor[];
+  hospitalTimings: string;
+  areaDisplay: string;
+}
+
+export interface DirectoryDoctorHospitalAssociation {
+  doctorId: string;
+  hospitalId: string;
+  hospitalName: string;
+  hospitalAddress: string;
+  hospitalArea: string;
+  hospitalPhone: string;
+  consultationDays: string;
+  consultationTimings: string;
+  availableDaysList: WeekDay[];
+  priceRange: PriceRange | null;
+  formattedPriceRange: string;
+  budgetEvaluation: BudgetMatchEvaluation;
+}
+
+export interface DirectoryDoctorMatch {
+  primaryDoctor: Doctor;
+  associatedHospitals: DirectoryDoctorHospitalAssociation[];
+  treatmentsPerformed: string[];
+  matchedTreatmentName: string;
+  bestPriceRange: PriceRange | null;
+  formattedPriceRange: string;
+  budgetEvaluation: BudgetMatchEvaluation;
+}
+
+export function getTreatmentPriceRange(treatment?: HospitalTreatment | null): PriceRange | null {
+  if (!treatment) return null;
+  const minVal =
+    typeof treatment.minPrice === 'number' && !Number.isNaN(treatment.minPrice) && treatment.minPrice > 0
+      ? treatment.minPrice
+      : typeof treatment.price === 'number' && !Number.isNaN(treatment.price) && treatment.price > 0
+        ? treatment.price
+        : 0;
+  const maxVal =
+    typeof treatment.maxPrice === 'number' && !Number.isNaN(treatment.maxPrice) && treatment.maxPrice > 0
+      ? treatment.maxPrice
+      : minVal;
+  if (minVal <= 0 && maxVal <= 0) return null;
+  return {
+    min: Math.min(minVal, maxVal),
+    max: Math.max(minVal, maxVal),
+  };
+}
+
+export function formatTreatmentPriceRange(range: PriceRange | null): string {
+  if (!range || (range.min <= 0 && range.max <= 0)) {
+    return 'Price not configured';
+  }
+  if (range.max > range.min) {
+    return `${formatCurrency(range.min)} – ${formatCurrency(range.max)}`;
+  }
+  return formatCurrency(range.min);
+}
+
+export function evaluateBudgetMatch(
+  range: PriceRange | null,
+  minBudget?: number | null,
+  maxBudget?: number | null
+): BudgetMatchEvaluation {
+  const hasMin = typeof minBudget === 'number' && !Number.isNaN(minBudget) && minBudget > 0;
+  const hasMax = typeof maxBudget === 'number' && !Number.isNaN(maxBudget) && maxBudget > 0;
+
+  if (!hasMin && !hasMax) {
+    return {
+      status: 'no_filter',
+      label: 'Available',
+      score: 50,
+    };
+  }
+
+  if (!range || (range.min <= 0 && range.max <= 0)) {
+    return {
+      status: 'no_price',
+      label: 'Cost On Request',
+      score: 10,
+    };
+  }
+
+  const isSingleTargetBudget =
+    (!hasMin && hasMax) || (hasMin && !hasMax) || (hasMin && hasMax && minBudget === maxBudget);
+  const bMin = hasMin && hasMax ? Math.min(minBudget!, maxBudget!) : 0;
+  const bMax = hasMin && hasMax ? Math.max(minBudget!, maxBudget!) : hasMax ? maxBudget! : minBudget!;
+
+  if (range.min > bMax) {
+    const overagePenalty = Math.min(18, Math.round((range.min - bMax) / 5000));
+    return {
+      status: 'above_budget',
+      label: 'Above Budget',
+      score: Math.max(1, 25 - overagePenalty),
+    };
+  }
+
+  if (isSingleTargetBudget) {
+    const midpoint = (range.min + range.max) / 2;
+    if (range.max <= bMax || (range.min < bMax && midpoint <= bMax)) {
+      return {
+        status: 'within_budget',
+        label: 'Within Budget',
+        score: range.max <= bMax ? 100 : 95,
+      };
+    }
+    return {
+      status: 'partial_match',
+      label: 'Partially Within Budget',
+      score: 75,
+    };
+  }
+
+  if (range.max <= bMax && range.max >= bMin) {
+    return {
+      status: 'within_budget',
+      label: 'Within Budget',
+      score: 100,
+    };
+  }
+
+  if (range.max < bMin) {
+    return {
+      status: 'within_budget',
+      label: 'Within Budget',
+      score: 90,
+    };
+  }
+
+  return {
+    status: 'partial_match',
+    label: 'Partially Within Budget',
+    score: 75,
+  };
+}
+
+function normalizeTreatmentToken(value: string): string {
+  return String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\b(surgery|procedure|treatment|operation|repair|removal|laser)\b/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .replace(/s\b/g, '');
+}
+
+export function matchesTreatmentQuery(candidateName: string, queryTreatment: string): boolean {
+  const cleanCandidate = String(candidateName || '').trim().toLowerCase();
+  const cleanQuery = String(queryTreatment || '').trim().toLowerCase();
+  if (!cleanQuery || cleanQuery === 'all') return true;
+  if (!cleanCandidate) return false;
+  if (cleanCandidate === cleanQuery) return true;
+  if (cleanCandidate.includes(cleanQuery) || cleanQuery.includes(cleanCandidate)) return true;
+
+  const normCandidate = normalizeTreatmentToken(cleanCandidate);
+  const normQuery = normalizeTreatmentToken(cleanQuery);
+  if (normCandidate && normQuery) {
+    if (normCandidate === normQuery) return true;
+    if (normCandidate.includes(normQuery) || normQuery.includes(normCandidate)) return true;
+  }
+  return false;
+}
+
+export function formatDoctorScheduleSummary(doctor: Doctor): {
+  daysText: string;
+  timingsText: string;
+  activeDays: WeekDay[];
+} {
+  const schedule: DoctorScheduleSlot[] = Array.isArray(doctor.availability)
+    ? doctor.availability.filter((s): s is DoctorScheduleSlot => Boolean(s && s.day))
+    : [];
+
+  if (schedule.length === 0) {
+    return {
+      daysText: 'Mon – Sat',
+      timingsText: '09:00 AM – 05:00 PM',
+      activeDays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
+    };
+  }
+
+  const orderedDays = WEEK_DAYS.filter((day) => schedule.some((s) => s.day === day));
+  let daysText = orderedDays.join(', ');
+  if (
+    orderedDays.length === 6 &&
+    orderedDays[0] === 'Mon' &&
+    orderedDays[5] === 'Sat'
+  ) {
+    daysText = 'Mon – Sat';
+  } else if (orderedDays.length === 7) {
+    daysText = 'Mon – Sun';
+  } else if (
+    orderedDays.length === 5 &&
+    orderedDays[0] === 'Mon' &&
+    orderedDays[4] === 'Fri'
+  ) {
+    daysText = 'Mon – Fri';
+  }
+
+  const slotTimes = new Set<string>();
+  for (const s of schedule) {
+    if (s.startTime && s.endTime) {
+      slotTimes.add(`${s.startTime} – ${s.endTime}`);
+    }
+  }
+
+  const timingsText =
+    slotTimes.size > 0 ? Array.from(slotTimes).slice(0, 2).join(' | ') : '09:00 AM – 05:00 PM';
+
+  return {
+    daysText: daysText || 'Mon – Sat',
+    timingsText,
+    activeDays: orderedDays.length > 0 ? orderedDays : ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
+  };
+}
+
+export function doesDoctorMatchAvailabilityFilter(
+  doctor: Doctor,
+  availabilityDay?: string,
+  availabilityTime?: string
+): boolean {
+  const dayFilter = String(availabilityDay || '').trim();
+  const timeFilter = String(availabilityTime || '').trim().toLowerCase();
+
+  if (
+    (!dayFilter || dayFilter === 'All' || dayFilter === 'Any Day') &&
+    (!timeFilter || timeFilter === 'all' || timeFilter === 'any time')
+  ) {
+    return true;
+  }
+
+  const schedule: DoctorScheduleSlot[] = Array.isArray(doctor.availability)
+    ? doctor.availability.filter((s): s is DoctorScheduleSlot => Boolean(s && s.day))
+    : [];
+
+  if (dayFilter && dayFilter !== 'All' && dayFilter !== 'Any Day') {
+    if (schedule.length > 0) {
+      const hasDay = schedule.some((s) => s.day.toLowerCase() === dayFilter.toLowerCase());
+      if (!hasDay) return false;
+    } else if (dayFilter.toLowerCase() === 'sun') {
+      return false;
+    }
+  }
+
+  if (timeFilter && timeFilter !== 'all' && timeFilter !== 'any time') {
+    if (schedule.length > 0) {
+      const relevantSlots =
+        dayFilter && dayFilter !== 'All' && dayFilter !== 'Any Day'
+          ? schedule.filter((s) => s.day.toLowerCase() === dayFilter.toLowerCase())
+          : schedule;
+      const matchesShift = relevantSlots.some((s) => {
+        const startMin = getAppointmentTimeMinutes(s.startTime || '09:00 AM');
+        const endMin = getAppointmentTimeMinutes(s.endTime || '05:00 PM');
+        if (timeFilter === 'morning') {
+          return startMin < 12 * 60;
+        }
+        if (timeFilter === 'afternoon' || timeFilter === 'evening') {
+          return endMin >= 14 * 60;
+        }
+        if (timeFilter === 'full day') {
+          return startMin < 12 * 60 && endMin >= 16 * 60;
+        }
+        const combinedTime = `${s.startTime || ''} ${s.endTime || ''}`.toLowerCase();
+        return combinedTime.includes(timeFilter);
+      });
+      if (!matchesShift) return false;
+    }
+  }
+
+  return true;
+}
+
+export function getDoctorTreatmentsPerformed(
+  doctor: Doctor,
+  hospital?: Hospital | null
+): string[] {
+  const explicit = Array.isArray(doctor.treatments)
+    ? doctor.treatments.map((t) => String(t || '').trim()).filter(Boolean)
+    : [];
+
+  if (explicit.length > 0) {
+    return Array.from(new Set(explicit));
+  }
+
+  const derived: string[] = [];
+  const docDept = String(doctor.department || '').trim().toLowerCase();
+  const docSpec = String(doctor.specialization || '').trim().toLowerCase();
+
+  if (hospital && Array.isArray(hospital.treatments)) {
+    for (const t of hospital.treatments) {
+      const tDept = String(t.department || '').trim().toLowerCase();
+      if ((docDept && tDept === docDept) || (docSpec && matchesTreatmentQuery(docSpec, t.name))) {
+        derived.push(t.name);
+      }
+    }
+  }
+
+  return Array.from(new Set(derived));
+}
+
+export function extractHospitalAreaDisplay(hospital: Hospital): string {
+  if (hospital.area && hospital.city) {
+    return `${hospital.area}, ${hospital.city}`;
+  }
+  if (hospital.area) return hospital.area;
+  if (hospital.city) return hospital.city;
+  const addr = String(hospital.address || '').trim();
+  if (!addr) return 'Location not specified';
+  const parts = addr
+    .split(',')
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length >= 2) {
+    return parts.slice(-2).join(', ');
+  }
+  return parts[0] || addr;
+}
+
+export function matchDirectoryHospitals(
+  hospitals: Hospital[],
+  doctors: Doctor[],
+  filters: HospitalDirectoryFilters = {}
+): DirectoryHospitalMatch[] {
+  const treatmentFilter = String(filters.treatment || '').trim();
+  const hasTreatmentFilter = Boolean(treatmentFilter && treatmentFilter !== 'All');
+  const locationFilter = String(filters.location || '').trim().toLowerCase();
+  const hospitalNameFilter = String(filters.hospitalName || '').trim().toLowerCase();
+  const doctorNameFilter = String(filters.doctorName || '').trim().toLowerCase();
+  const availabilityDay = filters.availabilityDay;
+  const availabilityTime = filters.availabilityTime;
+  const minBudget = filters.minBudget;
+  const maxBudget = filters.maxBudget;
+
+  const activeHospitals = hospitals.filter((h) => h.status !== 'inactive');
+  const results: DirectoryHospitalMatch[] = [];
+
+  for (const hospital of activeHospitals) {
+    if (
+      hospitalNameFilter &&
+      hospitalNameFilter !== 'all' &&
+      !hospital.name.toLowerCase().includes(hospitalNameFilter) &&
+      !String(hospital.code || '').toLowerCase().includes(hospitalNameFilter)
+    ) {
+      continue;
+    }
+
+    if (locationFilter && locationFilter !== 'all') {
+      const locHaystack = [
+        hospital.address,
+        hospital.area,
+        hospital.city,
+        hospital.pinCode,
+      ]
+        .map((v) => String(v || '').toLowerCase())
+        .join(' ');
+      if (!locHaystack.includes(locationFilter)) {
+        continue;
+      }
+    }
+
+    const hospitalTreatments = Array.isArray(hospital.treatments) ? hospital.treatments : [];
+    const allTreatments: DirectoryHospitalTreatmentMatch[] = hospitalTreatments.map((t) => {
+      const priceRange = getTreatmentPriceRange(t);
+      return {
+        treatment: t,
+        priceRange,
+        formattedPriceRange: formatTreatmentPriceRange(priceRange),
+        budgetEvaluation: evaluateBudgetMatch(priceRange, minBudget, maxBudget),
+      };
+    });
+
+    let matchedTreatment: DirectoryHospitalTreatmentMatch | null = null;
+    if (hasTreatmentFilter) {
+      const matchingTreatments = allTreatments.filter((item) =>
+        matchesTreatmentQuery(item.treatment.name, treatmentFilter)
+      );
+      if (matchingTreatments.length === 0) {
+        continue;
+      }
+      matchingTreatments.sort((a, b) => b.budgetEvaluation.score - a.budgetEvaluation.score);
+      matchedTreatment = matchingTreatments[0];
+    }
+
+    const associatedDoctors = doctors.filter((d) => d.hospitalId === hospital.id);
+    let matchingDoctors = associatedDoctors;
+
+    if (hasTreatmentFilter) {
+      matchingDoctors = matchingDoctors.filter((doc) => {
+        const docTreatments = getDoctorTreatmentsPerformed(doc, hospital);
+        return (
+          docTreatments.some((dt) => matchesTreatmentQuery(dt, treatmentFilter)) ||
+          matchesTreatmentQuery(doc.specialization || '', treatmentFilter)
+        );
+      });
+    }
+
+    if (doctorNameFilter && doctorNameFilter !== 'all') {
+      matchingDoctors = matchingDoctors.filter((doc) =>
+        doc.name.toLowerCase().includes(doctorNameFilter)
+      );
+      if (matchingDoctors.length === 0) {
+        continue;
+      }
+    }
+
+    if (
+      (availabilityDay && availabilityDay !== 'All' && availabilityDay !== 'Any Day') ||
+      (availabilityTime && availabilityTime !== 'All' && availabilityTime !== 'Any Time')
+    ) {
+      matchingDoctors = matchingDoctors.filter((doc) =>
+        doesDoctorMatchAvailabilityFilter(doc, availabilityDay, availabilityTime)
+      );
+      if (matchingDoctors.length === 0) {
+        continue;
+      }
+    }
+
+    let overallPriceRange: PriceRange | null = null;
+    if (matchedTreatment) {
+      overallPriceRange = matchedTreatment.priceRange;
+    } else {
+      const validRanges = allTreatments
+        .map((t) => t.priceRange)
+        .filter((r): r is PriceRange => r !== null);
+      if (validRanges.length > 0) {
+        overallPriceRange = {
+          min: Math.min(...validRanges.map((r) => r.min)),
+          max: Math.max(...validRanges.map((r) => r.max)),
+        };
+      }
+    }
+
+    const budgetEvaluation = matchedTreatment
+      ? matchedTreatment.budgetEvaluation
+      : evaluateBudgetMatch(overallPriceRange, minBudget, maxBudget);
+
+    const hospitalTimings =
+      hospital.timings ||
+      (associatedDoctors.length > 0
+        ? `${formatDoctorScheduleSummary(associatedDoctors[0]).daysText} · ${formatDoctorScheduleSummary(associatedDoctors[0]).timingsText}`
+        : 'Mon – Sat · 08:00 AM – 08:00 PM');
+
+    results.push({
+      hospital,
+      matchedTreatment,
+      allTreatments,
+      overallPriceRange,
+      formattedOverallPriceRange: formatTreatmentPriceRange(overallPriceRange),
+      budgetEvaluation,
+      associatedDoctors,
+      matchingDoctors,
+      hospitalTimings,
+      areaDisplay: extractHospitalAreaDisplay(hospital),
+    });
+  }
+
+  const sortBy = filters.sortBy || 'best_match';
+  results.sort((a, b) => {
+    if (sortBy === 'price_low') {
+      const aMin = a.overallPriceRange?.min ?? Number.MAX_SAFE_INTEGER;
+      const bMin = b.overallPriceRange?.min ?? Number.MAX_SAFE_INTEGER;
+      if (aMin !== bMin) return aMin - bMin;
+    } else if (sortBy === 'price_high') {
+      const aMax = a.overallPriceRange?.max ?? -1;
+      const bMax = b.overallPriceRange?.max ?? -1;
+      if (aMax !== bMax) return bMax - aMax;
+    } else if (sortBy === 'name') {
+      return a.hospital.name.localeCompare(b.hospital.name);
+    }
+
+    if (b.budgetEvaluation.score !== a.budgetEvaluation.score) {
+      return b.budgetEvaluation.score - a.budgetEvaluation.score;
+    }
+    const aMin = a.overallPriceRange?.min ?? Number.MAX_SAFE_INTEGER;
+    const bMin = b.overallPriceRange?.min ?? Number.MAX_SAFE_INTEGER;
+    if (aMin !== bMin) return aMin - bMin;
+    return a.hospital.name.localeCompare(b.hospital.name);
+  });
+
+  return results;
+}
+
+export function matchDirectoryDoctors(
+  doctors: Doctor[],
+  hospitals: Hospital[],
+  filters: HospitalDirectoryFilters = {}
+): DirectoryDoctorMatch[] {
+  const treatmentFilter = String(filters.treatment || '').trim();
+  const hasTreatmentFilter = Boolean(treatmentFilter && treatmentFilter !== 'All');
+  const locationFilter = String(filters.location || '').trim().toLowerCase();
+  const hospitalNameFilter = String(filters.hospitalName || '').trim().toLowerCase();
+  const doctorNameFilter = String(filters.doctorName || '').trim().toLowerCase();
+  const availabilityDay = filters.availabilityDay;
+  const availabilityTime = filters.availabilityTime;
+  const minBudget = filters.minBudget;
+  const maxBudget = filters.maxBudget;
+
+  const hospitalById = new Map<string, Hospital>();
+  for (const h of hospitals) {
+    if (h.status !== 'inactive') {
+      hospitalById.set(h.id, h);
+    }
+  }
+
+  const groupedByDoctorKey = new Map<
+    string,
+    {
+      doctors: Doctor[];
+      associations: DirectoryDoctorHospitalAssociation[];
+      treatmentsSet: Set<string>;
+      matchedTreatmentName: string;
+    }
+  >();
+
+  for (const doc of doctors) {
+    const hospital = hospitalById.get(doc.hospitalId);
+    if (!hospital) continue;
+
+    if (
+      doctorNameFilter &&
+      doctorNameFilter !== 'all' &&
+      !doc.name.toLowerCase().includes(doctorNameFilter)
+    ) {
+      continue;
+    }
+
+    if (
+      hospitalNameFilter &&
+      hospitalNameFilter !== 'all' &&
+      !hospital.name.toLowerCase().includes(hospitalNameFilter) &&
+      !String(hospital.code || '').toLowerCase().includes(hospitalNameFilter)
+    ) {
+      continue;
+    }
+
+    if (locationFilter && locationFilter !== 'all') {
+      const locHaystack = [
+        hospital.address,
+        hospital.area,
+        hospital.city,
+        hospital.pinCode,
+      ]
+        .map((v) => String(v || '').toLowerCase())
+        .join(' ');
+      if (!locHaystack.includes(locationFilter)) {
+        continue;
+      }
+    }
+
+    if (!doesDoctorMatchAvailabilityFilter(doc, availabilityDay, availabilityTime)) {
+      continue;
+    }
+
+    const docTreatments = getDoctorTreatmentsPerformed(doc, hospital);
+    let matchedTreatmentObj: HospitalTreatment | undefined;
+
+    if (hasTreatmentFilter) {
+      const performsTreatment =
+        docTreatments.some((dt) => matchesTreatmentQuery(dt, treatmentFilter)) ||
+        matchesTreatmentQuery(doc.specialization || '', treatmentFilter);
+      if (!performsTreatment) {
+        continue;
+      }
+      matchedTreatmentObj = (hospital.treatments || []).find((t) =>
+        matchesTreatmentQuery(t.name, treatmentFilter)
+      );
+      if (!matchedTreatmentObj && (!Array.isArray(doc.treatments) || doc.treatments.length === 0)) {
+        continue;
+      }
+    } else if (Array.isArray(hospital.treatments) && hospital.treatments.length > 0) {
+      matchedTreatmentObj = hospital.treatments.find((t) =>
+        docTreatments.some((dt) => matchesTreatmentQuery(dt, t.name))
+      );
+    }
+
+    let priceRange: PriceRange | null = null;
+    if (
+      typeof doc.minSurgeryCost === 'number' &&
+      doc.minSurgeryCost > 0
+    ) {
+      const maxVal =
+        typeof doc.maxSurgeryCost === 'number' && doc.maxSurgeryCost > 0
+          ? doc.maxSurgeryCost
+          : doc.minSurgeryCost;
+      priceRange = {
+        min: Math.min(doc.minSurgeryCost, maxVal),
+        max: Math.max(doc.minSurgeryCost, maxVal),
+      };
+    } else if (matchedTreatmentObj) {
+      priceRange = getTreatmentPriceRange(matchedTreatmentObj);
+    } else if (Array.isArray(hospital.treatments)) {
+      const deptRanges = hospital.treatments
+        .filter((t) => docTreatments.some((dt) => matchesTreatmentQuery(dt, t.name)))
+        .map((t) => getTreatmentPriceRange(t))
+        .filter((r): r is PriceRange => r !== null);
+      if (deptRanges.length > 0) {
+        priceRange = {
+          min: Math.min(...deptRanges.map((r) => r.min)),
+          max: Math.max(...deptRanges.map((r) => r.max)),
+        };
+      }
+    }
+
+    const scheduleSummary = formatDoctorScheduleSummary(doc);
+    const budgetEvaluation = evaluateBudgetMatch(priceRange, minBudget, maxBudget);
+
+    const association: DirectoryDoctorHospitalAssociation = {
+      doctorId: doc.id,
+      hospitalId: hospital.id,
+      hospitalName: hospital.name,
+      hospitalAddress: hospital.address || 'Address not specified',
+      hospitalArea: extractHospitalAreaDisplay(hospital),
+      hospitalPhone: hospital.phone || doc.phone || '',
+      consultationDays: scheduleSummary.daysText,
+      consultationTimings: scheduleSummary.timingsText,
+      availableDaysList: scheduleSummary.activeDays,
+      priceRange,
+      formattedPriceRange: formatTreatmentPriceRange(priceRange),
+      budgetEvaluation,
+    };
+
+    const groupKey = `${doc.name.trim().toLowerCase()}::${doc.department.trim().toLowerCase()}`;
+    let group = groupedByDoctorKey.get(groupKey);
+    if (!group) {
+      group = {
+        doctors: [],
+        associations: [],
+        treatmentsSet: new Set<string>(),
+        matchedTreatmentName: hasTreatmentFilter
+          ? matchedTreatmentObj?.name || treatmentFilter
+          : matchedTreatmentObj?.name || docTreatments[0] || '',
+      };
+      groupedByDoctorKey.set(groupKey, group);
+    }
+    group.doctors.push(doc);
+    group.associations.push(association);
+    for (const tName of docTreatments) {
+      group.treatmentsSet.add(tName);
+    }
+  }
+
+  const results: DirectoryDoctorMatch[] = [];
+  for (const group of groupedByDoctorKey.values()) {
+    group.associations.sort((a, b) => b.budgetEvaluation.score - a.budgetEvaluation.score);
+    const bestAssociation = group.associations[0];
+    results.push({
+      primaryDoctor: group.doctors[0],
+      associatedHospitals: group.associations,
+      treatmentsPerformed: Array.from(group.treatmentsSet),
+      matchedTreatmentName: group.matchedTreatmentName,
+      bestPriceRange: bestAssociation?.priceRange || null,
+      formattedPriceRange: bestAssociation?.formattedPriceRange || 'Price not configured',
+      budgetEvaluation:
+        bestAssociation?.budgetEvaluation || evaluateBudgetMatch(null, minBudget, maxBudget),
+    });
+  }
+
+  const sortBy = filters.sortBy || 'best_match';
+  results.sort((a, b) => {
+    if (sortBy === 'price_low') {
+      const aMin = a.bestPriceRange?.min ?? Number.MAX_SAFE_INTEGER;
+      const bMin = b.bestPriceRange?.min ?? Number.MAX_SAFE_INTEGER;
+      if (aMin !== bMin) return aMin - bMin;
+    } else if (sortBy === 'price_high') {
+      const aMax = a.bestPriceRange?.max ?? -1;
+      const bMax = b.bestPriceRange?.max ?? -1;
+      if (aMax !== bMax) return bMax - aMax;
+    } else if (sortBy === 'name') {
+      return a.primaryDoctor.name.localeCompare(b.primaryDoctor.name);
+    }
+
+    if (b.budgetEvaluation.score !== a.budgetEvaluation.score) {
+      return b.budgetEvaluation.score - a.budgetEvaluation.score;
+    }
+    const aMin = a.bestPriceRange?.min ?? Number.MAX_SAFE_INTEGER;
+    const bMin = b.bestPriceRange?.min ?? Number.MAX_SAFE_INTEGER;
+    if (aMin !== bMin) return aMin - bMin;
+    return a.primaryDoctor.name.localeCompare(b.primaryDoctor.name);
+  });
+
+  return results;
+}
+
+
 
 
 

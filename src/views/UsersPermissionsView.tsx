@@ -114,6 +114,24 @@ export const UsersPermissionsView: React.FC<UsersPermissionsViewProps> = ({
     });
   }, [users, searchTerm, roleFilter, hospitals]);
 
+  const closeUserModal = () => {
+    setModalOpen(false);
+    setEditingUser(null);
+    setName('');
+    setCountryCode('+91');
+    setPhone('');
+    setRole(isHospitalAdminMode ? 'front_desk' : 'sales');
+    setHospitalId(
+      isHospitalAdminMode
+        ? scopedHospital?.id || currentUser.hospitalId || ''
+        : hospitals[0]?.id || ''
+    );
+    setStatus('active');
+    setPassword('');
+    setShowPassword(false);
+    setFormError('');
+  };
+
   const openCreateModal = () => {
     setEditingUser(null);
     setName('');
@@ -217,7 +235,7 @@ export const UsersPermissionsView: React.FC<UsersPermissionsViewProps> = ({
         editingUser ? 'User Updated' : 'User Created',
         `${data.name} (${ROLE_LABELS[data.role as UserRole]}) saved.`
       );
-      setModalOpen(false);
+      closeUserModal();
       await loadUsers();
     } catch {
       setFormError('Network error while saving user.');
@@ -498,7 +516,7 @@ export const UsersPermissionsView: React.FC<UsersPermissionsViewProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => setModalOpen(false)}
+                onClick={closeUserModal}
                 aria-label="Close user modal"
                 className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
               >
@@ -666,7 +684,7 @@ export const UsersPermissionsView: React.FC<UsersPermissionsViewProps> = ({
               <div className="flex flex-wrap items-center justify-end gap-2.5 px-5 sm:px-6 py-3.5 border-t border-slate-200 bg-slate-50/80 shrink-0">
                 <button
                   type="button"
-                  onClick={() => setModalOpen(false)}
+                  onClick={closeUserModal}
                   className="h-9 px-4 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
                 >
                   Cancel

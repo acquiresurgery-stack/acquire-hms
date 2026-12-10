@@ -78,6 +78,8 @@ export const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> =
   const [submitting, setSubmitting] = useState(false);
   const touchedFieldsRef = useRef<Set<string>>(new Set());
 
+  const initializedKeyRef = useRef<string>('');
+
   const targetHospital = useMemo(() => {
     if (appointment?.hospitalId) {
       return (
@@ -121,28 +123,29 @@ export const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> =
     );
   };
 
-  // Match an existing un-registered appointment for today if registering without a pre-selected appointment
-  const matchedTodayAppointment = useMemo(() => {
-    if (appointment) return appointment;
-    const normMobile = form.mobile.trim().toLowerCase();
-    if (!normMobile || normMobile.replace(/\D/g, '').length < 7) return null;
-    const todayIso = getLocalIsoDate();
-    return (
-      appointments.find(
-        (a) =>
-          (!targetHospital || a.hospitalId === targetHospital.id) &&
-          a.appointmentDate === todayIso &&
-          a.status === 'Scheduled' &&
-          !a.registrationCompleted &&
-          (a.patientMobile || '').trim().toLowerCase() === normMobile
-      ) || null
-    );
-  }, [appointment, appointments, form.mobile, targetHospital]);
-
-  const effectiveAppointment = appointment || matchedTodayAppointment;
+  const effectiveAppointment = appointment;
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      initializedKeyRef.current = '';
+      touchedFieldsRef.current = new Set();
+      setStep(1);
+      setFullName('');
+      setCaseNumber('');
+      setForm(EMPTY_FORM);
+      setAutoFilledFields({});
+      setErrors({});
+      setServerError('');
+      setHydrating(false);
+      setSubmitting(false);
+      return;
+    }
+
+    const initKey = appointment ? `apt::${appointment.id}` : 'walk-in';
+    if (initializedKeyRef.current === initKey) {
+      return;
+    }
+    initializedKeyRef.current = initKey;
 
     touchedFieldsRef.current = new Set();
     setStep(1);
@@ -258,142 +261,20 @@ export const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> =
         cancelled = true;
       };
     } else {
-      // Unified Patient Registration opened without a pre-selected appointment
-      const defaultDocs = doctors.filter(
-        (d) => !targetHospital || d.hospitalId === targetHospital.id
-      );
+      // Unified Patient Registration opened without a pre-selected appointment: start with clean defaults
       setFullName('');
       setCaseNumber(generateUniqueCaseNumber());
-      setForm({
-        ...EMPTY_FORM,
-        assignedDoctor: defaultDocs[0]?.name || '',
-      });
+      setForm({ ...EMPTY_FORM });
       setAutoFilledFields({});
       setHydrating(false);
     }
-  }, [open, appointment?.id]);
+  }, [open, appointment]);
 
-  // When mobile is typed and no appointment was pre-selected, auto-fill from existing patient or today's appointment
   const handleMobileChange = (nextMobile: string) => {
     touchedFieldsRef.current.add('mobile');
     setForm((prev) => ({ ...prev, mobile: nextMobile }));
     setErrors((prev) => ({ ...prev, mobile: '' }));
     setServerError('');
-
-    if (appointment) return;
-    const norm = nextMobile.trim().toLowerCase();
-    if (!norm || norm.replace(/\D/g, '').length < 7) return;
-
-    const existingPat = findLocalPatientByAptOrMobile(null, nextMobile);
-    const todayIso = getLocalIsoDate();
-    const todayApt = appointments.find(
-      (a) =>
-        (!targetHospital || a.hospitalId === targetHospital.id) &&
-        a.appointmentDate === todayIso &&
-        a.status === 'Scheduled' &&
-        !a.registrationCompleted &&
-        (a.patientMobile || '').trim().toLowerCase() === norm
-    );
-
-    if (todayApt || existingPat) {
-      const touched = touchedFieldsRef.current;
-      const resolvedName = (todayApt?.patientName || existingPat?.name || '').trim();
-      const resolvedCase = (
-        existingPat?.caseNumber ||
-        existingPat?.patientId ||
-        todayApt?.patientId ||
-        ''
-      ).trim();
-
-      if (!touched.has('fullName') && resolvedName) {
-        setFullName(resolvedName);
-      }
-      if (!touched.has('caseNumber') && resolvedCase) {
-        setCaseNumber(resolvedCase);
-      }
-
-      if (todayApt) {
-        const prefill = buildRegistrationFormFromAppointment(todayApt, existingPat);
-        setForm((prev) => ({
-          ...prev,
-          mobile: nextMobile,
-          age: touched.has('age') && prev.age ? prev.age : prefill.age || prev.age,
-          gender:
-            touched.has('gender') && prev.gender ? prev.gender : prefill.gender || prev.gender,
-          condition:
-            touched.has('condition') && prev.condition
-              ? prev.condition
-              : prefill.condition || prev.condition,
-          occupation:
-            touched.has('occupation') && prev.occupation
-              ? prev.occupation
-              : prefill.occupation || prev.occupation,
-          assignedDoctor:
-            touched.has('assignedDoctor') && prev.assignedDoctor
-              ? prev.assignedDoctor
-              : prefill.assignedDoctor || prev.assignedDoctor,
-          howDidYouHearAboutUs:
-            touched.has('howDidYouHearAboutUs') && prev.howDidYouHearAboutUs
-              ? prev.howDidYouHearAboutUs
-              : prefill.howDidYouHearAboutUs || prev.howDidYouHearAboutUs,
-          hasInsurance:
-            touched.has('hasInsurance') ? prev.hasInsurance : prefill.hasInsurance,
-          insuranceCompany:
-            touched.has('insuranceCompany') && prev.insuranceCompany
-              ? prev.insuranceCompany
-              : prefill.insuranceCompany || prev.insuranceCompany,
-          sourceDetails:
-            touched.has('sourceDetails') && prev.sourceDetails
-              ? prev.sourceDetails
-              : prefill.sourceDetails || prev.sourceDetails,
-        }));
-      } else if (existingPat) {
-        setForm((prev) => ({
-          ...prev,
-          mobile: nextMobile,
-          age:
-            touched.has('age') && prev.age
-              ? prev.age
-              : existingPat.age != null
-                ? String(existingPat.age)
-                : prev.age,
-          gender:
-            touched.has('gender') && prev.gender
-              ? prev.gender
-              : existingPat.gender || prev.gender,
-          condition:
-            touched.has('condition') && prev.condition
-              ? prev.condition
-              : existingPat.condition || prev.condition,
-          occupation:
-            touched.has('occupation') && prev.occupation
-              ? prev.occupation
-              : existingPat.occupation || prev.occupation,
-          assignedDoctor:
-            touched.has('assignedDoctor') && prev.assignedDoctor
-              ? prev.assignedDoctor
-              : existingPat.assignedDoctor || prev.assignedDoctor,
-          howDidYouHearAboutUs:
-            touched.has('howDidYouHearAboutUs') && prev.howDidYouHearAboutUs
-              ? prev.howDidYouHearAboutUs
-              : existingPat.howDidYouHearAboutUs || prev.howDidYouHearAboutUs,
-          hasInsurance:
-            touched.has('hasInsurance')
-              ? prev.hasInsurance
-              : existingPat.hasInsurance === 'Yes' || existingPat.hasInsurance === true
-                ? 'Yes'
-                : 'No',
-          insuranceCompany:
-            touched.has('insuranceCompany') && prev.insuranceCompany
-              ? prev.insuranceCompany
-              : existingPat.insuranceCompany || prev.insuranceCompany,
-          sourceDetails:
-            touched.has('sourceDetails') && prev.sourceDetails
-              ? prev.sourceDetails
-              : existingPat.sourceDetails || prev.sourceDetails,
-        }));
-      }
-    }
   };
 
   const doctorOptions = useMemo(() => {

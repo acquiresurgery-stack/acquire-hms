@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   X,
   Stethoscope,
@@ -36,25 +36,43 @@ export const HospitalTreatmentsModal: React.FC<HospitalTreatmentsModalProps> = (
   const [newName, setNewName] = useState('');
   const [newDepartment, setNewDepartment] = useState<string>(DEPARTMENTS[0]);
   const [newDescription, setNewDescription] = useState('');
-  const [newPrice, setNewPrice] = useState('500');
+  const [newMinPrice, setNewMinPrice] = useState('');
+  const [newMaxPrice, setNewMaxPrice] = useState('');
 
   // Inline editing state
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
   const [editDepartment, setEditDepartment] = useState<string>(DEPARTMENTS[0]);
   const [editDescription, setEditDescription] = useState('');
-  const [editPrice, setEditPrice] = useState('');
+  const [editMinPrice, setEditMinPrice] = useState('');
+  const [editMaxPrice, setEditMaxPrice] = useState('');
 
   const [formError, setFormError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const initializedHospitalIdRef = useRef<string>('');
 
   useEffect(() => {
-    if (open && hospital) {
+    if (!open || !hospital) {
+      initializedHospitalIdRef.current = '';
+      setNewName('');
+      setNewDepartment(DEPARTMENTS[0]);
+      setNewDescription('');
+      setNewMinPrice('');
+      setNewMaxPrice('');
+      setEditingId(null);
+      setFormError('');
+      setSubmitting(false);
+      return;
+    }
+
+    if (initializedHospitalIdRef.current !== hospital.id) {
+      initializedHospitalIdRef.current = hospital.id;
       setTreatments(hospital.treatments || []);
       setNewName('');
       setNewDepartment(DEPARTMENTS[0]);
       setNewDescription('');
-      setNewPrice('500');
+      setNewMinPrice('');
+      setNewMaxPrice('');
       setEditingId(null);
       setFormError('');
       setSubmitting(false);
@@ -62,6 +80,24 @@ export const HospitalTreatmentsModal: React.FC<HospitalTreatmentsModalProps> = (
   }, [open, hospital]);
 
   if (!open || !hospital) return null;
+
+  const formatTreatmentPriceDisplay = (t: HospitalTreatment): string => {
+    const minVal =
+      typeof t.minPrice === 'number' && t.minPrice > 0
+        ? t.minPrice
+        : typeof t.price === 'number' && t.price > 0
+          ? t.price
+          : 0;
+    const maxVal =
+      typeof t.maxPrice === 'number' && t.maxPrice > 0
+        ? t.maxPrice
+        : minVal;
+    if (minVal <= 0 && maxVal <= 0) return '';
+    if (maxVal > minVal) {
+      return `${formatCurrency(minVal)} – ${formatCurrency(maxVal)}`;
+    }
+    return formatCurrency(minVal);
+  };
 
   const fetchTreatments = async () => {
     try {
@@ -85,11 +121,14 @@ export const HospitalTreatmentsModal: React.FC<HospitalTreatmentsModalProps> = (
       setFormError('Please enter a treatment name.');
       return;
     }
-    const priceNum = Number(newPrice);
-    if (Number.isNaN(priceNum) || priceNum < 0) {
-      setFormError('Please enter a valid non-negative treatment price.');
+    const minNum = newMinPrice.trim() === '' ? 0 : Number(newMinPrice);
+    const maxNum = newMaxPrice.trim() === '' ? minNum : Number(newMaxPrice);
+    if (Number.isNaN(minNum) || minNum < 0 || Number.isNaN(maxNum) || maxNum < 0) {
+      setFormError('Please enter valid non-negative surgery cost values.');
       return;
     }
+    const normalizedMin = Math.min(minNum, maxNum);
+    const normalizedMax = Math.max(minNum, maxNum);
 
     setSubmitting(true);
     try {
@@ -100,7 +139,9 @@ export const HospitalTreatmentsModal: React.FC<HospitalTreatmentsModalProps> = (
           name: trimmedName,
           department: newDepartment,
           description: newDescription.trim(),
-          price: priceNum,
+          price: normalizedMin,
+          minPrice: normalizedMin,
+          maxPrice: normalizedMax,
         }),
       });
 
@@ -119,7 +160,8 @@ export const HospitalTreatmentsModal: React.FC<HospitalTreatmentsModalProps> = (
       await onSuccess();
       setNewName('');
       setNewDescription('');
-      setNewPrice('500');
+      setNewMinPrice('');
+      setNewMaxPrice('');
       onNotify('success', 'Treatment Added', `Added "${trimmedName}" to ${hospital.name}.`);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Unable to add treatment.');
@@ -129,11 +171,22 @@ export const HospitalTreatmentsModal: React.FC<HospitalTreatmentsModalProps> = (
   };
 
   const handleStartEdit = (t: HospitalTreatment) => {
+    const minVal =
+      typeof t.minPrice === 'number' && t.minPrice > 0
+        ? t.minPrice
+        : typeof t.price === 'number'
+          ? t.price
+          : 0;
+    const maxVal =
+      typeof t.maxPrice === 'number' && t.maxPrice > 0
+        ? t.maxPrice
+        : minVal;
     setEditingId(t.id);
     setEditName(t.name);
     setEditDepartment(t.department || DEPARTMENTS[0]);
     setEditDescription(t.description || '');
-    setEditPrice(t.price !== undefined ? String(t.price) : '0');
+    setEditMinPrice(String(minVal));
+    setEditMaxPrice(String(maxVal));
     setFormError('');
   };
 
@@ -144,11 +197,14 @@ export const HospitalTreatmentsModal: React.FC<HospitalTreatmentsModalProps> = (
       setFormError('Treatment name is required.');
       return;
     }
-    const priceNum = Number(editPrice);
-    if (Number.isNaN(priceNum) || priceNum < 0) {
-      setFormError('Enter a valid non-negative price.');
+    const minNum = editMinPrice.trim() === '' ? 0 : Number(editMinPrice);
+    const maxNum = editMaxPrice.trim() === '' ? minNum : Number(editMaxPrice);
+    if (Number.isNaN(minNum) || minNum < 0 || Number.isNaN(maxNum) || maxNum < 0) {
+      setFormError('Enter valid non-negative surgery cost values.');
       return;
     }
+    const normalizedMin = Math.min(minNum, maxNum);
+    const normalizedMax = Math.max(minNum, maxNum);
 
     setSubmitting(true);
     try {
@@ -159,7 +215,9 @@ export const HospitalTreatmentsModal: React.FC<HospitalTreatmentsModalProps> = (
           name: trimmedName,
           department: editDepartment,
           description: editDescription.trim(),
-          price: priceNum,
+          price: normalizedMin,
+          minPrice: normalizedMin,
+          maxPrice: normalizedMax,
         }),
       });
 
@@ -221,7 +279,7 @@ export const HospitalTreatmentsModal: React.FC<HospitalTreatmentsModalProps> = (
                 id="hospital-treatments-modal-title"
                 className="font-display text-base sm:text-lg font-bold text-slate-900 leading-snug"
               >
-                Manage Hospital Treatments
+                Manage Hospital Treatments & Surgery Costs
               </h2>
               <p className="text-xs text-slate-500 truncate mt-0.5">
                 {hospital.name} ({hospital.code}) · {hospital.address}
@@ -243,7 +301,7 @@ export const HospitalTreatmentsModal: React.FC<HospitalTreatmentsModalProps> = (
           <div className="space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <label className="text-xs font-semibold text-slate-700 uppercase tracking-wider">
-                Assigned Treatments & Procedures
+                Assigned Treatments & Surgery Budget Ranges
               </label>
               <span className="text-[11px] font-semibold text-slate-600 bg-slate-100 border border-slate-200 rounded-md px-2 py-0.5 tabular-nums">
                 {treatments.length} {treatments.length === 1 ? 'treatment' : 'treatments'}
@@ -262,7 +320,7 @@ export const HospitalTreatmentsModal: React.FC<HospitalTreatmentsModalProps> = (
                     return (
                       <div key={t.id} className="p-3.5 bg-blue-50/45 space-y-3">
                         <div className="text-xs font-semibold text-blue-800 uppercase tracking-wider">
-                          Edit Treatment
+                          Edit Treatment & Cost Range
                         </div>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                           <div>
@@ -287,17 +345,31 @@ export const HospitalTreatmentsModal: React.FC<HospitalTreatmentsModalProps> = (
                               options={departmentOptions}
                             />
                           </div>
-                          <div>
-                            <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                              Estimated Price (₹)
-                            </label>
-                            <input
-                              type="number"
-                              min={0}
-                              value={editPrice}
-                              onChange={(e) => setEditPrice(e.target.value)}
-                              className="w-full h-9 px-3 text-xs sm:text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums"
-                            />
+                          <div className="grid grid-cols-2 gap-2">
+                            <div>
+                              <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                Min Cost (₹)
+                              </label>
+                              <input
+                                type="number"
+                                min={0}
+                                value={editMinPrice}
+                                onChange={(e) => setEditMinPrice(e.target.value)}
+                                className="w-full h-9 px-3 text-xs sm:text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                Max Cost (₹)
+                              </label>
+                              <input
+                                type="number"
+                                min={0}
+                                value={editMaxPrice}
+                                onChange={(e) => setEditMaxPrice(e.target.value)}
+                                className="w-full h-9 px-3 text-xs sm:text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums"
+                              />
+                            </div>
                           </div>
                           <div>
                             <label className="block text-[11px] font-medium text-slate-600 mb-1">
@@ -332,22 +404,24 @@ export const HospitalTreatmentsModal: React.FC<HospitalTreatmentsModalProps> = (
                     );
                   }
 
+                  const priceDisplay = formatTreatmentPriceDisplay(t);
+
                   return (
                     <div
                       key={t.id}
                       className="px-4 py-3 flex items-center justify-between gap-3 hover:bg-slate-50/70 transition-colors"
                     >
                       <div className="min-w-0 space-y-0.5">
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <span className="font-semibold text-slate-900 text-sm">
                             {t.name}
                           </span>
                           <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-blue-50 text-blue-800 border border-blue-200/80 text-[11px] font-medium">
                             {t.department}
                           </span>
-                          {typeof t.price === 'number' && t.price > 0 && (
-                            <span className="inline-flex items-center text-xs font-bold text-slate-700 tabular-nums">
-                              {formatCurrency(t.price)}
+                          {priceDisplay && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200/80 text-xs font-bold tabular-nums">
+                              {priceDisplay}
                             </span>
                           )}
                         </div>
@@ -394,7 +468,7 @@ export const HospitalTreatmentsModal: React.FC<HospitalTreatmentsModalProps> = (
                 </label>
                 <input
                   type="text"
-                  placeholder="e.g. Coronary Angioplasty"
+                  placeholder="e.g. Hernia, Gallstone, Piles"
                   value={newName}
                   onChange={(e) => {
                     setNewName(e.target.value);
@@ -419,21 +493,39 @@ export const HospitalTreatmentsModal: React.FC<HospitalTreatmentsModalProps> = (
                 />
               </div>
 
-              <div>
-                <label className="block text-[11px] font-medium text-slate-700 mb-1">
-                  Price (₹)
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  placeholder="1500"
-                  value={newPrice}
-                  onChange={(e) => {
-                    setNewPrice(e.target.value);
-                    setFormError('');
-                  }}
-                  className="w-full h-10 px-3 text-xs sm:text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums"
-                />
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                    Min Surgery Cost (₹)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    placeholder="30000"
+                    value={newMinPrice}
+                    onChange={(e) => {
+                      setNewMinPrice(e.target.value);
+                      setFormError('');
+                    }}
+                    className="w-full h-10 px-3 text-xs sm:text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                    Max Surgery Cost (₹)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    placeholder="50000"
+                    value={newMaxPrice}
+                    onChange={(e) => {
+                      setNewMaxPrice(e.target.value);
+                      setFormError('');
+                    }}
+                    className="w-full h-10 px-3 text-xs sm:text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums"
+                  />
+                </div>
               </div>
 
               <div>

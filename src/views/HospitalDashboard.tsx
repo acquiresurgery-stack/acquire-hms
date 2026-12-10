@@ -61,6 +61,8 @@ interface HospitalDashboardProps {
   onRefreshData: () => Promise<void> | void;
   onNotify: (type: 'success' | 'error' | 'info', title: string, message?: string) => void;
   onOpenAddDoctor: () => void;
+  onEditDoctor?: (doctor: Doctor) => void;
+  onManageTreatments?: (hospital: Hospital) => void;
   onOpenDoctorAvailability: (doctor: Doctor) => void;
   onExportCSV: (filtered: Appointment[]) => void;
   onRevisitArrived?: (row: MasterAdminPatientRow) => void;
@@ -94,6 +96,8 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
   onRefreshData,
   onNotify,
   onOpenAddDoctor,
+  onEditDoctor,
+  onManageTreatments,
   onOpenDoctorAvailability,
   onExportCSV,
   onRevisitArrived,
@@ -297,6 +301,10 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
         scopedHospitalId={hospital.id}
         loading={loading}
         onAddDoctor={onOpenAddDoctor}
+        onEditDoctor={onEditDoctor}
+        onManageTreatments={
+          onManageTreatments ? () => onManageTreatments(hospital) : undefined
+        }
         onUpdateAvailability={onOpenDoctorAvailability}
       />
     );

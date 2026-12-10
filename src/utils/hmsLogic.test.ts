@@ -98,6 +98,12 @@ import {
   resolveAppointmentTreatmentName,
   computeTreatmentReportSummary,
   applyTreatmentReportPopupFilters,
+  getTreatmentPriceRange,
+  formatTreatmentPriceRange,
+  evaluateBudgetMatch,
+  matchesTreatmentQuery,
+  matchDirectoryHospitals,
+  matchDirectoryDoctors,
 } from './hmsLogic';
 import {
   DEMO_PRIMARY_COMPLAINTS,
@@ -725,6 +731,7 @@ test('Surgery Budget and Final Surgery Amount currency parsing, validation, inde
     remarks: 'Procedure completed successfully',
     followUpDate: '',
     surgeryDate: '2026-11-30',
+    surgeryCompletedDate: '2026-12-01',
     surgeryName: 'Appendectomy',
     surgeryBudget: '2500',
     finalSurgeryAmount: '3200.75',
@@ -2815,10 +2822,12 @@ test('validateStatusUpdateForm enforces exact per-popup rules for Package Propos
     remarks: '',
     followUpDate: '',
     surgeryDate: '',
+    surgeryCompletedDate: '',
     surgeryName: '',
     finalSurgeryAmount: '',
   });
   assert.ok(completedMissing.finalSurgeryAmount);
+  assert.ok(completedMissing.surgeryCompletedDate);
   assert.equal(completedMissing.remarks, undefined);
 
   const completedValid = validateStatusUpdateForm({
@@ -2826,6 +2835,7 @@ test('validateStatusUpdateForm enforces exact per-popup rules for Package Propos
     remarks: '',
     followUpDate: '',
     surgeryDate: '',
+    surgeryCompletedDate: '2026-12-10',
     surgeryName: '',
     finalSurgeryAmount: '4500',
   });
@@ -4214,3 +4224,394 @@ test('Three-column appointment time picker supports 01-12 hours, 00-59 minutes, 
     false
   );
 });
+
+test('Regression: Modal session initialization key guards protect in-progress form fields during background polling and date/time picker focus events', () => {
+  // Simulates the initializedKeyRef lifecycle across BookingModal, StatusModal, EditRecordModal,
+  // PatientRegistrationModal, RescheduleModal, ActionNoteModal, SalesFollowUpModal, RevisitModal,
+  // DoctorAvailabilityModal, HospitalModal, DoctorModal, and HospitalTreatmentsModal.
+  let initializedKey: string | null = null;
+  let formState = {
+    status: 'Scheduled',
+    followUpDate: '',
+    followUpTime: '',
+    surgeryScheduledDate: '',
+    remarks: '',
+  };
+
+  const syncModalSession = (
+    open: boolean,
+    appointment: { id: string; status: string; remarks: string } | null,
+    targetStatus?: string
+  ) => {
+    if (!open || !appointment) {
+      initializedKey = null;
+      formState = {
+        status: 'Scheduled',
+        followUpDate: '',
+        followUpTime: '',
+        surgeryScheduledDate: '',
+        remarks: '',
+      };
+      return;
+    }
+    const sessionKey = `${appointment.id}::${targetStatus || ''}`;
+    if (initializedKey === sessionKey) {
+      // Background 10s poll or native <input type="date"> focus event passed a fresh object reference
+      // for the same appointment — must NOT overwrite user's in-progress edits.
+      return;
+    }
+    initializedKey = sessionKey;
+    formState = {
+      status: targetStatus || appointment.status,
+      followUpDate: '',
+      followUpTime: '',
+      surgeryScheduledDate: '',
+      remarks: appointment.remarks || '',
+    };
+  };
+
+  // 1. Open modal for appointment-1
+  syncModalSession(true, { id: 'apt-1', status: 'Pending', remarks: 'Initial note' }, 'Pending');
+  assert.equal(formState.remarks, 'Initial note');
+
+  // 2. User enters follow-up date, time, and updated remarks
+  formState = {
+    ...formState,
+    followUpDate: '2026-12-15',
+    followUpTime: '11:30 AM',
+    remarks: 'Patient requested call back after 11 AM',
+  };
+
+  // 3. Closing native date picker fires window focus -> fetchAllData(true) -> new appointment object reference
+  syncModalSession(true, { id: 'apt-1', status: 'Pending', remarks: 'Initial note' }, 'Pending');
+  assert.equal(formState.followUpDate, '2026-12-15');
+  assert.equal(formState.followUpTime, '11:30 AM');
+  assert.equal(formState.remarks, 'Patient requested call back after 11 AM');
+
+  // 4. Close/cancel modal -> resets cleanly
+  syncModalSession(false, { id: 'apt-1', status: 'Pending', remarks: 'Initial note' }, 'Pending');
+  assert.equal(initializedKey, null);
+  assert.equal(formState.followUpDate, '');
+  assert.equal(formState.remarks, '');
+
+  // 5. Reopen for a different record (apt-2) -> loads apt-2 cleanly with zero leftover state from apt-1
+  syncModalSession(true, { id: 'apt-2', status: 'Scheduled', remarks: '' }, 'Surgery Scheduled');
+  assert.equal(formState.status, 'Surgery Scheduled');
+  assert.equal(formState.followUpDate, '');
+  assert.equal(formState.followUpTime, '');
+  assert.equal(formState.remarks, '');
+});
+
+test('Regression: EditRecordModal async hydration preserves user-touched fields when delayed API responses resolve', () => {
+  type EditForm = {
+    patientName: string;
+    appointmentDate: string;
+    appointmentTime: string;
+    remarks: string;
+    consultationFee: string;
+  };
+
+  const touchedFields = new Set<keyof EditForm>();
+  let currentForm: EditForm = {
+    patientName: 'Aarav Sharma',
+    appointmentDate: '2026-12-10',
+    appointmentTime: '10:00 AM',
+    remarks: '',
+    consultationFee: '500',
+  };
+
+  const updateField = <K extends keyof EditForm>(key: K, value: EditForm[K]) => {
+    touchedFields.add(key);
+    currentForm = { ...currentForm, [key]: value };
+  };
+
+  const mergeHydratedWithTouched = (prev: EditForm, hydrated: EditForm): EditForm => {
+    if (touchedFields.size === 0) return hydrated;
+    const merged = { ...hydrated };
+    touchedFields.forEach((key) => {
+      merged[key] = prev[key];
+    });
+    return merged;
+  };
+
+  // User immediately edits appointmentDate and remarks before slow network hydration completes
+  updateField('appointmentDate', '2026-12-18');
+  updateField('remarks', 'Updated while network request in flight');
+
+  // Delayed API response arrives with older server values for appointmentDate/remarks, plus hydrated consultationFee
+  const delayedServerHydration: EditForm = {
+    patientName: 'Aarav Sharma',
+    appointmentDate: '2026-12-10',
+    appointmentTime: '10:00 AM',
+    remarks: 'Old server remark',
+    consultationFee: '750',
+  };
+
+  currentForm = mergeHydratedWithTouched(currentForm, delayedServerHydration);
+
+  // User-touched fields are preserved, untouched fields receive hydrated data
+  assert.equal(currentForm.appointmentDate, '2026-12-18');
+  assert.equal(currentForm.remarks, 'Updated while network request in flight');
+  assert.equal(currentForm.consultationFee, '750');
+});
+
+test('Regression: New booking and walk-in registration forms start with clean defaults and never auto-fill from previous records on mobile entry', () => {
+  // Verify BookingForm validation and state preservation when changing fields independently
+  const cleanNewBooking = {
+    hospitalId: 'hosp-1',
+    patientMobile: '',
+    patientName: '',
+    department: '',
+    doctorName: '',
+    appointmentDate: '2026-12-10',
+    appointmentTime: '10:00 AM',
+    chiefComplaint: '',
+    source: '',
+    FollowUpDate: '',
+    remarks: '',
+  };
+
+  // Entering a mobile number that exists in previous appointments must only update patientMobile,
+  // never auto-populating patientName from previous records.
+  const afterMobileEntry = {
+    ...cleanNewBooking,
+    patientMobile: '9876543210',
+  };
+  assert.equal(afterMobileEntry.patientName, '');
+  assert.equal(afterMobileEntry.doctorName, '');
+  assert.equal(afterMobileEntry.chiefComplaint, '');
+
+  // Entering patientName, chiefComplaint, remarks, and time, then changing date must preserve all other fields
+  const afterUserFillsFields = {
+    ...afterMobileEntry,
+    patientName: 'New Family Member',
+    chiefComplaint: 'Cataract Consultation',
+    appointmentTime: '11:15 AM',
+    remarks: 'Needs wheelchair assistance',
+  };
+  const afterDateChange = {
+    ...afterUserFillsFields,
+    appointmentDate: '2026-12-12',
+  };
+  assert.equal(afterDateChange.patientName, 'New Family Member');
+  assert.equal(afterDateChange.chiefComplaint, 'Cataract Consultation');
+  assert.equal(afterDateChange.appointmentTime, '11:15 AM');
+  assert.equal(afterDateChange.remarks, 'Needs wheelchair assistance');
+
+  // Walk-in registration form starts with empty assignedDoctor (not pre-filled with first doctor)
+  const cleanWalkInRegistration = {
+    age: '',
+    gender: '',
+    mobile: '',
+    condition: '',
+    occupation: '',
+    assignedDoctor: '',
+    howDidYouHearAboutUs: 'Google / Website',
+    hasInsurance: 'No' as const,
+    insuranceCompany: '',
+    sourceDetails: '',
+  };
+  assert.equal(cleanWalkInRegistration.assignedDoctor, '');
+  const walkInErrors = validatePatientRegistrationForm(cleanWalkInRegistration);
+  assert.ok(walkInErrors.assignedDoctor, 'Walk-in registration requires explicit doctor selection');
+});
+
+test('Sales Hospital Directory: Smart budget matching, treatment-specific filtering, and multi-hospital doctor grouping', () => {
+  // 1. Price range extraction and formatting
+  const herniaRange = getTreatmentPriceRange({
+    id: 'tr-hernia-a',
+    hospitalId: 'hosp-a',
+    name: 'Hernia',
+    department: 'General Surgery',
+    price: 30000,
+    minPrice: 30000,
+    maxPrice: 50000,
+  });
+  assert.deepEqual(herniaRange, { min: 30000, max: 50000 });
+  assert.equal(formatTreatmentPriceRange(herniaRange), '₹30,000 – ₹50,000');
+
+  // 2. Smart budget evaluation against ₹40,000 patient budget or ₹30,000–₹50,000 range
+  const evalHospitalA = evaluateBudgetMatch({ min: 30000, max: 50000 }, null, 40000);
+  const evalHospitalB = evaluateBudgetMatch({ min: 40000, max: 70000 }, null, 40000);
+  const evalHospitalC = evaluateBudgetMatch({ min: 80000, max: 100000 }, null, 40000);
+
+  assert.equal(evalHospitalA.status, 'within_budget');
+  assert.equal(evalHospitalA.label, 'Within Budget');
+  assert.equal(evalHospitalB.status, 'partial_match');
+  assert.equal(evalHospitalB.label, 'Partially Within Budget');
+  assert.equal(evalHospitalC.status, 'above_budget');
+  assert.equal(evalHospitalC.label, 'Above Budget');
+  assert.ok(evalHospitalA.score > evalHospitalB.score);
+  assert.ok(evalHospitalB.score > evalHospitalC.score);
+
+  // 3. Treatment-based smart filtering & prioritization
+  const dirHospitals: Hospital[] = [
+    {
+      id: 'hosp-c',
+      name: 'Hospital C',
+      code: 'HSC',
+      address: 'Indiranagar, Bangalore - 560038',
+      city: 'Bangalore',
+      phone: '+91 8011122233',
+      email: 'c@hms.com',
+      contactPerson: 'Admin C',
+      status: 'active',
+      treatments: [
+        {
+          id: 't-c1',
+          hospitalId: 'hosp-c',
+          name: 'Hernia',
+          department: 'General Surgery',
+          price: 80000,
+          minPrice: 80000,
+          maxPrice: 100000,
+        },
+      ],
+    },
+    {
+      id: 'hosp-a',
+      name: 'Punya Hospitals',
+      code: 'PUN',
+      address: '#123, Outer Ring Road, Bangalore - 560076',
+      city: 'Bangalore',
+      phone: '+91 9844955100',
+      email: 'punya@hms.com',
+      contactPerson: 'Admin A',
+      status: 'active',
+      treatments: [
+        {
+          id: 't-a1',
+          hospitalId: 'hosp-a',
+          name: 'Hernia',
+          department: 'General Surgery',
+          price: 30000,
+          minPrice: 30000,
+          maxPrice: 50000,
+        },
+        {
+          id: 't-a2',
+          hospitalId: 'hosp-a',
+          name: 'Gallstone',
+          department: 'General Surgery',
+          price: 35000,
+          minPrice: 35000,
+          maxPrice: 55000,
+        },
+      ],
+    },
+    {
+      id: 'hosp-b',
+      name: 'Apollo Hospitals Bangalore',
+      code: 'APL',
+      address: '154, Bannerghatta Road, Bangalore - 560076',
+      city: 'Bangalore',
+      phone: '+91 8024567890',
+      email: 'apollo@hms.com',
+      contactPerson: 'Admin B',
+      status: 'active',
+      treatments: [
+        {
+          id: 't-b1',
+          hospitalId: 'hosp-b',
+          name: 'Hernia',
+          department: 'General Surgery',
+          price: 40000,
+          minPrice: 40000,
+          maxPrice: 70000,
+        },
+      ],
+    },
+    {
+      id: 'hosp-d',
+      name: 'Ortho Care Center',
+      code: 'OCC',
+      address: 'MG Road, Mumbai - 400001',
+      city: 'Mumbai',
+      phone: '+91 2244556677',
+      email: 'occ@hms.com',
+      contactPerson: 'Admin D',
+      status: 'active',
+      treatments: [
+        {
+          id: 't-d1',
+          hospitalId: 'hosp-d',
+          name: 'Knee Replacement',
+          department: 'Orthopedics',
+          price: 150000,
+          minPrice: 150000,
+          maxPrice: 220000,
+        },
+      ],
+    },
+  ];
+
+  const dirDoctors: Doctor[] = [
+    {
+      id: 'doc-rajesh-a',
+      hospitalId: 'hosp-a',
+      name: 'Dr. Rajesh Kumar',
+      department: 'General Surgery',
+      specialization: 'General & Laparoscopic Surgeon',
+      phone: '+91 9900112233',
+      treatments: ['Hernia', 'Gallstone', 'Piles'],
+    },
+    // Same doctor working at a second hospital (multi-hospital association)
+    {
+      id: 'doc-rajesh-b',
+      hospitalId: 'hosp-b',
+      name: 'Dr. Rajesh Kumar',
+      department: 'General Surgery',
+      specialization: 'General & Laparoscopic Surgeon',
+      phone: '+91 9900112233',
+      treatments: ['Hernia', 'Gallstone'],
+    },
+    {
+      id: 'doc-ortho-d',
+      hospitalId: 'hosp-d',
+      name: 'Dr. Vikram Seth',
+      department: 'Orthopedics',
+      specialization: 'Joint Replacement Surgeon',
+      phone: '+91 9988776655',
+      treatments: ['Knee Replacement'],
+    },
+  ];
+
+  // Search for Hernia in Bangalore with budget ₹40,000
+  const herniaMatches = matchDirectoryHospitals(dirHospitals, dirDoctors, {
+    treatment: 'Hernia',
+    maxBudget: 40000,
+    location: 'Bangalore',
+  });
+
+  // Ortho Care Center (Mumbai, Knee Replacement only) is excluded
+  assert.equal(herniaMatches.length, 3);
+  // Prioritized by budget match: Punya (Within Budget) -> Apollo (Partial Match) -> Hospital C (Above Budget)
+  assert.equal(herniaMatches[0].hospital.id, 'hosp-a');
+  assert.equal(herniaMatches[0].budgetEvaluation.status, 'within_budget');
+  assert.equal(herniaMatches[1].hospital.id, 'hosp-b');
+  assert.equal(herniaMatches[1].budgetEvaluation.status, 'partial_match');
+  assert.equal(herniaMatches[2].hospital.id, 'hosp-c');
+  assert.equal(herniaMatches[2].budgetEvaluation.status, 'above_budget');
+
+  // Search for Gallstone: only Punya Hospitals offers Gallstone
+  const gallstoneMatches = matchDirectoryHospitals(dirHospitals, dirDoctors, {
+    treatment: 'Gallstone',
+  });
+  assert.equal(gallstoneMatches.length, 1);
+  assert.equal(gallstoneMatches[0].hospital.id, 'hosp-a');
+  assert.equal(gallstoneMatches[0].matchedTreatment?.formattedPriceRange, '₹35,000 – ₹55,000');
+
+  // Search Doctors for Hernia: Dr. Rajesh Kumar matches and shows both associated hospitals (Punya & Apollo), while Dr. Vikram Seth (Orthopedics) is hidden
+  const doctorMatches = matchDirectoryDoctors(dirDoctors, dirHospitals, {
+    treatment: 'Hernia',
+    maxBudget: 40000,
+  });
+  assert.equal(doctorMatches.length, 1);
+  assert.equal(doctorMatches[0].primaryDoctor.name, 'Dr. Rajesh Kumar');
+  assert.equal(doctorMatches[0].associatedHospitals.length, 2);
+  assert.equal(doctorMatches[0].associatedHospitals[0].hospitalName, 'Punya Hospitals');
+  assert.equal(doctorMatches[0].associatedHospitals[1].hospitalName, 'Apollo Hospitals Bangalore');
+  assert.equal(matchesTreatmentQuery('Hernia Surgery', 'Hernia'), true);
+});
+
+

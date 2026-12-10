@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { X, RotateCcw, AlertCircle } from 'lucide-react';
 import type {
   Appointment,
@@ -78,9 +78,32 @@ export const RevisitModal: React.FC<RevisitModalProps> = ({
   const [hospitalTreatments, setHospitalTreatments] = useState<HospitalTreatment[]>([]);
   const [loadingTreatments, setLoadingTreatments] = useState(false);
   const [treatmentsError, setTreatmentsError] = useState('');
+  const initializedKeyRef = useRef<string>('');
 
   useEffect(() => {
-    if (!open || !patient) return;
+    if (!open || !patient) {
+      initializedKeyRef.current = '';
+      setChiefComplaint('');
+      setDoctorName('');
+      setDepartment('');
+      setRemarks('');
+      setAge('');
+      setGender('');
+      setOccupation('');
+      setHasInsurance('');
+      setInsuranceCompany('');
+      setErrors({});
+      setServerError('');
+      setSubmitting(false);
+      return;
+    }
+
+    const initKey = `${patient.id || patient.patientId}::${sourceAppointment?.id || ''}`;
+    if (initializedKeyRef.current === initKey) {
+      return;
+    }
+    initializedKeyRef.current = initKey;
+
     const initHospId =
       role === 'hospital' && selectedHospital
         ? selectedHospital.id
@@ -117,7 +140,7 @@ export const RevisitModal: React.FC<RevisitModalProps> = ({
     setErrors({});
     setServerError('');
     setSubmitting(false);
-  }, [open, patient?.id, sourceAppointment?.id, role, selectedHospital?.id]);
+  }, [open, patient, sourceAppointment, role, selectedHospital, doctors]);
 
   const activeHospitalId =
     role === 'hospital' && selectedHospital ? selectedHospital.id : hospitalId;
@@ -150,7 +173,9 @@ export const RevisitModal: React.FC<RevisitModalProps> = ({
         const validValues = new Set(
           buildPrimaryComplaintOptions(scoped, activeHospitalId).map((opt) => opt.value)
         );
-        setChiefComplaint((prev) => (prev && !validValues.has(prev) ? '' : prev));
+        setChiefComplaint((prev) =>
+          prev && validValues.size > 0 && !validValues.has(prev) ? '' : prev
+        );
       })
       .catch(() => {
         if (cancelled) return;
