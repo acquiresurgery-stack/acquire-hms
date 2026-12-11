@@ -6940,6 +6940,17 @@ app.put('/api/doctors/:id/availability', requireAuth, requireRoles(['hospital_ad
 // Departments (Centralized Master Admin Management + Dynamic Dropdown Feed)
 let departmentsDeletedAll = false;
 
+function shouldIgnoreSupabaseSchemaOrTableError(code: string, msg: string): boolean {
+  return (
+    code === 'PGRST205' ||
+    code === 'PGRST204' ||
+    code === '42703' ||
+    code === '42P01' ||
+    /relation .*hms_departments.* does not exist/i.test(msg) ||
+    /schema cache|column .* does not exist|could not find the/i.test(msg)
+  );
+}
+
 function normalizeDeptLabel(raw: unknown): string {
   return String(raw ?? '')
     .replace(/\s+/g, ' ')
@@ -7183,7 +7194,7 @@ app.post('/api/departments', requireAuth, requireRoles(['admin']), async (req: A
         if (code === '42501') {
           return res.status(403).json({ error: 'Only Master Admin can add departments.' });
         }
-        if (code !== 'PGRST205' && !/relation .*hms_departments.* does not exist/i.test(msg)) {
+        if (!shouldIgnoreSupabaseSchemaOrTableError(code, msg)) {
           return res.status(500).json({ error: `Unable to save department to database: ${msg}` });
         }
       }
@@ -7252,7 +7263,7 @@ app.put('/api/departments/:id', requireAuth, requireRoles(['admin']), async (req
         if (code === '42501') {
           return res.status(403).json({ error: 'Only Master Admin can edit departments.' });
         }
-        if (code !== 'PGRST205' && !/relation .*hms_departments.* does not exist/i.test(msg)) {
+        if (!shouldIgnoreSupabaseSchemaOrTableError(code, msg)) {
           return res.status(500).json({ error: `Unable to update department in database: ${msg}` });
         }
       }
@@ -7291,7 +7302,7 @@ app.delete('/api/departments/:id', requireAuth, requireRoles(['admin']), async (
         if (code === '42501') {
           return res.status(403).json({ error: 'Only Master Admin can delete departments.' });
         }
-        if (code !== 'PGRST205' && !/relation .*hms_departments.* does not exist/i.test(msg)) {
+        if (!shouldIgnoreSupabaseSchemaOrTableError(code, msg)) {
           return res.status(500).json({ error: `Unable to delete department from database: ${msg}` });
         }
       }

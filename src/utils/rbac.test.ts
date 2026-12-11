@@ -86,7 +86,6 @@ test('enforces Role & Permission Matrix across dashboards and tabs', () => {
   assert.equal(canAccessAdminTab('sales', 'package-followup'), true);
   assert.equal(canAccessAdminTab('sales', 'surgery-recommended-followup'), true);
   assert.equal(canAccessAdminTab('sales', 'followup'), true);
-  assert.equal(canAccessAdminTab('sales', 'pending-followups'), false);
   assert.equal(canAccessAdminTab('sales', 'arrived-patients'), false);
   assert.equal(canAccessAdminTab('sales', 'global-patient-registry'), false);
   assert.equal(canAccessAdminTab('sales', 'overview'), false);
@@ -212,10 +211,6 @@ test('blocks unauthorized direct URL navigation and resolves permitted redirects
   const salesAllowed = resolveAuthorizedRoute('sales', '/admin/appointments');
   assert.equal(salesAllowed.denied, false);
   assert.equal(salesAllowed.adminTab, 'appointments');
-
-  const salesLegacyFollowUpsBlocked = resolveAuthorizedRoute('sales', '/admin/pending-followups');
-  assert.equal(salesLegacyFollowUpsBlocked.denied, true);
-  assert.equal(salesLegacyFollowUpsBlocked.path, '/admin/appointments');
 
   const salesPackageFollowUpsAllowed = resolveAuthorizedRoute('sales', '/admin/package-followup');
   assert.equal(salesPackageFollowUpsAllowed.denied, false);
@@ -433,12 +428,15 @@ test('enforces role-based edit permissions across admin, sales, front_desk, and 
   assert.equal(canUserEditPatientRecord(hospAdminHosp2, patientHosp1, [frontDeskApt]), false);
 });
 
-test('allows Master Admin access to pending-followups and Front Desk / Hospital Admin access to pending-followup', () => {
-  assert.equal(canAccessAdminTab('admin', 'pending-followups'), true);
-  const adminFollowUps = resolveAuthorizedRoute('admin', '/admin/pending-followups');
+test('allows Master Admin access to follow-up tabs and Front Desk / Hospital Admin access to pending-followup', () => {
+  assert.equal(canAccessAdminTab('admin', 'package-followup'), true);
+  assert.equal(canAccessAdminTab('admin', 'surgery-recommended-followup'), true);
+  assert.equal(canAccessAdminTab('admin', 'followup'), true);
+
+  const adminFollowUps = resolveAuthorizedRoute('admin', '/admin/package-followup');
   assert.equal(adminFollowUps.denied, false);
-  assert.equal(adminFollowUps.adminTab, 'pending-followups');
-  assert.equal(adminFollowUps.path, '/admin/pending-followups');
+  assert.equal(adminFollowUps.adminTab, 'package-followup');
+  assert.equal(adminFollowUps.path, '/admin/package-followup');
 
   assert.equal(canAccessHospitalTab('front_desk', 'pending-followup'), true);
   assert.equal(canAccessHospitalTab('hospital_admin', 'pending-followup'), true);

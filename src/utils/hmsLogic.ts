@@ -5641,10 +5641,7 @@ export function formatTreatmentPriceRange(range: PriceRange | null): string {
   if (!range || (range.min <= 0 && range.max <= 0)) {
     return 'Price not configured';
   }
-  if (range.max > range.min) {
-    return `${formatCurrency(range.min)} – ${formatCurrency(range.max)}`;
-  }
-  return formatCurrency(range.min);
+  return `${formatCurrency(range.min)} – ${formatCurrency(range.max)}`;
 }
 
 export function evaluateBudgetMatch(

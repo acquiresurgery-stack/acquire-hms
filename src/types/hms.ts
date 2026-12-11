@@ -418,7 +418,6 @@ export type AdminTab =
   | 'departments'
   | 'hospital-directory'
   | 'appointments'
-  | 'pending-followups'
   | 'package-followup'
   | 'surgery-recommended-followup'
   | 'followup'

@@ -872,36 +872,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     );
   }
 
-  if (activeTab === 'pending-followups' && currentUser.role !== 'sales') {
-    return (
-      <SalesPendingFollowUpsView
-        followUps={followUps}
-        followUpStaff={followUpStaff}
-        appointments={appointments}
-        allAppointments={appointments}
-        hospitals={hospitals}
-        patients={patients}
-        currentUser={currentUser}
-        currentUserRole={currentUser.role}
-        loading={loading}
-        onBackToAppointments={() => onChangeTab('appointments')}
-        onViewDetails={onViewAppointmentDetails}
-        onViewPatientHistory={onViewPatientHistory}
-        onAddFollowUp={(apt) => onAddFollowUp?.(apt)}
-        onEditFollowUp={(apt) => onEditFollowUp?.(apt)}
-        onCompleteFollowUp={(apt) => onCompleteFollowUp?.(apt)}
-        onAddPatientNote={
-          onAddPatientNote
-            ? (rec) => onAddPatientNote({ followUp: rec })
-            : undefined
-        }
-        onUpdatePatientStage={onOpenStatusModal}
-        onSuccess={() => onRefreshData?.()}
-        onNotify={onNotify}
-      />
-    );
-  }
-
   if (
     activeTab === 'package-followup' ||
     activeTab === 'surgery-recommended-followup' ||

@@ -129,6 +129,7 @@ interface PendingFollowUpsTableProps {
   lockedStageTab?: SalesStageFollowUpTab;
   loading?: boolean;
   tableTestId?: string;
+  showHospitalColumn?: boolean;
   onViewDetails?: (apt: Appointment) => void;
   onViewPatientHistory?: (patient: Patient | null) => void;
   onAddPatientNote?: (rec: FollowUpRecord) => void;
@@ -148,6 +149,7 @@ export const PendingFollowUpsTable: React.FC<PendingFollowUpsTableProps> = ({
   lockedStageTab,
   loading = false,
   tableTestId = 'pending-followups-table',
+  showHospitalColumn = false,
   onViewDetails,
   onViewPatientHistory,
   onAddPatientNote,
@@ -845,6 +847,9 @@ export const PendingFollowUpsTable: React.FC<PendingFollowUpsTableProps> = ({
               <tr>
                 <th className="py-3.5 px-4 whitespace-nowrap min-w-[195px]">Patient Name</th>
                 <th className="py-3.5 px-4 whitespace-nowrap w-[150px]">Patient Mobile Number</th>
+                {showHospitalColumn && (
+                  <th className="py-3.5 px-4 whitespace-nowrap min-w-[160px]">Hospital</th>
+                )}
                 <th className="py-3.5 px-4 whitespace-nowrap min-w-[195px]">Follow-up Type</th>
                 <th className="py-3.5 px-4 whitespace-nowrap w-[155px]">
                   Scheduled Follow-up Date
@@ -860,13 +865,13 @@ export const PendingFollowUpsTable: React.FC<PendingFollowUpsTableProps> = ({
             <tbody className="divide-y divide-slate-100 text-[13px]">
               {loading && filteredRecords.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-12 text-center text-xs text-slate-500">
+                  <td colSpan={showHospitalColumn ? 9 : 8} className="py-12 text-center text-xs text-slate-500">
                     Loading follow-up records...
                   </td>
                 </tr>
               ) : filteredRecords.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-12 text-center text-xs text-slate-500">
+                  <td colSpan={showHospitalColumn ? 9 : 8} className="py-12 text-center text-xs text-slate-500">
                     <div className="flex flex-col items-center gap-2">
                       <span>
                         {searchTerm.trim() || typeFilter !== 'All' || statusFilter !== 'All'
@@ -970,6 +975,14 @@ export const PendingFollowUpsTable: React.FC<PendingFollowUpsTableProps> = ({
                           )}
                         </div>
                       </td>
+
+                      {showHospitalColumn && (
+                        <td className="py-3.5 px-4 align-middle whitespace-nowrap">
+                          <span className="text-xs font-semibold text-slate-800">
+                            {hospName || '—'}
+                          </span>
+                        </td>
+                      )}
 
                       <td className="py-3.5 px-4 align-middle whitespace-nowrap">
                         <div className="flex flex-col items-start gap-1">

@@ -133,6 +133,8 @@ import {
   normalizeDepartmentName,
   validateDepartmentName,
   resolveDepartmentOptions,
+  FRONT_DESK_STAGE_STATUS_OPTIONS,
+  isNonFollowUpStageStatus,
 } from './hmsLogic';
 import {
   DEMO_PRIMARY_COMPLAINTS,
@@ -243,6 +245,7 @@ test('SOURCE_LIST and STATUS_LIST match exact requested dropdown options without
     'Surgery Completed',
     'Scheduled',
     'Follow Up',
+    'No Show',
   ]);
   assert.equal(new Set(SOURCE_LIST).size, SOURCE_LIST.length);
   assert.equal(new Set(STATUS_LIST).size, STATUS_LIST.length);
@@ -5667,7 +5670,7 @@ test('validates treatment minimum and maximum surgery cost ranges and builds opt
   assert.equal(options.length, 2);
   assert.equal(options[0].sublabel, 'Surgery Cost: ₹25,000 – ₹45,000 · General Surgery');
   assert.doesNotMatch(options[0].sublabel || '', /Legacy description/i);
-  assert.equal(options[1].sublabel, 'Surgery Cost: ₹30,000 · General Surgery');
+  assert.equal(options[1].sublabel, 'Surgery Cost: ₹30,000 – ₹30,000 · General Surgery');
   assert.equal(formatTreatmentPriceRange(getTreatmentPriceRange(treatments[0])), '₹25,000 – ₹45,000');
 });
 

@@ -20,6 +20,7 @@ interface SalesStageFollowUpViewProps {
   patients?: Patient[];
   currentUser?: UserAccount | null;
   currentUserRole?: UserRole;
+  showHospitalColumn?: boolean;
   loading: boolean;
   onViewDetails?: (apt: Appointment) => void;
   onViewPatientHistory?: (patient: Patient | null) => void;
@@ -38,6 +39,7 @@ export const SalesStageFollowUpView: React.FC<SalesStageFollowUpViewProps> = ({
   patients = [],
   currentUser = null,
   currentUserRole,
+  showHospitalColumn = false,
   loading,
   onViewDetails,
   onViewPatientHistory,
@@ -58,6 +60,7 @@ export const SalesStageFollowUpView: React.FC<SalesStageFollowUpViewProps> = ({
         currentUser={currentUser}
         currentUserRole={currentUserRole}
         lockedStageTab={stageTab}
+        showHospitalColumn={showHospitalColumn || currentUserRole === 'admin'}
         loading={loading}
         tableTestId={`sales-stage-followups-table-${stageTab}`}
         onViewDetails={onViewDetails}

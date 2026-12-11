@@ -37,7 +37,6 @@ export const ALL_ADMIN_TABS: AdminTab[] = [
   'departments',
   'hospital-directory',
   'appointments',
-  'pending-followups',
   'package-followup',
   'surgery-recommended-followup',
   'followup',

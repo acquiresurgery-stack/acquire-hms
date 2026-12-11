@@ -107,7 +107,11 @@ import { LoginPortal } from './views/LoginPortal';
 import { AdminDashboard } from './views/AdminDashboard';
 import { HospitalDashboard } from './views/HospitalDashboard';
 
-const buildAdminGroups = (pendingFollowUpBadgeCount: number): SidebarNavGroup[] => [
+const buildAdminGroups = (
+  packageFollowupCount: number,
+  surgeryRecommendedFollowupCount: number,
+  followupCount: number
+): SidebarNavGroup[] => [
   {
     heading: 'Operations',
     items: [
@@ -116,11 +120,25 @@ const buildAdminGroups = (pendingFollowUpBadgeCount: number): SidebarNavGroup[] 
       { id: 'departments', label: 'Manage Departments', icon: Layers },
       { id: 'appointments', label: 'Appointments', icon: Calendar },
       {
-        id: 'pending-followups',
-        label: 'Pending Follow-Ups',
+        id: 'surgery-recommended-followup',
+        label: 'Surgery Recommended Follow-up',
+        icon: Stethoscope,
+        badge: surgeryRecommendedFollowupCount,
+        badgeTone: 'red',
+      },
+      {
+        id: 'package-followup',
+        label: 'Package Proposal Follow-up',
+        icon: ClipboardList,
+        badge: packageFollowupCount,
+        badgeTone: 'red',
+      },
+      {
+        id: 'followup',
+        label: 'Follow-up',
         icon: PhoneCall,
-        badge: pendingFollowUpBadgeCount,
-        pulseAlert: pendingFollowUpBadgeCount > 0,
+        badge: followupCount,
+        badgeTone: 'red',
       },
       { id: 'arrived-patients', label: 'Arrived Patients', icon: UserCheck },
     ],
@@ -178,7 +196,6 @@ const ADMIN_TITLES: Record<AdminTab, string> = {
   departments: 'Manage Departments',
   'hospital-directory': 'Hospital Directory',
   appointments: 'System Appointments & Bookings',
-  'pending-followups': 'Pending Follow-Ups',
   'package-followup': 'Package Follow-up',
   'surgery-recommended-followup': 'Surgery Recommended Follow-up',
   followup: 'Follow-up',
@@ -1100,16 +1117,8 @@ export default function App() {
     todayIsoDate,
   ]);
 
-  const adminPendingFollowUpCount = useMemo(() => {
-    if (currentUser?.role !== 'admin') return 0;
-    const synced = resolveSynchronizedFollowUpRecords(followUps, appointments, {
-      todayDate: todayIsoDate,
-    });
-    return organizeFollowUpsDashboard(synced, todayIsoDate).counts.actionableTotal;
-  }, [currentUser?.role, followUps, appointments, todayIsoDate]);
-
   const salesStageFollowUpCounts = useMemo(() => {
-    if (currentUser?.role !== 'sales') {
+    if (currentUser?.role !== 'sales' && currentUser?.role !== 'admin') {
       return {
         'package-followup': 0,
         'surgery-recommended-followup': 0,
@@ -1122,11 +1131,10 @@ export default function App() {
 
   const totalPendingFollowUps = useMemo(() => {
     if (!currentUser) return 0;
-    if (currentUser.role === 'sales') return salesStageFollowUpCounts.total;
+    if (currentUser.role === 'sales' || currentUser.role === 'admin') return salesStageFollowUpCounts.total;
     if (currentUser.role === 'front_desk' || currentUser.role === 'hospital_admin') return pendingBadgeCount;
-    if (currentUser.role === 'admin') return adminPendingFollowUpCount;
     return pendingBadgeCount;
-  }, [currentUser, salesStageFollowUpCounts.total, pendingBadgeCount, adminPendingFollowUpCount]);
+  }, [currentUser, salesStageFollowUpCounts.total, pendingBadgeCount]);
 
   const pendingArrivalTasks = useMemo(() => {
     return computePendingArrivalTasks(
@@ -1175,7 +1183,11 @@ export default function App() {
         ];
         return salesGroups;
       }
-      return buildAdminGroups(adminPendingFollowUpCount)
+      return buildAdminGroups(
+        salesStageFollowUpCounts['package-followup'],
+        salesStageFollowUpCounts['surgery-recommended-followup'],
+        salesStageFollowUpCounts.followup
+      )
         .map((group) => ({
           ...group,
           items: group.items.filter((item) =>
@@ -1218,7 +1230,6 @@ export default function App() {
     currentUser,
     portalMode,
     pendingBadgeCount,
-    adminPendingFollowUpCount,
     salesStageFollowUpCounts,
   ]);
 
@@ -1261,8 +1272,7 @@ export default function App() {
   const isPendingFollowUpActive =
     (portalMode === 'hospital' && resolvedActiveHospitalTab === 'pending-followup') ||
     (portalMode === 'admin' &&
-      (resolvedActiveAdminTab === 'pending-followups' ||
-        resolvedActiveAdminTab === 'package-followup' ||
+      (resolvedActiveAdminTab === 'package-followup' ||
         resolvedActiveAdminTab === 'surgery-recommended-followup' ||
         resolvedActiveAdminTab === 'followup'));
 
