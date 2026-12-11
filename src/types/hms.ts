@@ -168,6 +168,7 @@ export const CONFIRMATION_STATUS_LIST = [
 export type ConfirmationStatus = (typeof CONFIRMATION_STATUS_LIST)[number];
 
 export interface StatusHistoryItem {
+  previousStatus?: string;
   status: string;
   confirmationStatus?: string;
   leadStatus?: LeadStatus;
@@ -176,6 +177,8 @@ export interface StatusHistoryItem {
   actionType?: string;
   timestamp: string;
   updatedBy: string;
+  updatedByRole?: UserRole | string;
+  updatedByUserId?: string;
   remarks: string;
 }
 
@@ -417,6 +420,7 @@ export type AdminTab =
   | 'hospitals'
   | 'departments'
   | 'hospital-directory'
+  | 'global-patient-directory'
   | 'appointments'
   | 'package-followup'
   | 'surgery-recommended-followup'
@@ -571,6 +575,20 @@ export const DOCTOR_SHIFT_TIMES = [
   '09:00 PM',
 ] as const;
 
+export const PATIENT_NOTE_TYPES = [
+  'Sales Note',
+  'Front Desk Note',
+  'Hospital Admin Note',
+  'Admin Note',
+  'Clinical Note',
+  'Consultation Remark',
+  'Follow-Up Note',
+  'Surgery & Package Remark',
+  'Staff Note',
+] as const;
+
+export type PatientNoteType = (typeof PATIENT_NOTE_TYPES)[number];
+
 export interface PatientNote {
   id: string;
   patientId: string;
@@ -581,6 +599,7 @@ export interface PatientNote {
   patientMobile?: string;
   hospitalId?: string;
   note: string;
+  noteType?: PatientNoteType | string;
   createdAt: string;
   createdByUserId: string;
   createdByName: string;
@@ -595,5 +614,34 @@ export interface PatientNoteTarget {
   patientName: string;
   patientMobile?: string;
   hospitalId?: string;
+}
+
+export interface UnifiedStatusHistoryEntry {
+  id: string;
+  appointmentId: string;
+  previousStatus: string;
+  newStatus: string;
+  updatedBy: string;
+  updatedByRole: string;
+  timestamp: string;
+  remarks: string;
+  hospitalId?: string;
+  hospitalName?: string;
+  treatment?: string;
+  appointmentDate?: string;
+  actionType?: string;
+}
+
+export interface UnifiedPatientNoteEntry {
+  id: string;
+  noteContent: string;
+  noteType: PatientNoteType | string;
+  addedBy: string;
+  role: string;
+  createdAt: string;
+  hospitalId?: string;
+  hospitalName?: string;
+  appointmentId?: string;
+  source: 'patient_notes' | 'follow_up' | 'clinical' | 'status_remark';
 }
 

@@ -24,11 +24,14 @@ import {
   type Patient,
   type PatientNote,
   type PatientNoteTarget,
+  type PatientNoteType,
   type PatientRegistrationFormValues,
   type RoleMode,
   type SalesFollowUpCategory,
   type SalesFollowUpDueTiming,
   type SalesStageFollowUpTab,
+  type UnifiedPatientNoteEntry,
+  type UnifiedStatusHistoryEntry,
   type UserAccount,
   type UserRole,
   type VisitType,
@@ -6876,6 +6879,463 @@ export function resolveDepartmentOptions(
     result.push(clean);
   }
   return result;
+}
+
+export function formatIstDateAndTimeParts(
+  isoTimestamp: string | undefined | null
+): { date: string; time: string } {
+  const raw = String(isoTimestamp || '').trim();
+  if (!raw) return { date: '—', time: '—' };
+  const parsed = new Date(raw);
+  if (Number.isNaN(parsed.getTime())) {
+    return { date: raw, time: '—' };
+  }
+
+  const dateParts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  }).formatToParts(parsed);
+  const day = dateParts.find((p) => p.type === 'day')?.value || '';
+  const month = dateParts.find((p) => p.type === 'month')?.value || '';
+  const year = dateParts.find((p) => p.type === 'year')?.value || '';
+  const date = `${day} ${month} ${year}`.trim() || '—';
+
+  const timeParts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Kolkata',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  }).formatToParts(parsed);
+  const hour = timeParts.find((p) => p.type === 'hour')?.value || '';
+  const minute = timeParts.find((p) => p.type === 'minute')?.value || '';
+  const dayPeriod = (timeParts.find((p) => p.type === 'dayPeriod')?.value || '').toUpperCase();
+  const time = `${hour}:${minute} ${dayPeriod} IST`.trim();
+
+  return { date, time };
+}
+
+export function getDefaultNoteTypeForRole(role: string | undefined | null): PatientNoteType {
+  const clean = String(role || '').trim().toLowerCase();
+  if (clean === 'sales' || clean.includes('sales')) return 'Sales Note';
+  if (clean === 'front_desk' || clean === 'frontdesk' || clean.includes('front')) {
+    return 'Front Desk Note';
+  }
+  if (clean === 'hospital_admin' || clean === 'hospital admin') {
+    return 'Hospital Admin Note';
+  }
+  if (clean === 'admin' || clean === 'super admin' || clean === 'master admin') {
+    return 'Admin Note';
+  }
+  return 'Staff Note';
+}
+
+const KNOWN_NOTE_TYPE_PREFIX_MAP: Record<string, PatientNoteType> = {
+  'sales note': 'Sales Note',
+  'front desk note': 'Front Desk Note',
+  'hospital admin note': 'Hospital Admin Note',
+  'admin note': 'Admin Note',
+  'clinical note': 'Clinical Note',
+  'consultation remark': 'Consultation Remark',
+  'follow-up note': 'Follow-Up Note',
+  'followup note': 'Follow-Up Note',
+  'surgery & package remark': 'Surgery & Package Remark',
+  'surgery and package remark': 'Surgery & Package Remark',
+  'package remark': 'Surgery & Package Remark',
+  'surgery remark': 'Surgery & Package Remark',
+  'staff note': 'Staff Note',
+};
+
+export function parsePatientNoteTypeAndContent(
+  rawNote: string | undefined | null,
+  role?: string | null,
+  explicitType?: string | null
+): { noteType: PatientNoteType; content: string } {
+  const raw = String(rawNote || '').trim();
+  const match = raw.match(/^\[([^\]]{2,40})\]\s*([\s\S]*)$/);
+  if (match) {
+    const tagKey = match[1].trim().toLowerCase();
+    const mapped = KNOWN_NOTE_TYPE_PREFIX_MAP[tagKey];
+    if (mapped) {
+      return {
+        noteType: mapped,
+        content: match[2].trim() || raw,
+      };
+    }
+  }
+  const explicitKey = String(explicitType || '').trim().toLowerCase();
+  const resolvedExplicit = explicitKey ? KNOWN_NOTE_TYPE_PREFIX_MAP[explicitKey] : undefined;
+  return {
+    noteType: resolvedExplicit || getDefaultNoteTypeForRole(role),
+    content: raw,
+  };
+}
+
+export function encodeNoteWithType(
+  noteText: string,
+  noteType?: string | null,
+  role?: string | null
+): string {
+  const parsed = parsePatientNoteTypeAndContent(noteText, role, noteType);
+  const cleanBody = parsed.content.trim();
+  if (!cleanBody) return '';
+  const explicitKey = String(noteType || '').trim().toLowerCase();
+  const chosenType = (explicitKey && KNOWN_NOTE_TYPE_PREFIX_MAP[explicitKey]) || parsed.noteType;
+  const defaultType = getDefaultNoteTypeForRole(role);
+  if (chosenType && chosenType !== defaultType) {
+    return `[${chosenType}] ${cleanBody}`;
+  }
+  return cleanBody;
+}
+
+function inferStatusHistoryActorRole(
+  entry: { updatedByRole?: string; actionType?: string },
+  apt: Appointment
+): string {
+  if (entry.updatedByRole && String(entry.updatedByRole).trim()) {
+    return formatPatientNoteRoleLabel(entry.updatedByRole);
+  }
+  const act = String(entry.actionType || '').toLowerCase();
+  if (act === 'registration_arrival' || act === 'arrival') {
+    return 'Front Desk';
+  }
+  if (act === 'booking' || act === 'revisit') {
+    if (apt.bookedByRole) {
+      return formatPatientNoteRoleLabel(apt.bookedByRole);
+    }
+  }
+  return 'Staff';
+}
+
+export function buildUnifiedStatusHistory(
+  appointments: Appointment[],
+  hospitals: Hospital[] = []
+): UnifiedStatusHistoryEntry[] {
+  const hospNameById = new Map(hospitals.map((h) => [h.id, h.name]));
+  const entries: UnifiedStatusHistoryEntry[] = [];
+
+  for (const apt of appointments || []) {
+    if (!apt) continue;
+    const hospitalName = hospNameById.get(apt.hospitalId) || '';
+    const treatment = String(apt.chiefComplaint || apt.surgeryName || apt.department || '').trim();
+    const history = Array.isArray(apt.statusHistory) ? apt.statusHistory : [];
+
+    if (history.length === 0) {
+      entries.push({
+        id: `sh-init-${apt.id}`,
+        appointmentId: apt.id,
+        previousStatus: apt.isRevisit ? 'New Revisit' : 'New Booking',
+        newStatus: apt.status || 'Scheduled',
+        updatedBy: apt.bookedBy || 'Hospital Staff',
+        updatedByRole: formatPatientNoteRoleLabel(apt.bookedByRole || ''),
+        timestamp: apt.createdAt || apt.appointmentDate || '',
+        remarks: apt.remarks || '',
+        hospitalId: apt.hospitalId,
+        hospitalName,
+        treatment,
+        appointmentDate: apt.appointmentDate,
+        actionType: apt.isRevisit ? 'revisit' : 'booking',
+      });
+      continue;
+    }
+
+    let runningPrevStatus = apt.isRevisit ? 'New Revisit' : 'New Booking';
+    history.forEach((item, idx) => {
+      if (!item) return;
+      const newStatus = String(item.status || apt.status || 'Scheduled').trim();
+      const prevStatus =
+        item.previousStatus && String(item.previousStatus).trim()
+          ? String(item.previousStatus).trim()
+          : idx === 0
+            ? item.actionType === 'revisit'
+              ? 'New Revisit'
+              : 'New Booking'
+            : runningPrevStatus;
+
+      entries.push({
+        id: `sh-${apt.id}-${idx}-${item.timestamp || idx}`,
+        appointmentId: apt.id,
+        previousStatus: prevStatus,
+        newStatus,
+        updatedBy: String(item.updatedBy || apt.bookedBy || 'Hospital Staff').trim(),
+        updatedByRole: inferStatusHistoryActorRole(item, apt),
+        timestamp: String(item.timestamp || apt.createdAt || '').trim(),
+        remarks: String(item.remarks || '').trim(),
+        hospitalId: apt.hospitalId,
+        hospitalName,
+        treatment,
+        appointmentDate: apt.appointmentDate,
+        actionType: item.actionType,
+      });
+
+      runningPrevStatus = newStatus;
+    });
+  }
+
+  return entries.sort((a, b) => {
+    const tA = a.timestamp ? new Date(a.timestamp).getTime() : 0;
+    const tB = b.timestamp ? new Date(b.timestamp).getTime() : 0;
+    const safeA = Number.isNaN(tA) ? 0 : tA;
+    const safeB = Number.isNaN(tB) ? 0 : tB;
+    if (safeB !== safeA) return safeB - safeA;
+    return b.id.localeCompare(a.id);
+  });
+}
+
+const GENERIC_REMARK_PHRASES = new Set([
+  'appointment booked successfully.',
+  'patient arrived at hospital reception and checked in.',
+  'patient registered at reception and marked as arrived.',
+  'old patient revisit appointment scheduled.',
+  'old patient revisit scheduled and linked to existing patient record.',
+  'scheduled as returning patient revisit.',
+  'appointment marked as no show',
+]);
+
+function classifyStatusRemarkNoteType(status: string, actionType?: string): PatientNoteType {
+  const st = String(status || '').trim().toLowerCase();
+  const act = String(actionType || '').trim().toLowerCase();
+  if (
+    st === 'package proposal' ||
+    st === 'surgery recommended' ||
+    st === 'surgery scheduled' ||
+    st === 'surgery completed' ||
+    st === 'surgery cancelled' ||
+    st === 'follow-up surgery'
+  ) {
+    return 'Surgery & Package Remark';
+  }
+  if (st === 'follow up' || st === 'follow-up' || act.startsWith('followup')) {
+    return 'Follow-Up Note';
+  }
+  if (st === 'medication done' || st === 'arrived' || st === 'discharged') {
+    return 'Clinical Note';
+  }
+  return 'Consultation Remark';
+}
+
+export function buildUnifiedPatientNotesHistory(
+  patientNotes: PatientNote[],
+  appointments: Appointment[],
+  followUps: FollowUpRecord[],
+  hospitals: Hospital[] = []
+): UnifiedPatientNoteEntry[] {
+  const hospNameById = new Map(hospitals.map((h) => [h.id, h.name]));
+  const items: UnifiedPatientNoteEntry[] = [];
+  const seenKeys = new Set<string>();
+
+  const pushUnique = (entry: UnifiedPatientNoteEntry) => {
+    const cleanText = String(entry.noteContent || '').trim();
+    if (!cleanText) return;
+    const normText = cleanText.replace(/\s+/g, ' ').toLowerCase();
+    const tsMin = entry.createdAt ? String(entry.createdAt).slice(0, 16) : '';
+    const key = `${normText}::${tsMin}`;
+    const looseKey = `${normText}::${entry.source === 'patient_notes' ? '' : tsMin}`;
+    if (seenKeys.has(key) || (tsMin === '' && seenKeys.has(looseKey))) return;
+    seenKeys.add(key);
+    if (entry.source === 'patient_notes') {
+      seenKeys.add(`${normText}::`);
+    }
+    items.push({
+      ...entry,
+      noteContent: cleanText,
+      role: formatPatientNoteRoleLabel(entry.role),
+    });
+  };
+
+  // 1. Primary centralized notes from hms_patient_notes (Sales, Front Desk, Hospital Admin, Clinical, etc.)
+  for (const n of patientNotes || []) {
+    if (!n || !String(n.note || '').trim()) continue;
+    const parsed = parsePatientNoteTypeAndContent(n.note, n.createdByRole, n.noteType);
+    pushUnique({
+      id: `pn-${n.id}`,
+      noteContent: parsed.content,
+      noteType: parsed.noteType,
+      addedBy: String(n.createdByName || 'Staff').trim(),
+      role: String(n.createdByRole || '').trim(),
+      createdAt: String(n.createdAt || '').trim(),
+      hospitalId: n.hospitalId,
+      hospitalName: n.hospitalId ? hospNameById.get(n.hospitalId) || '' : '',
+      appointmentId: n.appointmentId,
+      source: 'patient_notes',
+    });
+  }
+
+  // 2. Follow-Up records (notesHistory + completedNotes + latestNote)
+  for (const fu of followUps || []) {
+    if (!fu) continue;
+    const hospName = fu.hospitalId ? hospNameById.get(fu.hospitalId) || '' : '';
+    const hist = Array.isArray(fu.notesHistory) ? fu.notesHistory : [];
+    for (const h of hist) {
+      const text = String(h?.note || '').trim();
+      if (!text) continue;
+      pushUnique({
+        id: `fu-hist-${fu.id}-${h.id || h.createdAt}`,
+        noteContent: text,
+        noteType: 'Follow-Up Note',
+        addedBy: String(h.createdBy || fu.updatedBy || fu.createdBy || 'Staff').trim(),
+        role: 'Staff',
+        createdAt: String(h.createdAt || fu.updatedAt || fu.createdAt || '').trim(),
+        hospitalId: fu.hospitalId,
+        hospitalName: hospName,
+        appointmentId: fu.appointmentId,
+        source: 'follow_up',
+      });
+    }
+    if (fu.completedNotes && String(fu.completedNotes).trim()) {
+      pushUnique({
+        id: `fu-done-${fu.id}`,
+        noteContent: String(fu.completedNotes).trim(),
+        noteType: 'Follow-Up Note',
+        addedBy: String(fu.completedBy || fu.updatedBy || 'Staff').trim(),
+        role: 'Staff',
+        createdAt: String(fu.completedAt || fu.updatedAt || '').trim(),
+        hospitalId: fu.hospitalId,
+        hospitalName: hospName,
+        appointmentId: fu.appointmentId,
+        source: 'follow_up',
+      });
+    }
+  }
+
+  // 3. Appointment clinical remarks, consultation remarks, surgery/package remarks, follow-up history & status remarks
+  for (const apt of appointments || []) {
+    if (!apt) continue;
+    const hospName = apt.hospitalId ? hospNameById.get(apt.hospitalId) || '' : '';
+    const defaultRole = apt.bookedByRole || 'Staff';
+
+    const statusHist = Array.isArray(apt.statusHistory) ? apt.statusHistory : [];
+    for (let i = 0; i < statusHist.length; i++) {
+      const sh = statusHist[i];
+      const remark = String(sh?.remarks || '').trim();
+      if (!remark) continue;
+      if (GENERIC_REMARK_PHRASES.has(remark.toLowerCase())) continue;
+      pushUnique({
+        id: `apt-sh-${apt.id}-${i}`,
+        noteContent: remark,
+        noteType: classifyStatusRemarkNoteType(sh.status, sh.actionType),
+        addedBy: String(sh.updatedBy || apt.bookedBy || 'Staff').trim(),
+        role: inferStatusHistoryActorRole(sh, apt),
+        createdAt: String(sh.timestamp || apt.createdAt || '').trim(),
+        hospitalId: apt.hospitalId,
+        hospitalName: hospName,
+        appointmentId: apt.id,
+        source: 'status_remark',
+      });
+    }
+
+    const pkgRemark = String(apt.packageRemarks || '').trim();
+    if (pkgRemark && !GENERIC_REMARK_PHRASES.has(pkgRemark.toLowerCase())) {
+      const pkgText = apt.packageAmount != null
+        ? `${pkgRemark} (Package: $${apt.packageAmount})`
+        : pkgRemark;
+      pushUnique({
+        id: `apt-pkg-${apt.id}`,
+        noteContent: pkgText,
+        noteType: 'Surgery & Package Remark',
+        addedBy: String(apt.bookedBy || 'Hospital Staff').trim(),
+        role: defaultRole,
+        createdAt: String(apt.packageUpdatedAt || apt.createdAt || '').trim(),
+        hospitalId: apt.hospitalId,
+        hospitalName: hospName,
+        appointmentId: apt.id,
+        source: 'clinical',
+      });
+    }
+
+    const cancelReason = String(apt.cancellationReason || '').trim();
+    if (cancelReason) {
+      pushUnique({
+        id: `apt-cancel-${apt.id}`,
+        noteContent: `Surgery Cancelled — ${cancelReason}`,
+        noteType: 'Surgery & Package Remark',
+        addedBy: String(apt.surgeryCancelledBy || apt.bookedBy || 'Hospital Staff').trim(),
+        role: defaultRole,
+        createdAt: String(apt.surgeryCancelledAt || apt.createdAt || '').trim(),
+        hospitalId: apt.hospitalId,
+        hospitalName: hospName,
+        appointmentId: apt.id,
+        source: 'clinical',
+      });
+    }
+
+    const clinicalRemark = String(apt.remarks || '').trim();
+    if (clinicalRemark && !GENERIC_REMARK_PHRASES.has(clinicalRemark.toLowerCase())) {
+      const isAlreadyCovered = items.some(
+        (existing) =>
+          existing.appointmentId === apt.id &&
+          existing.noteContent.toLowerCase().includes(clinicalRemark.toLowerCase())
+      );
+      if (!isAlreadyCovered) {
+        pushUnique({
+          id: `apt-rem-${apt.id}`,
+          noteContent: clinicalRemark,
+          noteType: isArrivedOrPostArrivalStatus(apt.status) ? 'Clinical Note' : 'Consultation Remark',
+          addedBy: String(apt.bookedBy || 'Hospital Staff').trim(),
+          role: defaultRole,
+          createdAt: String(apt.createdAt || '').trim(),
+          hospitalId: apt.hospitalId,
+          hospitalName: hospName,
+          appointmentId: apt.id,
+          source: 'clinical',
+        });
+      }
+    }
+
+    const confNotes = String(apt.confirmationNotes || '').trim();
+    if (confNotes && !GENERIC_REMARK_PHRASES.has(confNotes.toLowerCase())) {
+      const isAlreadyCovered = items.some(
+        (existing) =>
+          existing.appointmentId === apt.id &&
+          existing.noteContent.toLowerCase().includes(confNotes.toLowerCase())
+      );
+      if (!isAlreadyCovered) {
+        pushUnique({
+          id: `apt-conf-${apt.id}`,
+          noteContent: confNotes,
+          noteType: 'Consultation Remark',
+          addedBy: String(apt.confirmedBy || apt.bookedBy || 'Staff').trim(),
+          role: defaultRole,
+          createdAt: String(apt.confirmationTimestamp || apt.createdAt || '').trim(),
+          hospitalId: apt.hospitalId,
+          hospitalName: hospName,
+          appointmentId: apt.id,
+          source: 'clinical',
+        });
+      }
+    }
+
+    const fuHist = Array.isArray(apt.followUpHistory) ? apt.followUpHistory : [];
+    for (const fh of fuHist) {
+      const text = [fh?.remarks, fh?.conversationNotes]
+        .map((s) => String(s || '').trim())
+        .filter(Boolean)
+        .join(' — ');
+      if (!text) continue;
+      pushUnique({
+        id: `apt-fuh-${apt.id}-${fh.id || fh.createdAt}`,
+        noteContent: text,
+        noteType: 'Follow-Up Note',
+        addedBy: String(fh.createdBy || apt.bookedBy || 'Staff').trim(),
+        role: defaultRole,
+        createdAt: String(fh.createdAt || apt.createdAt || '').trim(),
+        hospitalId: apt.hospitalId,
+        hospitalName: hospName,
+        appointmentId: apt.id,
+        source: 'follow_up',
+      });
+    }
+  }
+
+  return items.sort((a, b) => {
+    const tA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+    const tB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+    const safeA = Number.isNaN(tA) ? 0 : tA;
+    const safeB = Number.isNaN(tB) ? 0 : tB;
+    if (safeB !== safeA) return safeB - safeA;
+    return b.id.localeCompare(a.id);
+  });
 }
 
 

@@ -1,19 +1,13 @@
 import React, { useMemo, useState } from 'react';
 import {
   Search,
-  RotateCcw,
-  Eye,
   Pencil,
-  History,
   CalendarClock,
   RefreshCw,
-  XCircle,
   X,
   Calendar,
   Building2,
   Check,
-  PlusCircle,
-  StickyNote,
 } from 'lucide-react';
 import type {
   Appointment,
@@ -44,7 +38,6 @@ import { StatusBadge } from '../components/StatusBadge';
 import { VisitTypeBadge } from '../components/VisitTypeBadge';
 import { Pagination } from '../components/Pagination';
 import { SearchableSelect } from '../components/SearchableSelect';
-import { ActionMenu } from '../components/ActionMenu';
 import { IconButtonWithTooltip } from '../components/IconButtonWithTooltip';
 import { UnifiedFilterPanel } from '../components/UnifiedFilterPanel';
 
@@ -87,13 +80,8 @@ export const SalesAppointmentsView: React.FC<SalesAppointmentsViewProps> = ({
   onBookAppointment,
   onViewDetails,
   onEditAppointment,
-  onViewPatientHistory,
-  onScheduleRevisit,
   onRescheduleAppointment,
   onUpdateStatus,
-  onCancelAppointment,
-  onAddFollowUp,
-  onAddPatientNote,
 }) => {
   const [now, setNow] = useState<Date>(() => new Date());
   React.useEffect(() => {
@@ -603,7 +591,12 @@ export const SalesAppointmentsView: React.FC<SalesAppointmentsViewProps> = ({
 
                     {/* 2. Patient Name */}
                     <td className="py-3.5 px-4 align-middle">
-                      <div className="flex items-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => onViewDetails(apt)}
+                        title="View appointment details"
+                        className="flex items-center gap-2.5 text-left group cursor-pointer focus:outline-none"
+                      >
                         <div
                           className={`w-8 h-8 rounded-full font-display text-xs font-bold flex items-center justify-center shrink-0 ${getPatientAvatarClasses(
                             apt.patientName
@@ -611,10 +604,10 @@ export const SalesAppointmentsView: React.FC<SalesAppointmentsViewProps> = ({
                         >
                           {getPatientInitials(apt.patientName)}
                         </div>
-                        <div className="font-display text-[13.5px] font-bold text-slate-900 max-w-[180px] truncate">
+                        <div className="font-display text-[13.5px] font-bold text-slate-900 group-hover:text-blue-700 group-hover:underline max-w-[180px] truncate">
                           {apt.patientName}
                         </div>
-                      </div>
+                      </button>
                     </td>
 
                     {/* 3. Mobile Number */}
@@ -703,76 +696,50 @@ export const SalesAppointmentsView: React.FC<SalesAppointmentsViewProps> = ({
 
                     {/* 12. Action */}
                     <td className="py-3.5 px-4 align-middle text-right whitespace-nowrap">
-                      <div className="inline-flex items-center justify-end gap-1">
+                      <div
+                        className="inline-flex items-center justify-end gap-1.5"
+                        data-testid={`sales-apt-actions-${apt.id}`}
+                      >
                         <IconButtonWithTooltip
-                          tooltip="View Details"
-                          icon={Eye}
-                          onClick={() => onViewDetails(apt)}
+                          tooltip={
+                            !canEdit
+                              ? 'You do not have permission to reschedule this appointment'
+                              : isInactive
+                                ? 'Reschedule unavailable for closed appointment'
+                                : 'Reschedule'
+                          }
+                          ariaLabel={`Reschedule ${apt.patientName}`}
+                          icon={CalendarClock}
+                          variant="blue"
+                          disabled={isInactive || !onRescheduleAppointment || !canEdit}
+                          testId={`sales-apt-reschedule-${apt.id}`}
+                          onClick={() => onRescheduleAppointment?.(apt)}
                         />
-                        {onEditAppointment && canEdit && (
-                          <IconButtonWithTooltip
-                            tooltip="Edit Record"
-                            icon={Pencil}
-                            variant="indigo"
-                            onClick={() => onEditAppointment(apt)}
-                          />
-                        )}
-                        <ActionMenu
-                          ariaLabel={`More actions for ${apt.patientName}`}
-                          items={[
-                            ...(onAddPatientNote
-                              ? [
-                                  {
-                                    label: 'Add Note',
-                                    icon: StickyNote,
-                                    onClick: () => onAddPatientNote(apt),
-                                  },
-                                ]
-                              : []),
-                            {
-                              label: 'View Patient History',
-                              icon: History,
-                              onClick: () => onViewPatientHistory(pat),
-                            },
-                            {
-                              label: 'Book Revisit',
-                              icon: RotateCcw,
-                              onClick: () => onScheduleRevisit(pat, apt),
-                            },
-                            {
-                              label: 'Update Stage / Status',
-                              icon: RefreshCw,
-                              onClick: () => onUpdateStatus(apt),
-                            },
-                            ...(onAddFollowUp
-                              ? [
-                                  {
-                                    label: 'Add Follow-Up',
-                                    icon: PlusCircle,
-                                    onClick: () => onAddFollowUp(apt),
-                                  },
-                                ]
-                              : []),
-                            ...(!isInactive && onRescheduleAppointment
-                              ? [
-                                  {
-                                    label: 'Reschedule',
-                                    icon: CalendarClock,
-                                    onClick: () => onRescheduleAppointment(apt),
-                                  },
-                                ]
-                              : []),
-                            ...(!isInactive
-                              ? [
-                                  {
-                                    label: 'Cancel Appointment',
-                                    icon: XCircle,
-                                    variant: 'danger' as const,
-                                    onClick: () => onCancelAppointment(apt),
-                                  },
-                                ]
-                              : []),
-                          ]}
+                        <IconButtonWithTooltip
+                          tooltip={
+                            !canEdit
+                              ? 'You do not have permission to update status'
+                              : 'Update Status'
+                          }
+                          ariaLabel={`Update Status for ${apt.patientName}`}
+                          icon={RefreshCw}
+                          variant="teal"
+                          disabled={!canEdit}
+                          testId={`sales-apt-status-${apt.id}`}
+                          onClick={() => onUpdateStatus(apt)}
+                        />
+                        <IconButtonWithTooltip
+                          tooltip={
+                            !canEdit
+                              ? 'You do not have permission to edit this appointment'
+                              : 'Edit Appointment'
+                          }
+                          ariaLabel={`Edit Appointment for ${apt.patientName}`}
+                          icon={Pencil}
+                          variant="indigo"
+                          disabled={!onEditAppointment || !canEdit}
+                          testId={`sales-apt-edit-${apt.id}`}
+                          onClick={() => onEditAppointment?.(apt)}
                         />
                       </div>
                     </td>
@@ -835,9 +802,13 @@ export const SalesAppointmentsView: React.FC<SalesAppointmentsViewProps> = ({
                       </span>
                       <VisitTypeBadge visitType={visitType} />
                     </div>
-                    <div className="font-display text-sm font-bold text-slate-900 mt-1">
+                    <button
+                      type="button"
+                      onClick={() => onViewDetails(apt)}
+                      className="font-display text-sm font-bold text-slate-900 hover:text-blue-700 hover:underline mt-1 text-left cursor-pointer"
+                    >
                       {apt.patientName}
-                    </div>
+                    </button>
                     <div className="text-xs text-slate-600 tabular-nums">{apt.patientMobile}</div>
                   </div>
                   <StatusBadge status={actualStatus} />
@@ -876,55 +847,52 @@ export const SalesAppointmentsView: React.FC<SalesAppointmentsViewProps> = ({
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100">
-                  {onAddPatientNote && (
-                    <button
-                      type="button"
-                      onClick={() => onAddPatientNote(apt)}
-                      className="px-2.5 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-lg"
-                    >
-                      Add Note
-                    </button>
-                  )}
+                <div
+                  className="grid grid-cols-3 gap-2 pt-2.5 border-t border-slate-100"
+                  data-testid={`sales-apt-mobile-actions-${apt.id}`}
+                >
                   <button
                     type="button"
-                    onClick={() => onViewDetails(apt)}
-                    className="px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 rounded-lg"
+                    disabled={isInactive || !onRescheduleAppointment || !canEdit}
+                    title={
+                      !canEdit
+                        ? 'You do not have permission to reschedule this appointment'
+                        : isInactive
+                          ? 'Reschedule unavailable for closed appointment'
+                          : 'Reschedule'
+                    }
+                    onClick={() => onRescheduleAppointment?.(apt)}
+                    className="inline-flex items-center justify-center gap-1.5 h-9 px-2 text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg transition-colors cursor-pointer disabled:opacity-40 disabled:pointer-events-none"
                   >
-                    Details
+                    <CalendarClock className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">Reschedule</span>
                   </button>
-                  {onEditAppointment && canEdit && (
-                    <button
-                      type="button"
-                      onClick={() => onEditAppointment(apt)}
-                      className="px-2.5 py-1.5 text-xs font-semibold text-indigo-700 bg-indigo-50 rounded-lg"
-                    >
-                      Edit
-                    </button>
-                  )}
                   <button
                     type="button"
+                    disabled={!canEdit}
+                    title={
+                      !canEdit ? 'You do not have permission to update status' : 'Update Status'
+                    }
                     onClick={() => onUpdateStatus(apt)}
-                    className="px-2.5 py-1.5 text-xs font-semibold text-teal-700 bg-teal-50 border border-teal-200 rounded-lg"
+                    className="inline-flex items-center justify-center gap-1.5 h-9 px-2 text-xs font-semibold text-teal-700 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-lg transition-colors cursor-pointer disabled:opacity-40 disabled:pointer-events-none"
                   >
-                    Update Stage
+                    <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">Status</span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => onScheduleRevisit(pat, apt)}
-                    className="px-2.5 py-1.5 text-xs font-semibold text-cyan-800 bg-cyan-50 rounded-lg"
+                    disabled={!onEditAppointment || !canEdit}
+                    title={
+                      !canEdit
+                        ? 'You do not have permission to edit this appointment'
+                        : 'Edit Appointment'
+                    }
+                    onClick={() => onEditAppointment?.(apt)}
+                    className="inline-flex items-center justify-center gap-1.5 h-9 px-2 text-xs font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 rounded-lg transition-colors cursor-pointer disabled:opacity-40 disabled:pointer-events-none"
                   >
-                    Book Revisit
+                    <Pencil className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">Edit</span>
                   </button>
-                  {!isInactive && onRescheduleAppointment && (
-                    <button
-                      type="button"
-                      onClick={() => onRescheduleAppointment(apt)}
-                      className="px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 rounded-lg"
-                    >
-                      Reschedule
-                    </button>
-                  )}
                 </div>
               </div>
             );

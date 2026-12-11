@@ -29,6 +29,13 @@ import { apiFetch } from '../../utils/api';
 import { AppointmentTimePicker } from '../AppointmentTimePicker';
 import { SearchableSelect } from '../SearchableSelect';
 
+export interface BookingRevisitContext {
+  patientId: string;
+  patientRecordId?: string;
+  previousAppointmentId?: string;
+  patientName: string;
+}
+
 interface BookingModalProps {
   open: boolean;
   role: RoleMode;
@@ -39,6 +46,7 @@ interface BookingModalProps {
   existingAppointments: Appointment[];
   initialMobile?: string;
   initialPrefill?: Partial<BookingFormValues> | null;
+  revisitContext?: BookingRevisitContext | null;
   editingAppointment?: Appointment | null;
   onClose: () => void;
   onSuccess: () => Promise<void> | void;
@@ -79,7 +87,10 @@ const makeInitialForm = (
     patientName: initialPrefill?.patientName || '',
     department: initialPrefill?.department || '',
     doctorName: initialPrefill?.doctorName || '',
-    appointmentDate: initialPrefill?.appointmentDate || getLocalIsoDate(),
+    appointmentDate:
+      initialPrefill?.appointmentDate !== undefined
+        ? initialPrefill.appointmentDate
+        : getLocalIsoDate(),
     appointmentTime: initialPrefill?.appointmentTime || '',
     chiefComplaint: initialPrefill?.chiefComplaint || '',
     remarks: initialPrefill?.remarks || '',
@@ -95,12 +106,14 @@ export const BookingModal: React.FC<BookingModalProps> = ({
   existingAppointments,
   initialMobile = '',
   initialPrefill = null,
+  revisitContext = null,
   editingAppointment = null,
   onClose,
   onSuccess,
   onNotify,
 }) => {
   const isEditMode = Boolean(editingAppointment);
+  const isRevisitMode = Boolean(!isEditMode && revisitContext);
   const [form, setForm] = useState<BookingFormValues>(() =>
     makeInitialForm(role, selectedHospital, initialMobile, initialPrefill, editingAppointment)
   );
@@ -133,9 +146,16 @@ export const BookingModal: React.FC<BookingModalProps> = ({
           d: initialPrefill.doctorName || '',
           c: initialPrefill.chiefComplaint || '',
           s: initialPrefill.bookingSource || '',
+          n: initialPrefill.patientName || '',
+          m: initialPrefill.patientMobile || '',
+          ad: initialPrefill.appointmentDate ?? '',
+          at: initialPrefill.appointmentTime ?? '',
         })
       : '';
-    const sessionKey = `${editingAppointment?.id || 'new'}::${role}::${selectedHospital?.id || ''}::${initialMobile || ''}::${prefillKey}`;
+    const revisitKey = revisitContext
+      ? `${revisitContext.patientId}::${revisitContext.previousAppointmentId || ''}`
+      : '';
+    const sessionKey = `${editingAppointment?.id || 'new'}::${revisitKey}::${role}::${selectedHospital?.id || ''}::${initialMobile || ''}::${prefillKey}`;
     if (initializedSessionRef.current !== sessionKey) {
       initializedSessionRef.current = sessionKey;
       setForm(
@@ -144,7 +164,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
       setErrors({});
       setSubmitting(false);
     }
-  }, [open, role, selectedHospital, initialMobile, initialPrefill, editingAppointment]);
+  }, [open, role, selectedHospital, initialMobile, initialPrefill, revisitContext, editingAppointment]);
 
   const activeHospitalId =
     role === 'hospital' && selectedHospital ? selectedHospital.id : form.hospitalId;
@@ -468,6 +488,14 @@ export const BookingModal: React.FC<BookingModalProps> = ({
                 sourceDetails: finalSourceDetails,
                 remarks: finalSourceDetails,
                 chiefComplaint: form.chiefComplaint || '',
+                ...(isRevisitMode && revisitContext
+                  ? {
+                      isRevisit: true,
+                      visitType: 'Revisit',
+                      patientId: revisitContext.patientId,
+                      previousAppointmentId: revisitContext.previousAppointmentId || '',
+                    }
+                  : {}),
                 ...(selectedTreatmentCost !== null
                   ? {
                       surgeryBudget: selectedTreatmentCost,
@@ -486,7 +514,9 @@ export const BookingModal: React.FC<BookingModalProps> = ({
       if (!res.ok) {
         let msg = isEditMode
           ? 'Unable to update appointment. Please try again.'
-          : 'Unable to save appointment. Please try again.';
+          : isRevisitMode
+            ? 'Unable to schedule revisit appointment. Please try again.'
+            : 'Unable to save appointment. Please try again.';
         try {
           const errData = await res.json();
           if (errData?.error) msg = errData.error;
@@ -498,10 +528,16 @@ export const BookingModal: React.FC<BookingModalProps> = ({
 
       onNotify(
         'success',
-        isEditMode ? 'Appointment Updated' : 'Appointment Booked',
+        isEditMode
+          ? 'Appointment Updated'
+          : isRevisitMode
+            ? 'Revisit Appointment Booked'
+            : 'Appointment Booked',
         isEditMode
           ? `Updated appointment for ${form.patientName} on ${form.appointmentDate} at ${form.appointmentTime}.`
-          : `Scheduled for ${form.patientName} on ${form.appointmentDate} at ${form.appointmentTime}.`
+          : isRevisitMode
+            ? `Scheduled Revisit for ${form.patientName} (${revisitContext?.patientId || ''}) on ${form.appointmentDate} at ${form.appointmentTime}.`
+            : `Scheduled for ${form.patientName} on ${form.appointmentDate} at ${form.appointmentTime}.`
       );
       await onSuccess();
       onClose();
@@ -527,13 +563,29 @@ export const BookingModal: React.FC<BookingModalProps> = ({
         {/* Header */}
         <div className="flex items-center justify-between gap-3 px-5 sm:px-6 py-4 border-b border-slate-200 bg-white shrink-0">
           <div className="min-w-0">
-            <h2 id="booking-modal-title" className="text-base sm:text-lg font-bold text-slate-900">
-              {isEditMode ? 'Edit Appointment' : 'Book Appointment'}
-            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 id="booking-modal-title" className="text-base sm:text-lg font-bold text-slate-900">
+                {isEditMode
+                  ? 'Edit Appointment'
+                  : isRevisitMode
+                    ? 'Book Revisit Appointment'
+                    : 'Book Appointment'}
+              </h2>
+              {isRevisitMode && revisitContext && (
+                <span
+                  data-testid="booking-visit-type-revisit-badge"
+                  className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200"
+                >
+                  Visit Type: Revisit · {revisitContext.patientId}
+                </span>
+              )}
+            </div>
             <p className="text-xs text-slate-500 mt-0.5">
               {isEditMode
                 ? `Update booking details for ${editingAppointment?.patientId || editingAppointment?.id || 'selected appointment'} without creating duplicate records.`
-                : 'Enter patient details and appointment schedule.'}
+                : isRevisitMode && revisitContext
+                  ? `Linked to existing patient ${revisitContext.patientName} (${revisitContext.patientId}). Select hospital, treatment, doctor, date, and time slot.`
+                  : 'Enter patient details and appointment schedule.'}
             </p>
           </div>
           <button
@@ -930,10 +982,14 @@ export const BookingModal: React.FC<BookingModalProps> = ({
               {submitting
                 ? isEditMode
                   ? 'Saving...'
-                  : 'Booking...'
+                  : isRevisitMode
+                    ? 'Booking Revisit...'
+                    : 'Booking...'
                 : isEditMode
                   ? 'Save Changes'
-                  : 'Confirm Booking'}
+                  : isRevisitMode
+                    ? 'Confirm Revisit Booking'
+                    : 'Confirm Booking'}
             </button>
           </div>
         </form>

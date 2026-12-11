@@ -1,5 +1,18 @@
-import React from 'react';
-import { X, Printer, RotateCcw, CalendarClock, CheckCircle2 } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import {
+  X,
+  Printer,
+  RotateCcw,
+  CalendarClock,
+  CheckCircle2,
+  StickyNote,
+  Clock,
+  User,
+  ArrowRight,
+  GitCommitHorizontal,
+  Building2,
+  Calendar,
+} from 'lucide-react';
 import type {
   Appointment,
   FollowUpRecord,
@@ -7,10 +20,14 @@ import type {
   FollowUpWorkflowStatus,
   Hospital,
   Patient,
+  PatientNote,
 } from '../../types/hms';
 import {
+  buildUnifiedPatientNotesHistory,
+  buildUnifiedStatusHistory,
   formatCurrency,
   formatFollowUpTimeDisplay,
+  formatIstDateAndTimeParts,
   formatPatientNoteDateTime,
   getConfirmationStatus,
   getLeadStatus,
@@ -44,16 +61,61 @@ function getFollowUpStatusBadgeClass(status: FollowUpWorkflowStatus): string {
   }
 }
 
+function getNoteTypeBadgeClass(noteType: string): string {
+  const norm = String(noteType || '').trim().toLowerCase();
+  if (norm.includes('sales')) return 'bg-blue-50 text-blue-800 border-blue-200';
+  if (norm.includes('front desk')) return 'bg-teal-50 text-teal-800 border-teal-200';
+  if (norm.includes('hospital admin') || norm.includes('admin')) {
+    return 'bg-slate-100 text-slate-800 border-slate-300';
+  }
+  if (norm.includes('clinical')) return 'bg-emerald-50 text-emerald-800 border-emerald-200';
+  if (norm.includes('consultation')) return 'bg-cyan-50 text-cyan-800 border-cyan-200';
+  if (norm.includes('follow-up') || norm.includes('followup')) {
+    return 'bg-amber-50 text-amber-800 border-amber-200';
+  }
+  if (norm.includes('surgery') || norm.includes('package')) {
+    return 'bg-violet-50 text-violet-800 border-violet-200';
+  }
+  return 'bg-slate-100 text-slate-700 border-slate-200';
+}
+
+type NoteFilterCategory = 'all' | 'staff' | 'clinical' | 'followup' | 'surgery';
+
+function matchesNoteFilter(noteType: string, filter: NoteFilterCategory): boolean {
+  if (filter === 'all') return true;
+  const norm = String(noteType || '').trim().toLowerCase();
+  if (filter === 'staff') {
+    return (
+      norm.includes('sales') ||
+      norm.includes('front desk') ||
+      norm.includes('admin') ||
+      norm.includes('staff')
+    );
+  }
+  if (filter === 'clinical') {
+    return norm.includes('clinical') || norm.includes('consultation');
+  }
+  if (filter === 'followup') {
+    return norm.includes('follow-up') || norm.includes('followup');
+  }
+  if (filter === 'surgery') {
+    return norm.includes('surgery') || norm.includes('package');
+  }
+  return true;
+}
+
 interface PatientHistoryModalProps {
   open: boolean;
   patient: Patient | null;
   appointments: Appointment[];
   overrideAppointments?: Appointment[] | null;
   followUps?: FollowUpRecord[];
+  patientNotes?: PatientNote[];
   loading?: boolean;
   hospitals: Hospital[];
   onClose: () => void;
   onScheduleRevisit?: (patient: Patient) => void;
+  onAddNote?: (patient: Patient) => void;
 }
 
 export const PatientHistoryModal: React.FC<PatientHistoryModalProps> = ({
@@ -62,18 +124,45 @@ export const PatientHistoryModal: React.FC<PatientHistoryModalProps> = ({
   appointments,
   overrideAppointments = null,
   followUps = [],
+  patientNotes = [],
   loading = false,
   hospitals,
   onClose,
   onScheduleRevisit,
+  onAddNote,
 }) => {
+  const [noteFilter, setNoteFilter] = useState<NoteFilterCategory>('all');
+
+  const patientApts = useMemo(
+    () =>
+      overrideAppointments !== null
+        ? overrideAppointments
+        : getPatientAppointments(patient, appointments),
+    [overrideAppointments, patient, appointments]
+  );
+
+  const patientFollowUps = useMemo(
+    () => getPatientFollowUpHistory(patient, followUps),
+    [patient, followUps]
+  );
+
+  const statusTimeline = useMemo(
+    () => buildUnifiedStatusHistory(patientApts, hospitals),
+    [patientApts, hospitals]
+  );
+
+  const completeNotes = useMemo(
+    () => buildUnifiedPatientNotesHistory(patientNotes, patientApts, patientFollowUps, hospitals),
+    [patientNotes, patientApts, patientFollowUps, hospitals]
+  );
+
+  const filteredNotes = useMemo(
+    () => completeNotes.filter((item) => matchesNoteFilter(item.noteType, noteFilter)),
+    [completeNotes, noteFilter]
+  );
+
   if (!open) return null;
 
-  const patientApts =
-    overrideAppointments !== null
-      ? overrideAppointments
-      : getPatientAppointments(patient, appointments);
-  const patientFollowUps = getPatientFollowUpHistory(patient, followUps);
   const resolvedPatientLeadStatus =
     patient?.leadStatus ||
     (patientApts.some((a) => getLeadStatus(a) === 'Closed') ? 'Closed' : 'Open');
@@ -85,25 +174,41 @@ export const PatientHistoryModal: React.FC<PatientHistoryModalProps> = ({
       aria-modal="true"
       aria-labelledby="history-modal-title"
     >
-      <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden">
+      <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl max-w-3xl w-full max-h-[90vh] flex flex-col overflow-hidden">
+        {/* Header */}
         <div className="flex items-center justify-between gap-3 px-5 sm:px-6 py-4 border-b border-slate-200 bg-white shrink-0">
           <div className="min-w-0">
-            <h2 id="history-modal-title" className="font-display text-base sm:text-lg font-bold text-slate-900">
-              Patient Clinical Journey
+            <h2
+              id="history-modal-title"
+              className="font-display text-base sm:text-lg font-bold text-slate-900"
+            >
+              Patient History &amp; Clinical Timeline
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Complete profile, appointments, treatments, and status history.
+              Permanent centralized record of visits, workflow status transitions, clinical remarks, and team notes.
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
+            {patient && onAddNote && (
+              <button
+                type="button"
+                onClick={() => onAddNote(patient)}
+                data-testid="history-modal-add-note-btn"
+                className="no-print h-8 inline-flex items-center gap-1.5 px-3 text-xs font-semibold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-lg whitespace-nowrap cursor-pointer transition-colors"
+              >
+                <StickyNote className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Add Note</span>
+              </button>
+            )}
             {patient && onScheduleRevisit && (
               <button
                 type="button"
                 onClick={() => onScheduleRevisit(patient)}
+                data-testid="history-modal-revisit-btn"
                 className="no-print h-8 inline-flex items-center gap-1.5 px-3 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg whitespace-nowrap cursor-pointer transition-colors"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Schedule Revisit</span>
+                <span className="hidden sm:inline">Book Revisit</span>
               </button>
             )}
             <button
@@ -125,20 +230,21 @@ export const PatientHistoryModal: React.FC<PatientHistoryModalProps> = ({
           </div>
         </div>
 
-        <div className="overflow-y-auto p-5 sm:p-6 space-y-5">
+        {/* Scrollable Content */}
+        <div className="overflow-y-auto p-5 sm:p-6 space-y-6">
           {!patient ? (
             <p className="text-sm text-slate-500 text-center py-8">
               No patient profile record linked to this selection.
             </p>
           ) : (
             <>
-              {/* Personal Info Summary */}
-              <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 space-y-3">
+              {/* 1. Patient Profile Summary */}
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <div>
                     <h3 className="text-base font-bold text-slate-900">{patient.name}</h3>
                     <p className="text-xs text-slate-600 mt-0.5 tabular-nums">
-                      <span className="font-mono font-medium text-teal-800">{patient.patientId}</span>
+                      <span className="font-mono font-semibold text-teal-800">{patient.patientId}</span>
                       {' · '}
                       {patient.age != null ? `${patient.age} yrs` : 'Age —'} /{' '}
                       {patient.gender || 'Gender —'}
@@ -146,23 +252,23 @@ export const PatientHistoryModal: React.FC<PatientHistoryModalProps> = ({
                       Blood Group: {patient.bloodGroup || 'N/A'}
                     </p>
                   </div>
-                  <span className="text-xs font-medium text-slate-700 tabular-nums">
+                  <span className="text-xs font-semibold text-slate-700 tabular-nums">
                     {patient.mobile}
                   </span>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-slate-200 text-xs text-slate-600">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2.5 border-t border-slate-200 text-xs text-slate-600">
                   <div>
-                    <span className="font-medium text-slate-800">Condition:</span>{' '}
+                    <span className="font-medium text-slate-800">Condition / Treatment:</span>{' '}
                     {patient.condition || 'Not recorded'}
-                  </div>
-                  <div>
-                    <span className="font-medium text-slate-800">Occupation:</span>{' '}
-                    {patient.occupation || 'Not recorded'}
                   </div>
                   <div>
                     <span className="font-medium text-slate-800">Assigned Doctor:</span>{' '}
                     {patient.assignedDoctor || 'Not assigned'}
+                  </div>
+                  <div>
+                    <span className="font-medium text-slate-800">Occupation:</span>{' '}
+                    {patient.occupation || 'Not recorded'}
                   </div>
                   <div>
                     <span className="font-medium text-slate-800">Insurance:</span>{' '}
@@ -173,16 +279,8 @@ export const PatientHistoryModal: React.FC<PatientHistoryModalProps> = ({
                         : 'Not recorded'}
                   </div>
                   <div>
-                    <span className="font-medium text-slate-800">How Did You Hear About Us?:</span>{' '}
+                    <span className="font-medium text-slate-800">Booking Source:</span>{' '}
                     {patient.howDidYouHearAboutUs || 'Not recorded'}
-                  </div>
-                  <div>
-                    <span className="font-medium text-slate-800">Source Name / Details:</span>{' '}
-                    {patient.sourceDetails || 'Not provided'}
-                  </div>
-                  <div className="sm:col-span-2">
-                    <span className="font-medium text-slate-800">Address:</span>{' '}
-                    {patient.address || 'Not provided'}
                   </div>
                   <div>
                     <span className="font-medium text-slate-800">Lead Status:</span>{' '}
@@ -198,12 +296,12 @@ export const PatientHistoryModal: React.FC<PatientHistoryModalProps> = ({
                     {patient.leadClosedAt && resolvedPatientLeadStatus === 'Closed' && (
                       <span className="text-slate-500 tabular-nums">
                         {' '}
-                        · Closed {new Date(patient.leadClosedAt).toLocaleDateString()}
+                        · Closed {formatIstDateAndTimeParts(patient.leadClosedAt).date}
                       </span>
                     )}
                   </div>
                   {patient.packageAmount != null && (
-                    <div>
+                    <div className="sm:col-span-2">
                       <span className="font-medium text-slate-800">Latest Package Proposal:</span>{' '}
                       <span className="font-semibold text-violet-800 tabular-nums">
                         {formatCurrency(patient.packageAmount)}
@@ -223,17 +321,222 @@ export const PatientHistoryModal: React.FC<PatientHistoryModalProps> = ({
                   </div>
                   {patient.registeredAt && (
                     <div className="sm:col-span-2 text-[11px] text-teal-800 pt-1 border-t border-slate-200/80 tabular-nums">
-                      Registered on {new Date(patient.registeredAt).toLocaleString()}
+                      Registered on {formatPatientNoteDateTime(patient.registeredAt)}
                       {patient.registeredBy ? ` · by ${patient.registeredBy}` : ''}
                     </div>
                   )}
                 </div>
               </div>
 
-              {/* Appointments & Status Journey */}
-              <div className="space-y-3">
-                <h3 className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
-                  Visits & Treatment History ({patientApts.length})
+              {/* 2. Dedicated Status History Section (Chronological Timeline, Newest First) */}
+              <div className="space-y-3" data-testid="patient-status-history-section">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <GitCommitHorizontal className="w-4 h-4 text-teal-600" />
+                    <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wider">
+                      Status History ({statusTimeline.length})
+                    </h3>
+                  </div>
+                  <span className="text-[11px] text-slate-500">
+                    Newest first · IST (Asia/Kolkata)
+                  </span>
+                </div>
+
+                {loading && statusTimeline.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-4 text-center border border-dashed border-slate-200 rounded-lg">
+                    Loading permanent status history...
+                  </p>
+                ) : statusTimeline.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-4 text-center border border-dashed border-slate-200 rounded-lg">
+                    No status transitions recorded for this patient yet.
+                  </p>
+                ) : (
+                  <ol
+                    className="relative border-l-2 border-slate-200 ml-2.5 pl-5 space-y-3.5"
+                    data-testid="patient-status-history-timeline"
+                  >
+                    {statusTimeline.map((entry, idx) => {
+                      const ist = formatIstDateAndTimeParts(entry.timestamp);
+                      return (
+                        <li
+                          key={entry.id}
+                          className="relative rounded-xl border border-slate-200 bg-white p-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] space-y-2 text-xs"
+                        >
+                          <span
+                            className={`absolute -left-[27px] top-4 w-3 h-3 rounded-full border-2 border-white ${
+                              idx === 0 ? 'bg-teal-600 ring-2 ring-teal-100' : 'bg-slate-400'
+                            }`}
+                            aria-hidden="true"
+                          />
+
+                          {/* Previous Status -> New Status */}
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200 text-[11px] font-medium">
+                                {entry.previousStatus}
+                              </span>
+                              <ArrowRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                              <StatusBadge status={entry.newStatus} />
+                            </div>
+                            <div className="inline-flex items-center gap-2 text-[11px] font-medium text-slate-600 tabular-nums">
+                              <span className="inline-flex items-center gap-1">
+                                <Calendar className="w-3 h-3 text-slate-400" />
+                                {ist.date}
+                              </span>
+                              <span aria-hidden="true" className="text-slate-300">|</span>
+                              <span className="inline-flex items-center gap-1">
+                                <Clock className="w-3 h-3 text-slate-400" />
+                                {ist.time}
+                              </span>
+                            </div>
+                          </div>
+
+                          {/* Updated By, Role, Hospital */}
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-600">
+                            <span className="inline-flex items-center gap-1">
+                              <User className="w-3 h-3 text-slate-400" />
+                              <span className="text-slate-500">Updated By:</span>
+                              <strong className="text-slate-800">{entry.updatedBy}</strong>
+                            </span>
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200/80 text-[10.5px] font-semibold">
+                              {entry.updatedByRole}
+                            </span>
+                            {entry.hospitalName && (
+                              <span className="inline-flex items-center gap-1 text-slate-500">
+                                <Building2 className="w-3 h-3 text-slate-400" />
+                                {entry.hospitalName}
+                              </span>
+                            )}
+                          </div>
+
+                          {/* Remarks */}
+                          {entry.remarks && (
+                            <div className="pt-1.5 border-t border-slate-100 text-xs text-slate-700 leading-relaxed whitespace-pre-wrap break-words">
+                              <span className="font-semibold text-slate-800">Remarks: </span>
+                              {entry.remarks}
+                            </div>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ol>
+                )}
+              </div>
+
+              {/* 3. Complete Notes & Clinical Notes History */}
+              <div className="space-y-3" data-testid="patient-complete-notes-section">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <StickyNote className="w-4 h-4 text-amber-600" />
+                    <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wider">
+                      Complete Notes &amp; Clinical Notes History ({filteredNotes.length}
+                      {noteFilter !== 'all' ? ` / ${completeNotes.length}` : ''})
+                    </h3>
+                  </div>
+                  <span className="text-[11px] text-slate-500">
+                    Newest first · IST (Asia/Kolkata)
+                  </span>
+                </div>
+
+                {/* Compact Note Category Filter */}
+                {completeNotes.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 no-print" role="group" aria-label="Filter notes by type">
+                    {(
+                      [
+                        { id: 'all', label: 'All Notes' },
+                        { id: 'staff', label: 'Sales / Front Desk / Admin' },
+                        { id: 'clinical', label: 'Clinical & Consultation' },
+                        { id: 'followup', label: 'Follow-Up' },
+                        { id: 'surgery', label: 'Surgery & Package' },
+                      ] as Array<{ id: NoteFilterCategory; label: string }>
+                    ).map((tab) => {
+                      const active = noteFilter === tab.id;
+                      return (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() => setNoteFilter(tab.id)}
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-semibold border transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-slate-900 text-white border-slate-900'
+                              : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {loading && completeNotes.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-4 text-center border border-dashed border-slate-200 rounded-lg">
+                    Loading notes and clinical remarks...
+                  </p>
+                ) : filteredNotes.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-4 text-center border border-dashed border-slate-200 rounded-lg">
+                    {completeNotes.length === 0
+                      ? 'No notes, clinical remarks, or follow-up notes recorded yet.'
+                      : 'No notes match the selected category filter.'}
+                  </p>
+                ) : (
+                  <div
+                    className="divide-y divide-slate-200 border border-slate-200 rounded-xl bg-white overflow-hidden"
+                    data-testid="patient-complete-notes-list"
+                  >
+                    {filteredNotes.map((noteItem) => {
+                      const ist = formatIstDateAndTimeParts(noteItem.createdAt);
+                      return (
+                        <div key={noteItem.id} className="p-3.5 space-y-2 text-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-semibold ${getNoteTypeBadgeClass(
+                                  noteItem.noteType
+                                )}`}
+                              >
+                                {noteItem.noteType}
+                              </span>
+                              <span className="inline-flex items-center gap-1 font-semibold text-slate-800">
+                                <User className="w-3 h-3 text-slate-400" />
+                                {noteItem.addedBy}
+                              </span>
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10.5px] font-medium">
+                                {noteItem.role}
+                              </span>
+                              {noteItem.hospitalName && (
+                                <span className="inline-flex items-center gap-1 text-[11px] text-slate-500">
+                                  <Building2 className="w-3 h-3 text-slate-400" />
+                                  {noteItem.hospitalName}
+                                </span>
+                              )}
+                            </div>
+                            <div className="inline-flex items-center gap-2 text-[11px] font-medium text-slate-600 tabular-nums">
+                              <span className="inline-flex items-center gap-1">
+                                <Calendar className="w-3 h-3 text-slate-400" />
+                                {ist.date}
+                              </span>
+                              <span aria-hidden="true" className="text-slate-300">|</span>
+                              <span className="inline-flex items-center gap-1">
+                                <Clock className="w-3 h-3 text-slate-400" />
+                                {ist.time}
+                              </span>
+                            </div>
+                          </div>
+                          <p className="text-xs sm:text-[13px] text-slate-800 whitespace-pre-wrap break-words leading-relaxed">
+                            {noteItem.noteContent}
+                          </p>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* 4. Visits & Treatment History (Appointments & Revisits) */}
+              <div className="space-y-3" data-testid="patient-visits-history-section">
+                <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wider">
+                  Appointments &amp; Revisits History ({patientApts.length})
                 </h3>
 
                 {loading && patientApts.length === 0 ? (
@@ -251,16 +554,16 @@ export const PatientHistoryModal: React.FC<PatientHistoryModalProps> = ({
                       return (
                         <div
                           key={apt.id}
-                          className="p-4 rounded-lg border border-slate-200 bg-white space-y-2.5 text-xs"
+                          className="p-4 rounded-xl border border-slate-200 bg-white space-y-2.5 text-xs"
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div>
                               <span className="font-semibold text-sm text-slate-900">
-                                {apt.department}
+                                {apt.chiefComplaint || apt.department || 'General Consultation'}
                               </span>
                               <span className="text-slate-500">
                                 {' · '}
-                                {apt.doctorName}
+                                {apt.doctorName || 'Doctor TBD'}
                                 {hosp ? ` · ${hosp.name}` : ''}
                               </span>
                             </div>
@@ -271,9 +574,11 @@ export const PatientHistoryModal: React.FC<PatientHistoryModalProps> = ({
                           </div>
 
                           <div className="text-slate-600 tabular-nums">
-                            Scheduled: <strong className="text-slate-800">{apt.appointmentDate}</strong> at{' '}
-                            <strong className="text-slate-800">{apt.appointmentTime}</strong>
-                            {' · '}Source: {apt.bookingSource}
+                            Scheduled:{' '}
+                            <strong className="text-slate-800">{apt.appointmentDate || '—'}</strong> at{' '}
+                            <strong className="text-slate-800">{apt.appointmentTime || '—'}</strong>
+                            {' · '}Department: {apt.department || '—'}
+                            {' · '}Source: {apt.bookingSource || '—'}
                             {' · '}Lead:{' '}
                             <strong
                               className={
@@ -286,79 +591,30 @@ export const PatientHistoryModal: React.FC<PatientHistoryModalProps> = ({
                             </strong>
                             {(apt.isRevisit || apt.status === 'Revisit') && (
                               <span className="text-cyan-700 font-semibold">
-                                {' · '}Old Patient Revisit
+                                {' · '}Revisit
                               </span>
                             )}
                             {apt.rescheduledFrom && (
                               <span className="text-indigo-700 font-medium">
-                                {' · '}Rescheduled from {apt.rescheduledFrom.date} {apt.rescheduledFrom.time}
+                                {' · '}Rescheduled from {apt.rescheduledFrom.date}{' '}
+                                {apt.rescheduledFrom.time}
                               </span>
                             )}
                           </div>
 
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-slate-100 text-slate-600">
                             <div>
-                              <span className="font-medium text-slate-800">Condition / Complaint:</span>{' '}
+                              <span className="font-medium text-slate-800">Treatment / Complaint:</span>{' '}
                               {apt.chiefComplaint || 'None'}
                             </div>
                             <div>
-                              <span className="font-medium text-slate-800">Clinical Remarks:</span>{' '}
-                              {apt.remarks || 'None'}
+                              <span className="font-medium text-slate-800">Booked By:</span>{' '}
+                              {apt.bookedBy || 'Staff'}
                             </div>
-                            {apt.sourceDetails && (
-                              <div>
-                                <span className="font-medium text-slate-800">
-                                  Source Name / Details:
-                                </span>{' '}
-                                {apt.sourceDetails}
-                              </div>
-                            )}
-                            {apt.occupation && (
-                              <div>
-                                <span className="font-medium text-slate-800">Occupation:</span>{' '}
-                                {apt.occupation}
-                              </div>
-                            )}
-                            {apt.hasInsurance && (
-                              <div>
-                                <span className="font-medium text-slate-800">Insurance:</span>{' '}
-                                {apt.hasInsurance === 'Yes'
-                                  ? `Yes · ${apt.insuranceCompany || 'Insured'}`
-                                  : 'No'}
-                              </div>
-                            )}
-                            {apt.confirmedBy && (
-                              <div>
-                                <span className="font-medium text-slate-800">Confirmation Log:</span>{' '}
-                                {apt.confirmedBy}
-                                {apt.confirmationTimestamp
-                                  ? ` · ${new Date(apt.confirmationTimestamp).toLocaleString()}`
-                                  : ''}
-                              </div>
-                            )}
-                            {apt.confirmationNotes && (
-                              <div>
-                                <span className="font-medium text-slate-800">Confirmation Note:</span>{' '}
-                                {apt.confirmationNotes}
-                              </div>
-                            )}
-                            {apt.notArrivedReason && (
-                              <div className="sm:col-span-2 text-rose-700">
-                                <span className="font-semibold">Not Arrived Note:</span>{' '}
-                                {apt.notArrivedReason}
-                                {apt.notArrivedUpdatedBy
-                                  ? ` (${apt.notArrivedUpdatedBy}${
-                                      apt.notArrivedAt
-                                        ? ` · ${new Date(apt.notArrivedAt).toLocaleString()}`
-                                        : ''
-                                    })`
-                                  : ''}
-                              </div>
-                            )}
-                            {apt.followUpDate && (
-                              <div>
-                                <span className="font-medium text-slate-800">Follow-up Date:</span>{' '}
-                                <span className="tabular-nums">{apt.followUpDate}</span>
+                            {apt.remarks && (
+                              <div className="sm:col-span-2">
+                                <span className="font-medium text-slate-800">Clinical Remarks:</span>{' '}
+                                {apt.remarks}
                               </div>
                             )}
                             {(apt.surgeryName || apt.surgeryDate) && (
@@ -378,7 +634,7 @@ export const PatientHistoryModal: React.FC<PatientHistoryModalProps> = ({
                               </div>
                             )}
                             {apt.packageRemarks && (
-                              <div>
+                              <div className="sm:col-span-2">
                                 <span className="font-medium text-slate-800">Package Remarks:</span>{' '}
                                 {apt.packageRemarks}
                               </div>
@@ -400,44 +656,13 @@ export const PatientHistoryModal: React.FC<PatientHistoryModalProps> = ({
                                 {apt.surgeryCancelledBy
                                   ? ` (${apt.surgeryCancelledBy}${
                                       apt.surgeryCancelledAt
-                                        ? ` · ${new Date(apt.surgeryCancelledAt).toLocaleString()}`
+                                        ? ` · ${formatPatientNoteDateTime(apt.surgeryCancelledAt)}`
                                         : ''
                                     })`
                                   : ''}
                               </div>
                             )}
                           </div>
-
-                          {apt.statusHistory && apt.statusHistory.length > 0 && (
-                            <div className="pt-2 border-t border-slate-100">
-                              <div className="text-[11px] font-semibold text-slate-500 mb-1.5">
-                                Status Transitions
-                              </div>
-                              <div className="space-y-1">
-                                {apt.statusHistory.map((h, i) => (
-                                  <div
-                                    key={i}
-                                    className="flex flex-wrap items-baseline justify-between gap-2 text-[11px] text-slate-600"
-                                  >
-                                    <span>
-                                      <strong className="text-slate-800">{h.status}</strong>
-                                      {h.confirmationStatus ? ` [${h.confirmationStatus}]` : ''}
-                                      {h.leadStatus === 'Closed' ? ' [Lead Closed]' : ''}
-                                      {h.packageAmount != null
-                                        ? ` (${formatCurrency(h.packageAmount)})`
-                                        : ''}
-                                      {h.cancellationReason ? ` [${h.cancellationReason}]` : ''} —{' '}
-                                      {h.remarks}{' '}
-                                      <span className="text-slate-400">({h.updatedBy})</span>
-                                    </span>
-                                    <span className="font-mono text-slate-400 tabular-nums">
-                                      {new Date(h.timestamp).toLocaleString()}
-                                    </span>
-                                  </div>
-                                ))}
-                              </div>
-                            </div>
-                          )}
                         </div>
                       );
                     })}
@@ -445,12 +670,12 @@ export const PatientHistoryModal: React.FC<PatientHistoryModalProps> = ({
                 )}
               </div>
 
-              {/* Follow-up History Section */}
+              {/* 5. Follow-up Records Section */}
               <div className="space-y-3" data-testid="patient-followup-history-section">
                 <div className="flex items-center gap-1.5">
-                  <CalendarClock className="w-3.5 h-3.5 text-blue-600" />
-                  <h3 className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
-                    Follow-up History ({patientFollowUps.length})
+                  <CalendarClock className="w-4 h-4 text-blue-600" />
+                  <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wider">
+                    Follow-Up Records ({patientFollowUps.length})
                   </h3>
                 </div>
 
@@ -466,7 +691,7 @@ export const PatientHistoryModal: React.FC<PatientHistoryModalProps> = ({
                       return (
                         <div
                           key={fu.id}
-                          className="p-4 rounded-lg border border-slate-200 bg-white space-y-2.5 text-xs"
+                          className="p-4 rounded-xl border border-slate-200 bg-white space-y-2.5 text-xs"
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex flex-wrap items-center gap-1.5">
@@ -508,7 +733,7 @@ export const PatientHistoryModal: React.FC<PatientHistoryModalProps> = ({
                           {fu.latestNote && (
                             <div className="p-2.5 rounded-md bg-slate-50 border border-slate-200/80 text-slate-800">
                               <span className="text-[10.5px] font-semibold uppercase tracking-wide text-slate-500 block mb-0.5">
-                                Latest Note
+                                Latest Follow-Up Note
                               </span>
                               {fu.latestNote}
                             </div>
@@ -536,7 +761,7 @@ export const PatientHistoryModal: React.FC<PatientHistoryModalProps> = ({
                           {notesChronological.length > 0 && (
                             <div className="pt-2 border-t border-slate-100 space-y-1.5">
                               <div className="text-[11px] font-semibold text-slate-500">
-                                Notes &amp; Reschedule History ({notesChronological.length})
+                                Follow-Up Log ({notesChronological.length})
                               </div>
                               <div className="space-y-1.5">
                                 {notesChronological.map((item) => (
@@ -572,6 +797,7 @@ export const PatientHistoryModal: React.FC<PatientHistoryModalProps> = ({
           )}
         </div>
 
+        {/* Footer */}
         <div className="no-print flex items-center justify-end px-5 sm:px-6 py-3.5 border-t border-slate-200 bg-slate-50/80 shrink-0">
           <button
             type="button"

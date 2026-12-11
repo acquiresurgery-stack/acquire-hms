@@ -84,16 +84,27 @@ export const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> =
   const touchedFieldsRef = useRef<Set<string>>(new Set());
 
   const initializedKeyRef = useRef<string>('');
+  const isRevisitArrival = Boolean(
+    appointment &&
+      (appointment.visitType === 'Revisit' ||
+        appointment.isRevisit ||
+        String(appointment.id || '').startsWith('apt-rev-'))
+  );
+  const revisitRefId = isRevisitArrival ? appointment?.revisitReferenceId || '' : '';
+  const [selectedHospitalId, setSelectedHospitalId] = useState<string>(
+    appointment?.hospitalId || selectedHospital?.id || hospitals[0]?.id || ''
+  );
 
   const targetHospital = useMemo(() => {
-    if (appointment?.hospitalId) {
+    const resolvedId = selectedHospitalId || appointment?.hospitalId || selectedHospital?.id || '';
+    if (resolvedId) {
       return (
-        hospitals.find((h) => h.id === appointment.hospitalId) ||
-        (selectedHospital?.id === appointment.hospitalId ? selectedHospital : null)
+        hospitals.find((h) => h.id === resolvedId) ||
+        (selectedHospital?.id === resolvedId ? selectedHospital : null)
       );
     }
     return selectedHospital || hospitals[0] || null;
-  }, [appointment?.hospitalId, hospitals, selectedHospital]);
+  }, [selectedHospitalId, appointment?.hospitalId, hospitals, selectedHospital]);
 
   useEffect(() => {
     if (!open || !targetHospital?.id) {
@@ -184,6 +195,9 @@ export const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> =
     setErrors({});
     setServerError('');
     setSubmitting(false);
+    setSelectedHospitalId(
+      appointment?.hospitalId || selectedHospital?.id || hospitals[0]?.id || ''
+    );
 
     if (appointment) {
       const localPatient = findLocalPatientByAptOrMobile(appointment);
@@ -212,9 +226,19 @@ export const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> =
         sourceDetails: Boolean(initial.sourceDetails),
       });
 
+      const isSyntheticRevisit = String(appointment.id || '').startsWith('apt-rev-');
+      const hydrateAppointmentId = isSyntheticRevisit
+        ? appointment.previousAppointmentId || ''
+        : appointment.id;
+
+      if (!hydrateAppointmentId) {
+        setHydrating(false);
+        return;
+      }
+
       let cancelled = false;
       setHydrating(true);
-      apiFetch(`/api/appointments/${encodeURIComponent(appointment.id)}`)
+      apiFetch(`/api/appointments/${encodeURIComponent(hydrateAppointmentId)}`)
         .then(async (res) => {
           if (!res.ok) return null;
           return (await res.json()) as {
@@ -310,7 +334,7 @@ export const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> =
   };
 
   const doctorOptions = useMemo(() => {
-    const hospId = effectiveAppointment?.hospitalId || targetHospital?.id;
+    const hospId = targetHospital?.id || effectiveAppointment?.hospitalId;
     const scoped = doctors.filter((d) => !hospId || d.hospitalId === hospId);
     const list = scoped.map((d) => ({
       value: d.name,
@@ -488,12 +512,13 @@ export const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> =
         method,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          hospitalId: effectiveAppointment?.hospitalId || targetHospital?.id,
+          hospitalId: targetHospital?.id || selectedHospitalId || effectiveAppointment?.hospitalId,
           appointmentId: effectiveAppointment?.id,
           name: fullName.trim(),
           patientName: fullName.trim(),
           caseNumber: cleanCaseNum,
           patientId: cleanCaseNum,
+          originalPatientId: effectiveAppointment?.patientId || cleanCaseNum,
           age: Number(form.age),
           gender: form.gender,
           mobile: form.mobile.trim(),
@@ -509,6 +534,14 @@ export const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> =
             form.hasInsurance === 'Yes' ? form.insuranceCompany.trim() : '',
           sourceDetails: form.sourceDetails.trim(),
           arrivalDate: getLocalIsoDate(),
+          ...(isRevisitArrival
+            ? {
+                isRevisit: true,
+                visitType: 'Revisit',
+                revisitReferenceId: revisitRefId || undefined,
+                previousAppointmentId: effectiveAppointment?.previousAppointmentId || undefined,
+              }
+            : {}),
           updatedBy,
         }),
       });
@@ -527,10 +560,24 @@ export const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> =
         return;
       }
 
+      let savedRevisitId = revisitRefId;
+      try {
+        const savedPayload = await res.json();
+        if (savedPayload?.revisitReferenceId) {
+          savedRevisitId = savedPayload.revisitReferenceId;
+        } else if (savedPayload?.appointment?.revisitReferenceId) {
+          savedRevisitId = savedPayload.appointment.revisitReferenceId;
+        }
+      } catch {
+        // ignore JSON parse failure on success
+      }
+
       onNotify(
         'success',
-        'Patient Registered & Arrived',
-        `${fullName.trim()} (${cleanCaseNum}) registration saved and status updated to Arrived.`
+        isRevisitArrival ? 'Revisit Registered & Arrived' : 'Patient Registered & Arrived',
+        isRevisitArrival && savedRevisitId
+          ? `${fullName.trim()} (${cleanCaseNum}) revisit ${savedRevisitId} saved and marked as Arrived.`
+          : `${fullName.trim()} (${cleanCaseNum}) registration saved and status updated to Arrived.`
       );
       await onSuccess();
       onClose();
@@ -564,17 +611,29 @@ export const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> =
         {/* Header */}
         <div className="flex items-start justify-between gap-3 px-5 sm:px-6 py-4 border-b border-slate-200 bg-white shrink-0">
           <div className="min-w-0">
-            <h2
-              id="patient-registration-modal-title"
-              className="text-base sm:text-lg font-bold text-slate-900"
-            >
-              Patient Registration {step === 2 ? '· Assign Case Number' : ''}
-            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2
+                id="patient-registration-modal-title"
+                className="text-base sm:text-lg font-bold text-slate-900"
+              >
+                {isRevisitArrival ? 'Revisit Patient Registration' : 'Patient Registration'}{' '}
+                {step === 2 ? '· Assign Case Number' : ''}
+              </h2>
+              {isRevisitArrival && (
+                <span
+                  data-testid="registration-revisit-id-badge"
+                  className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 font-mono"
+                >
+                  Revisit{revisitRefId ? ` · ${revisitRefId}` : ''}
+                </span>
+              )}
+            </div>
             <p className="text-xs text-slate-500 mt-0.5 tabular-nums break-words">
               {effectiveAppointment ? (
                 <>
                   {fullName || effectiveAppointment.patientName} ·{' '}
-                  <span className="font-mono">{caseNumber || effectiveAppointment.patientId}</span> ·{' '}
+                  <span className="font-mono">{caseNumber || effectiveAppointment.patientId}</span>
+                  {targetHospital?.name ? ` · ${targetHospital.name}` : ''} ·{' '}
                   {effectiveAppointment.appointmentDate} at {effectiveAppointment.appointmentTime}
                   {hydrating ? ' · Syncing booking details…' : ''}
                 </>
@@ -617,6 +676,34 @@ export const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> =
               )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {role === 'admin' && isRevisitArrival && hospitals.length > 0 && (
+                  <div className="sm:col-span-2">
+                    <label
+                      htmlFor="reg-hospital"
+                      className="block text-xs font-semibold text-slate-700 mb-1.5"
+                    >
+                      Hospital <span className="text-rose-600">*</span>
+                    </label>
+                    <select
+                      id="reg-hospital"
+                      value={selectedHospitalId}
+                      onChange={(e) => {
+                        setSelectedHospitalId(e.target.value);
+                        setServerError('');
+                      }}
+                      className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                    >
+                      {hospitals
+                        .filter((h) => h.status === 'active' || h.id === selectedHospitalId)
+                        .map((h) => (
+                          <option key={h.id} value={h.id}>
+                            {h.name}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                )}
+
                 {/* 1. Full Name */}
                 <div className="sm:col-span-2">
                   <label
@@ -955,12 +1042,20 @@ export const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> =
               )}
 
               <div className="p-4 rounded-xl bg-blue-50/70 border border-blue-200/80 space-y-1.5">
-                <div className="text-xs font-semibold text-blue-900">Patient Summary</div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-semibold text-blue-900">Patient Summary</div>
+                  {isRevisitArrival && revisitRefId && (
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold bg-emerald-100 text-emerald-800 font-mono">
+                      Revisit ID: {revisitRefId}
+                    </span>
+                  )}
+                </div>
                 <div className="text-sm font-bold text-slate-900">
                   {fullName} ({form.gender}, {form.age} yrs)
                 </div>
                 <div className="text-xs text-slate-600 font-mono tabular-nums">
                   Mobile: {form.mobile}
+                  {targetHospital?.name ? ` · Hospital: ${targetHospital.name}` : ''}
                 </div>
                 <div className="text-xs text-slate-600">
                   Condition: {form.condition} · Assigned Doctor: {form.assignedDoctor}

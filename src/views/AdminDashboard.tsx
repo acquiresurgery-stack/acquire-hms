@@ -74,6 +74,7 @@ import { SalesAppointmentsView } from './SalesAppointmentsView';
 import { SalesPendingFollowUpsView } from './SalesPendingFollowUpsView';
 import { SalesStageFollowUpView } from './SalesStageFollowUpView';
 import { SalesHospitalDirectoryView } from './SalesHospitalDirectoryView';
+import { SalesGlobalPatientDirectoryView } from './SalesGlobalPatientDirectoryView';
 import { DepartmentsManagementView } from './DepartmentsManagementView';
 
 interface AdminDashboardProps {
@@ -102,6 +103,8 @@ interface AdminDashboardProps {
   onEditAppointment?: (apt: Appointment) => void;
   onViewPatientHistory: (patient: Patient | null) => void;
   onViewRegistryDetails: (patient: Patient | null, appointment: Appointment | null) => void;
+  onViewGlobalDirectoryDetails?: (patient: Patient, appointment: Appointment | null) => void;
+  onViewGlobalDirectoryHistory?: (patient: Patient) => void;
   onEditRegistryRecord?: (
     mode: 'appointment' | 'patient',
     patient: Patient | null,
@@ -125,6 +128,7 @@ interface AdminDashboardProps {
   onAddStageFollowUpNote?: (apt: Appointment, linkedFollowUp: FollowUpRecord | null) => void;
   onOpenNextStageStatusModal?: (apt: Appointment) => void;
   onRevisitArrived?: (row: MasterAdminPatientRow) => void;
+  onScheduleRevisitBooking?: (patient: Patient | null, sourceApt?: Appointment | null) => void;
   onAddPatientNote?: (payload: {
     appointment?: Appointment | null;
     patient?: Patient | null;
@@ -159,6 +163,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onEditAppointment,
   onViewPatientHistory,
   onViewRegistryDetails,
+  onViewGlobalDirectoryDetails,
+  onViewGlobalDirectoryHistory,
   onEditRegistryRecord,
   registryRefreshKey = 0,
   onQuickArrival,
@@ -178,6 +184,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onAddStageFollowUpNote,
   onOpenNextStageStatusModal,
   onRevisitArrived,
+  onScheduleRevisitBooking,
   onAddPatientNote,
   reportsTriggerKey = 0,
 }) => {
@@ -929,6 +936,39 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             ? (pat, apt) => onAddPatientNote({ patient: pat, appointment: apt })
             : undefined
         }
+      />
+    );
+  }
+
+  if (activeTab === 'global-patient-directory') {
+    return (
+      <SalesGlobalPatientDirectoryView
+        hospitals={hospitals}
+        loading={loading}
+        refreshVersion={registryRefreshKey}
+        onRevisitArrived={(row) => {
+          onRevisitArrived?.(row);
+        }}
+        onRevisitSchedule={(pat, apt) => {
+          if (onScheduleRevisitBooking) {
+            onScheduleRevisitBooking(pat, apt);
+          } else {
+            onScheduleRevisit?.(pat, apt);
+          }
+        }}
+        onUpdateStage={(apt) => {
+          onOpenStatusModal(apt);
+        }}
+        onViewHistory={(pat) => {
+          if (onViewGlobalDirectoryHistory) {
+            onViewGlobalDirectoryHistory(pat);
+          } else {
+            onViewPatientHistory(pat);
+          }
+        }}
+        onAddNote={(pat, apt) => {
+          onAddPatientNote?.({ patient: pat, appointment: apt });
+        }}
       />
     );
   }

@@ -3671,6 +3671,10 @@ function mapSupabaseAppointmentRow(row: any): any {
     leadClosedBy: row.lead_closed_by ?? row.leadClosedBy ?? '',
     isRevisit: row.is_revisit ?? row.isRevisit ?? false,
     visitType: row.visit_type ?? row.visitType ?? (row.is_revisit ? 'Revisit' : 'New'),
+    revisitReferenceId:
+      row.revisit_reference_id ??
+      row.revisitReferenceId ??
+      (String(row.remarks || '').match(/\b(REV-[A-Z0-9-]{3,20})\b/i)?.[1] || undefined),
     previousAppointmentId: row.previous_appointment_id ?? row.previousAppointmentId ?? undefined,
     occupation: row.occupation ?? '',
     hasInsurance: row.has_insurance ?? row.hasInsurance ?? undefined,
@@ -3723,7 +3727,10 @@ async function syncPatientToSupabase(patient: any, reqHeaders?: any): Promise<{ 
       normVariants.add(`+${digitsOnly}`);
     }
 
-    // Check if patient already exists in hms_patients by mobile or mobile_normalized to avoid unique constraint violations
+    // Check if patient already exists in hms_patients by mobile, mobile_normalized, or id
+    // (Use explicit insert vs update instead of upsert so Postgres RLS policies that allow
+    // INSERT and UPDATE independently do not reject brand-new rows with 42501.)
+    let existsInSupabase = false;
     if (normVariants.size > 0) {
       const variantList = Array.from(normVariants);
       const { data: existingByMob } = await client
@@ -3746,8 +3753,24 @@ async function syncPatientToSupabase(patient: any, reqHeaders?: any): Promise<{ 
 
       if (matchedRow?.id) {
         patId = matchedRow.id;
+        existsInSupabase = true;
         if (!patient.patientId && matchedRow.patient_code) {
           patient.patientId = matchedRow.patient_code;
+        }
+      }
+    }
+
+    if (!existsInSupabase && patId) {
+      const { data: existingById } = await client
+        .schema('public')
+        .from('hms_patients')
+        .select('id, patient_code')
+        .eq('id', patId)
+        .limit(1);
+      if (Array.isArray(existingById) && existingById[0]?.id) {
+        existsInSupabase = true;
+        if (!patient.patientId && existingById[0].patient_code) {
+          patient.patientId = existingById[0].patient_code;
         }
       }
     }
@@ -3821,10 +3844,19 @@ async function syncPatientToSupabase(patient: any, reqHeaders?: any): Promise<{ 
     let handledDuplicateMobile = false;
 
     for (let attempt = 0; attempt < 25; attempt++) {
-      res = await client
-        .schema('public')
-        .from('hms_patients')
-        .upsert(currentPayload, { onConflict: 'id' });
+      if (existsInSupabase) {
+        const { id: _omitId, ...updatePayload } = currentPayload;
+        res = await client
+          .schema('public')
+          .from('hms_patients')
+          .update(updatePayload)
+          .eq('id', patId);
+      } else {
+        res = await client
+          .schema('public')
+          .from('hms_patients')
+          .insert(currentPayload);
+      }
 
       if (!res.error) break;
       if (isMissingSupabaseTableError(res.error)) {
@@ -3864,27 +3896,39 @@ async function syncPatientToSupabase(patient: any, reqHeaders?: any): Promise<{ 
         continue;
       }
 
-      // Handle duplicate mobile_normalized fallback cleanly
-      if (!handledDuplicateMobile && String(res.error.code || '') === '23505' && normVariants.size > 0) {
+      // Handle duplicate primary key or mobile_normalized race condition by switching to update
+      if (!handledDuplicateMobile && String(res.error.code || '') === '23505') {
         handledDuplicateMobile = true;
-        const { data: conflictRows } = await client
-          .schema('public')
-          .from('hms_patients')
-          .select('id')
-          .in('mobile_normalized', Array.from(normVariants))
-          .limit(1);
-        if (Array.isArray(conflictRows) && conflictRows[0]?.id) {
-          patId = conflictRows[0].id;
+        let conflictId: string | null = null;
+        if (!existsInSupabase && patId) {
+          const { data: idRows } = await client
+            .schema('public')
+            .from('hms_patients')
+            .select('id')
+            .eq('id', patId)
+            .limit(1);
+          if (Array.isArray(idRows) && idRows[0]?.id) {
+            conflictId = idRows[0].id;
+          }
+        }
+        if (!conflictId && normVariants.size > 0) {
+          const { data: conflictRows } = await client
+            .schema('public')
+            .from('hms_patients')
+            .select('id')
+            .in('mobile_normalized', Array.from(normVariants))
+            .limit(1);
+          if (Array.isArray(conflictRows) && conflictRows[0]?.id) {
+            conflictId = conflictRows[0].id;
+          }
+        }
+        if (conflictId) {
+          patId = conflictId;
           patient.id = patId;
           currentPayload = { ...currentPayload, id: patId };
           delete currentPayload.booked_by_user_id;
           delete currentPayload.original_booked_by_user_id;
-          res = await client
-            .schema('public')
-            .from('hms_patients')
-            .update(currentPayload)
-            .eq('id', patId);
-          if (!res.error) break;
+          existsInSupabase = true;
           continue;
         }
       }
@@ -4086,11 +4130,36 @@ async function upsertAppointmentWithAdaptiveFallback(
   let legacyStatusTried = false;
   let unparsedColumnStripped = false;
 
+  let rlsInsertUpdateFallbackTried = false;
+
   for (let attempt = 0; attempt < 35; attempt++) {
-    const res = await client
+    let res = await client
       .schema('public')
       .from(tableName)
       .upsert(payload, { onConflict: 'id' });
+
+    if (res.error && String(res.error.code || '') === '42501' && !rlsInsertUpdateFallbackTried && payload.id) {
+      rlsInsertUpdateFallbackTried = true;
+      const { data: existingRow } = await client
+        .schema('public')
+        .from(tableName)
+        .select('id')
+        .eq('id', payload.id)
+        .limit(1);
+      if (Array.isArray(existingRow) && existingRow[0]?.id) {
+        const { id: _omitId, ...updateFields } = payload;
+        res = await client
+          .schema('public')
+          .from(tableName)
+          .update(updateFields)
+          .eq('id', payload.id);
+      } else {
+        res = await client
+          .schema('public')
+          .from(tableName)
+          .insert(payload);
+      }
+    }
 
     if (!res.error) {
       return { error: null };
@@ -4249,7 +4318,8 @@ async function upsertAppointmentWithAdaptiveFallback(
 
 async function syncAppointmentToSupabase(apt: any, reqHeaders?: any): Promise<{ error: any | null }> {
   await ensureAuthenticatedSupabaseServerClient(reqHeaders);
-  const { dataClient, adminClient } = resolveSupabaseTargetClients(reqHeaders);
+  const { dataClient, adminClient, hasCustomUrlHeader } = resolveSupabaseTargetClients(reqHeaders);
+  const hasServiceRoleClient = Boolean(hasSupabaseServiceKey() && !hasCustomUrlHeader);
   const client = adminClient || dataClient;
   if (!client || !apt) return { error: null };
 
@@ -4528,7 +4598,7 @@ async function syncAppointmentToSupabase(apt: any, reqHeaders?: any): Promise<{ 
       if (himasSyncRes.error) {
         const msg = String(himasSyncRes.error.message || '');
         const code = String(himasSyncRes.error.code || '');
-        const isMirrorRlsOnly = code === '42501' && !adminClient && !hmsHardError;
+        const isMirrorRlsOnly = code === '42501' && !hasServiceRoleClient && !hmsHardError;
         if (isMirrorRlsOnly) {
           console.warn(`Skipped mirror sync to himas_appointments (RLS policy without service role): ${msg}`);
         } else {
@@ -4541,7 +4611,10 @@ async function syncAppointmentToSupabase(apt: any, reqHeaders?: any): Promise<{ 
     }
 
     const isHmsRlsOnly =
-      hmsHardError && String(hmsHardError.code || '') === '42501' && !adminClient && !himasHardError;
+      hmsHardError &&
+      String(hmsHardError.code || '') === '42501' &&
+      !hasServiceRoleClient &&
+      !himasHardError;
     if (hmsHardError && !isHmsRlsOnly) {
       return { error: hmsHardError };
     }
@@ -5177,7 +5250,74 @@ function sortServerPatientNotesNewestFirst(notes: any[]): any[] {
   });
 }
 
+const SERVER_KNOWN_NOTE_TYPES: Record<string, string> = {
+  'sales note': 'Sales Note',
+  'front desk note': 'Front Desk Note',
+  'hospital admin note': 'Hospital Admin Note',
+  'admin note': 'Admin Note',
+  'clinical note': 'Clinical Note',
+  'consultation remark': 'Consultation Remark',
+  'follow-up note': 'Follow-Up Note',
+  'followup note': 'Follow-Up Note',
+  'surgery & package remark': 'Surgery & Package Remark',
+  'surgery and package remark': 'Surgery & Package Remark',
+  'package remark': 'Surgery & Package Remark',
+  'surgery remark': 'Surgery & Package Remark',
+  'staff note': 'Staff Note',
+};
+
+function getServerDefaultNoteTypeForRole(role: unknown): string {
+  const clean = String(role || '').trim().toLowerCase();
+  if (clean === 'sales' || clean.includes('sales')) return 'Sales Note';
+  if (clean === 'front_desk' || clean === 'frontdesk' || clean.includes('front')) return 'Front Desk Note';
+  if (clean === 'hospital_admin' || clean === 'hospital admin') return 'Hospital Admin Note';
+  if (clean === 'admin' || clean === 'super admin' || clean === 'master admin') return 'Admin Note';
+  return 'Staff Note';
+}
+
+function parseServerNoteTypeAndContent(
+  rawNote: unknown,
+  role?: unknown,
+  explicitType?: unknown
+): { noteType: string; content: string } {
+  const raw = String(rawNote || '').trim();
+  const match = raw.match(/^\[([^\]]{2,40})\]\s*([\s\S]*)$/);
+  if (match) {
+    const tagKey = match[1].trim().toLowerCase();
+    const mapped = SERVER_KNOWN_NOTE_TYPES[tagKey];
+    if (mapped) {
+      return {
+        noteType: mapped,
+        content: match[2].trim() || raw,
+      };
+    }
+  }
+  const explicitKey = String(explicitType || '').trim().toLowerCase();
+  const mappedExplicit = explicitKey ? SERVER_KNOWN_NOTE_TYPES[explicitKey] : undefined;
+  return {
+    noteType: mappedExplicit || getServerDefaultNoteTypeForRole(role),
+    content: raw,
+  };
+}
+
+function encodeServerNoteForStorage(noteText: string, noteType?: unknown, role?: unknown): string {
+  const parsed = parseServerNoteTypeAndContent(noteText, role, noteType);
+  const cleanBody = parsed.content.trim();
+  if (!cleanBody) return '';
+  const defaultType = getServerDefaultNoteTypeForRole(role);
+  if (parsed.noteType && parsed.noteType !== defaultType) {
+    return `[${parsed.noteType}] ${cleanBody}`;
+  }
+  return cleanBody;
+}
+
 function mapSupabasePatientNoteRow(row: any) {
+  const rawRole = String(row.created_by_role ?? row.createdByRole ?? '');
+  const parsed = parseServerNoteTypeAndContent(
+    row.note ?? '',
+    rawRole,
+    row.note_type ?? row.noteType
+  );
   return {
     id: String(row.id || ''),
     patientId: String(row.patient_id ?? row.patientId ?? ''),
@@ -5187,11 +5327,12 @@ function mapSupabasePatientNoteRow(row: any) {
     patientName: String(row.patient_name ?? row.patientName ?? ''),
     patientMobile: String(row.patient_mobile ?? row.patientMobile ?? ''),
     hospitalId: String(row.hospital_id ?? row.hospitalId ?? ''),
-    note: String(row.note ?? ''),
+    note: parsed.content,
+    noteType: parsed.noteType,
     createdAt: String(row.created_at ?? row.createdAt ?? ''),
     createdByUserId: String(row.created_by_user_id ?? row.createdByUserId ?? ''),
     createdByName: String(row.created_by_name ?? row.createdByName ?? 'Staff'),
-    createdByRole: String(row.created_by_role ?? row.createdByRole ?? ''),
+    createdByRole: rawRole,
   };
 }
 
@@ -5215,6 +5356,12 @@ async function syncPatientNoteToSupabase(
     const cleanAptId = rawAptId.startsWith('apt-') ? rawAptId.slice(4) : rawAptId;
     const validAptId = isValidUuid(cleanAptId) ? cleanAptId : (isValidUuid(rawAptId) ? rawAptId : null);
 
+    const encodedNote = encodeServerNoteForStorage(
+      String(record.note || ''),
+      record.noteType,
+      record.createdByRole
+    );
+
     // Omit created_at so PostgreSQL DEFAULT now() assigns the authoritative database timestamp
     const basePayload: any = {
       id: validId,
@@ -5224,7 +5371,7 @@ async function syncPatientNoteToSupabase(
       patient_name: String(record.patientName || 'Patient'),
       patient_mobile: String(record.patientMobile || ''),
       hospital_id: validHospId,
-      note: String(record.note || ''),
+      note: encodedNote || String(record.note || ''),
       created_by_user_id: String(record.createdByUserId || ''),
       created_by_name: String(record.createdByName || 'Staff'),
       created_by_role: String(record.createdByRole || ''),
@@ -5336,6 +5483,7 @@ async function loadMergedPatientNotes(reqHeaders?: any): Promise<any[]> {
 async function createAndSyncPatientNoteRecord(params: {
   user: StoredUser;
   noteText: string;
+  noteType?: string;
   patientId: string;
   caseNumber?: string;
   patientRecordId?: string;
@@ -5345,7 +5493,9 @@ async function createAndSyncPatientNoteRecord(params: {
   hospitalId?: string;
   reqHeaders?: any;
 }): Promise<{ note: any; deduplicated: boolean; error: any | null }> {
-  const cleanNote = String(params.noteText || '').trim();
+  const parsed = parseServerNoteTypeAndContent(params.noteText, params.user.role, params.noteType);
+  const cleanNote = parsed.content;
+  const resolvedNoteType = parsed.noteType;
   const notesList = Array.isArray((db as any).patientNotes)
     ? ((db as any).patientNotes as any[])
     : ((db as any).patientNotes = []);
@@ -5383,6 +5533,7 @@ async function createAndSyncPatientNoteRecord(params: {
     patientMobile: String(params.patientMobile || '').trim(),
     hospitalId: String(params.hospitalId || '').trim(),
     note: cleanNote,
+    noteType: resolvedNoteType,
     createdAt: new Date().toISOString(),
     createdByUserId: params.user.id,
     createdByName: params.user.name,
@@ -7340,11 +7491,15 @@ app.get('/api/patients/:patientId/details', requireAuth, async (req: Authenticat
   const user = req.authUser!;
   const { patientId } = req.params;
   const cleanId = decodeURIComponent(String(patientId || '')).trim();
-  const [allPatients, allApts, allFollowUps] = await Promise.all([
+  const [allPatients, allApts, allFollowUps, allNotes] = await Promise.all([
     loadMergedPatients(req.headers),
     loadMergedAppointments(req.headers),
     loadMergedFollowUps(req.headers),
+    loadMergedPatientNotes(req.headers),
   ]);
+
+  // Global read-only visibility across all hospitals for Admin and Sales (write/edit still strictly ownership-gated)
+  const isGlobalViewer = user.role === 'admin' || user.role === 'sales';
 
   const patient = allPatients.find(
     (p) => p.patientId === cleanId || p.id === cleanId || p.caseNumber === cleanId
@@ -7358,11 +7513,10 @@ app.get('/api/patients/:patientId/details', requireAuth, async (req: Authenticat
     if (isHospitalScopedRole(user.role) && fallbackApt.hospitalId !== user.hospitalId) {
       return res.status(403).json({ error: 'Cannot view patient details from another hospital.' });
     }
-    if (user.role === 'sales' && !isAppointmentOwnedBySalesUser(fallbackApt, user)) {
-      return res.status(403).json({ error: 'Access denied for viewing this patient record.' });
-    }
     const related = allApts.filter(
-      (a) => a.patientId === fallbackApt.patientId && canUserAccessAppointment(user, a)
+      (a) =>
+        a.patientId === fallbackApt.patientId &&
+        (isGlobalViewer || canUserAccessAppointment(user, a))
     );
     const relatedFollowUps = allFollowUps.filter(
       (fu) =>
@@ -7370,7 +7524,16 @@ app.get('/api/patients/:patientId/details', requireAuth, async (req: Authenticat
           (fallbackApt.patientMobile &&
             String(fu.patientMobile || '').replace(/\D/g, '').slice(-10) ===
               String(fallbackApt.patientMobile || '').replace(/\D/g, '').slice(-10))) &&
-        canUserAccessFollowUpRecord(user, fu)
+        (isGlobalViewer || canUserAccessFollowUpRecord(user, fu))
+    );
+    const relatedNotes = collectUnifiedPatientNotes(
+      allNotes,
+      {
+        patientId: fallbackApt.patientId || '',
+        patientMobile: fallbackApt.patientMobile || '',
+        appointmentId: fallbackApt.id || '',
+      },
+      fallbackApt.patientName
     );
     return res.json({
       patient: {
@@ -7394,12 +7557,13 @@ app.get('/api/patients/:patientId/details', requireAuth, async (req: Authenticat
       },
       appointments: related,
       followUps: relatedFollowUps,
+      patientNotes: relatedNotes,
       canEdit: canUserEditAppointment(user, fallbackApt),
       canEditAppointmentIds: related.filter((a) => canUserEditAppointment(user, a)).map((a) => a.id),
     });
   }
 
-  if (!canUserAccessPatientRecord(user, patient)) {
+  if (!isGlobalViewer && !canUserAccessPatientRecord(user, patient)) {
     return res.status(403).json({
       error: isHospitalScopedRole(user.role)
         ? 'Cannot view patient details belonging to another hospital.'
@@ -7414,7 +7578,7 @@ app.get('/api/patients/:patientId/details', requireAuth, async (req: Authenticat
       (patient.patientId && a.patientId === patient.patientId) ||
       (normMob && String(a.patientMobile || '').trim().toLowerCase() === normMob);
     if (!matchesPat) return false;
-    return canUserAccessAppointment(user, a);
+    return isGlobalViewer || canUserAccessAppointment(user, a);
   });
 
   const linkedFollowUps = allFollowUps
@@ -7425,16 +7589,29 @@ app.get('/api/patients/:patientId/details', requireAuth, async (req: Authenticat
         (patient.id && fu.patientRecordId === patient.id) ||
         (normMobDigits && fuDigits && fuDigits === normMobDigits);
       if (!matchesPat) return false;
-      return canUserAccessFollowUpRecord(user, fu);
+      return isGlobalViewer || canUserAccessFollowUpRecord(user, fu);
     })
     .sort((a, b) =>
       String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || ''))
     );
 
+  const linkedNotes = collectUnifiedPatientNotes(
+    allNotes,
+    {
+      patientId: patient.patientId || '',
+      caseNumber: patient.caseNumber || '',
+      patientRecordId: patient.id || '',
+      patientMobile: patient.mobile || '',
+      appointmentId: linkedApts[0]?.id || '',
+    },
+    patient.name
+  );
+
   res.json({
     patient,
     appointments: linkedApts,
     followUps: linkedFollowUps,
+    patientNotes: linkedNotes,
     canEdit: canUserEditPatientRecord(user, patient, linkedApts),
     canEditAppointmentIds: linkedApts.filter((a) => canUserEditAppointment(user, a)).map((a) => a.id),
   });
@@ -7680,11 +7857,14 @@ app.post('/api/patients/direct-register', requireAuth, requireRoles(['hospital_a
   if (existingApt) {
     const statusHistory = Array.isArray(existingApt.statusHistory) ? [...existingApt.statusHistory] : [];
     statusHistory.push({
+      previousStatus: existingApt.status || 'Scheduled',
       status: 'Arrived',
       confirmationStatus: existingApt.confirmationStatus || 'Pending Confirmation',
       actionType: 'registration_arrival',
       timestamp: now,
       updatedBy: staffName,
+      updatedByRole: user.role,
+      updatedByUserId: user.id,
       remarks: 'Patient registered at reception and marked as Arrived.',
     });
     const preservedOriginalCreator =
@@ -7772,10 +7952,13 @@ app.post('/api/patients/direct-register', requireAuth, requireRoles(['hospital_a
       surgeonName: '',
       statusHistory: [
         {
+          previousStatus: 'Walk-in Registration',
           status: 'Arrived',
           actionType: 'registration_arrival',
           timestamp: now,
           updatedBy: staffName,
+          updatedByRole: user.role,
+          updatedByUserId: user.id,
           remarks: 'Patient registered at reception and marked as Arrived.',
         },
       ],
@@ -7842,7 +8025,8 @@ app.get('/api/appointments/:id', requireAuth, async (req: AuthenticatedRequest, 
   ]);
   const appointment = allAppointments.find(a => a.id === id);
   if (!appointment) return res.status(404).json({ error: 'Appointment not found' });
-  if (!canUserAccessAppointment(user, appointment)) {
+  const canReadGlobal = user.role === 'admin' || user.role === 'sales';
+  if (!canReadGlobal && !canUserAccessAppointment(user, appointment)) {
     return res.status(403).json({ error: 'Access denied for this appointment record.' });
   }
 
@@ -7856,7 +8040,11 @@ app.get('/api/appointments/:id', requireAuth, async (req: AuthenticatedRequest, 
       : undefined) ||
     null;
 
-  res.json({ appointment, patient });
+  res.json({
+    appointment,
+    patient,
+    canEdit: canUserEditAppointment(user, appointment),
+  });
 });
 
 app.post('/api/appointments', requireAuth, requireRoles(['sales', 'hospital_admin', 'front_desk']), async (req: AuthenticatedRequest, res) => {
@@ -7913,11 +8101,16 @@ app.post('/api/appointments', requireAuth, requireRoles(['sales', 'hospital_admi
     });
   }
 
-  let patientId = req.body.patientId;
+  const isRevisitBooking =
+    req.body.isRevisit === true ||
+    String(req.body.visitType || '').trim().toLowerCase() === 'revisit';
+
+  let patientId = String(req.body.patientId || '').trim();
   const reqMobileNorm = String(req.body.patientMobile || '').trim().toLowerCase();
   let patient: any = patients.find(
     (p: any) =>
-      (patientId && (p.id === patientId || p.patientId === patientId)) ||
+      (patientId &&
+        (p.id === patientId || p.patientId === patientId || p.caseNumber === patientId)) ||
       (reqMobileNorm && String(p.mobile || '').trim().toLowerCase() === reqMobileNorm)
   );
   let isNewPatient = false;
@@ -7931,7 +8124,7 @@ app.post('/api/appointments', requireAuth, requireRoles(['sales', 'hospital_admi
         : null;
     patient = {
       id: crypto.randomUUID(),
-      patientId: 'PID-' + Math.floor(1000 + Math.random() * 9000),
+      patientId: patientId || ('PID-' + Math.floor(1000 + Math.random() * 9000)),
       name: req.body.patientName,
       mobile: req.body.patientMobile,
       age: parsedAge !== null && !Number.isNaN(parsedAge) ? parsedAge : (null as unknown as number),
@@ -7963,7 +8156,14 @@ app.post('/api/appointments', requireAuth, requireRoles(['sales', 'hospital_admi
     return res.status(400).json({ error: 'Final Surgery Amount is required after surgery completion.' });
   }
 
-  const targetDate = String(req.body.appointmentDate || new Date().toISOString().split('T')[0]).trim();
+  const rawRequestedDate = String(req.body.appointmentDate || '').trim();
+  if (isRevisitBooking && !rawRequestedDate) {
+    return res.status(400).json({ error: 'Appointment date is required.' });
+  }
+  const targetDate = rawRequestedDate || new Date().toISOString().split('T')[0];
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(targetDate)) {
+    return res.status(400).json({ error: 'Appointment date must be a valid YYYY-MM-DD date.' });
+  }
   const targetTime = String(req.body.appointmentTime || '').trim();
   if (!targetTime) {
     return res.status(400).json({ error: 'Appointment time slot is required.' });
@@ -8035,12 +8235,21 @@ app.post('/api/appointments', requireAuth, requireRoles(['sales', 'hospital_admi
   const matchedBookingTreatment = resolveServerHospitalTreatmentMatch(targetHospital, cleanComplaint);
   const resolvedBookingTreatmentCost = matchedBookingTreatment?.surgeryCost ?? null;
 
+  const priorPatientApt = existingAppointments.find(
+    (a: any) =>
+      (patient.patientId && a.patientId === patient.patientId) ||
+      (reqMobileNorm && String(a.patientMobile || '').trim().toLowerCase() === reqMobileNorm)
+  );
+  const resolvedPreviousAppointmentId = isRevisitBooking
+    ? String(req.body.previousAppointmentId || priorPatientApt?.id || '').trim() || undefined
+    : undefined;
+
   const newApt = {
     id: crypto.randomUUID(),
     hospitalId: cleanHospitalId,
     patientId: patient.patientId,
-    patientName: patient.name,
-    patientMobile: patient.mobile,
+    patientName: String(req.body.patientName || patient.name || '').trim() || patient.name,
+    patientMobile: String(req.body.patientMobile || patient.mobile || '').trim() || patient.mobile,
     age: patient.age,
     gender: patient.gender,
     department: req.body.department || (matchedDoctor ? matchedDoctor.department : 'General Medicine'),
@@ -8050,6 +8259,9 @@ app.post('/api/appointments', requireAuth, requireRoles(['sales', 'hospital_admi
     bookingSource: req.body.bookingSource || 'Others',
     sourceDetails: req.body.sourceDetails || req.body.remarks || '',
     status: initialStatus,
+    isRevisit: isRevisitBooking,
+    visitType: isRevisitBooking ? ('Revisit' as const) : ('New' as const),
+    ...(resolvedPreviousAppointmentId ? { previousAppointmentId: resolvedPreviousAppointmentId } : {}),
     confirmationStatus: req.body.confirmationStatus || 'Pending Confirmation',
     confirmationTimestamp: req.body.confirmationTimestamp || '',
     confirmedBy: req.body.confirmedBy || '',
@@ -8080,8 +8292,12 @@ app.post('/api/appointments', requireAuth, requireRoles(['sales', 'hospital_admi
     bookedBy: bookingCreator,
     bookedByUserId: user.id,
     bookedByRole: bookingCreatorRole,
-    originalBookedBy: bookingCreator,
-    originalBookedByUserId: user.id,
+    originalBookedBy: isRevisitBooking
+      ? patient.originalBookedBy || priorPatientApt?.originalBookedBy || bookingCreator
+      : bookingCreator,
+    originalBookedByUserId: isRevisitBooking
+      ? patient.originalBookedByUserId || priorPatientApt?.originalBookedByUserId || user.id
+      : user.id,
     bookingDate: req.body.bookingDate || nowIso.split('T')[0],
     ...(user.role === 'sales'
       ? { salespersonName: user.name }
@@ -8091,12 +8307,19 @@ app.post('/api/appointments', requireAuth, requireRoles(['sales', 'hospital_admi
     ...(req.body.acquireOpdMemberName ? { acquireOpdMemberName: String(req.body.acquireOpdMemberName).trim() } : {}),
     statusHistory: [
       {
+        previousStatus: isRevisitBooking ? 'New Revisit' : 'New Booking',
         status: initialStatus,
         confirmationStatus: req.body.confirmationStatus || 'Pending Confirmation',
-        actionType: 'booking',
+        actionType: isRevisitBooking ? 'revisit' : 'booking',
         timestamp: nowIso,
         updatedBy: bookingCreator,
-        remarks: req.body.remarks || 'Appointment booked successfully.'
+        updatedByRole: user.role,
+        updatedByUserId: user.id,
+        remarks:
+          req.body.remarks ||
+          (isRevisitBooking
+            ? 'Revisit appointment scheduled successfully.'
+            : 'Appointment booked successfully.')
       }
     ],
     createdAt: nowIso
@@ -8150,11 +8373,14 @@ app.put('/api/appointments/:id/confirmation', requireAuth, async (req: Authentic
   const updatedBy = user.name || req.body.updatedBy || 'Hospital Staff';
   const statusHistory = Array.isArray(current.statusHistory) ? [...current.statusHistory] : [];
   statusHistory.push({
+    previousStatus: current.status || 'Scheduled',
     status: current.status,
     confirmationStatus,
     actionType: 'confirmation',
     timestamp: now,
     updatedBy,
+    updatedByRole: user.role,
+    updatedByUserId: user.id,
     remarks:
       confirmationStatus === 'Confirmed'
         ? notes || 'Patient confirmed attendance for today’s appointment.'
@@ -8227,13 +8453,16 @@ app.put('/api/appointments/:id/reschedule', requireAuth, async (req: Authenticat
   const prevTime = current.appointmentTime;
   const historyRemark = `Rescheduled from ${prevDate} ${prevTime} to ${nextDate} ${nextTime}${reason ? ` — ${reason}` : ''}`;
 
-  const statusHistory = current.statusHistory || [];
+  const statusHistory = Array.isArray(current.statusHistory) ? [...current.statusHistory] : [];
   statusHistory.push({
+    previousStatus: current.status || 'Scheduled',
     status: 'Scheduled',
     confirmationStatus: 'Rescheduled',
     actionType: 'reschedule',
     timestamp: now,
     updatedBy,
+    updatedByRole: user.role,
+    updatedByUserId: user.id,
     remarks: historyRemark
   });
 
@@ -8319,13 +8548,16 @@ app.put('/api/appointments/:id/arrival', requireAuth, async (req: AuthenticatedR
       ? remarks || 'Patient arrived at hospital reception and checked in.'
       : remarks;
 
-  const statusHistory = current.statusHistory || [];
+  const statusHistory = Array.isArray(current.statusHistory) ? [...current.statusHistory] : [];
   statusHistory.push({
+    previousStatus: current.status || 'Scheduled',
     status: nextStatus,
     confirmationStatus: current.confirmationStatus || 'Pending Confirmation',
     actionType: 'arrival',
     timestamp: now,
     updatedBy,
+    updatedByRole: user.role,
+    updatedByUserId: user.id,
     remarks: finalRemarks
   });
 
@@ -8367,9 +8599,21 @@ app.put('/api/appointments/:id/arrival', requireAuth, async (req: AuthenticatedR
   res.json(updatedArrivalApt);
 });
 
-app.put('/api/appointments/:id/register-arrival', requireAuth, requireRoles(['hospital_admin', 'front_desk']), async (req: AuthenticatedRequest, res) => {
+app.put('/api/appointments/:id/register-arrival', requireAuth, requireRoles(['hospital_admin', 'front_desk', 'sales']), async (req: AuthenticatedRequest, res) => {
   const user = req.authUser!;
   const { id } = req.params;
+  const isSyntheticRevisitId = String(id || '').startsWith('apt-rev-');
+  const isRevisitRequest =
+    isSyntheticRevisitId ||
+    req.body?.isRevisit === true ||
+    String(req.body?.visitType || '').trim().toLowerCase() === 'revisit';
+
+  if (user.role === 'sales' && !isRevisitRequest) {
+    return res.status(403).json({
+      error: 'Sales personnel can only register revisit arrivals through the Revisit workflow.',
+    });
+  }
+
   await Promise.all([
     loadMergedAppointments(req.headers),
     loadMergedPatients(req.headers),
@@ -8377,13 +8621,99 @@ app.put('/api/appointments/:id/register-arrival', requireAuth, requireRoles(['ho
     loadMergedHospitals(req.headers),
   ]);
   const aptIndex = db.appointments.findIndex(a => a.id === id);
-  if (aptIndex === -1) return res.status(404).json({ error: 'Appointment not found' });
+  const isNewRevisitArrival = aptIndex === -1 && isRevisitRequest;
+  if (aptIndex === -1 && !isNewRevisitArrival) {
+    return res.status(404).json({ error: 'Appointment not found' });
+  }
 
-  const current = db.appointments[aptIndex] as any;
+  const rawRequestedHospId = String(req.body?.hospitalId || '').trim();
+  if (isNewRevisitArrival) {
+    if (
+      isHospitalScopedRole(user.role) &&
+      rawRequestedHospId &&
+      rawRequestedHospId !== String(user.hospitalId || '')
+    ) {
+      return res.status(403).json({ error: 'Cannot register arrivals for another hospital.' });
+    }
+    const resolvedHospId = isHospitalScopedRole(user.role)
+      ? String(user.hospitalId || '')
+      : rawRequestedHospId;
+    if (!resolvedHospId || !db.hospitals.some((h: any) => h.id === resolvedHospId)) {
+      return res.status(400).json({ error: 'Please select a valid hospital for revisit registration.' });
+    }
+  }
+
+  const generateUniqueRevisitRefId = (): string => {
+    const requestedRef = String(req.body?.revisitReferenceId || '').trim().toUpperCase();
+    const existingRefs = new Set(
+      db.appointments
+        .map((a: any) => String(a.revisitReferenceId || '').trim().toUpperCase())
+        .filter(Boolean)
+    );
+    if (/^REV-[A-Z0-9-]{3,20}$/.test(requestedRef) && !existingRefs.has(requestedRef)) {
+      return requestedRef;
+    }
+    for (let attempt = 0; attempt < 50; attempt++) {
+      const candidate = `REV-${Math.floor(1000 + Math.random() * 9000)}`;
+      if (!existingRefs.has(candidate)) return candidate;
+    }
+    return `REV-${Date.now().toString().slice(-6)}`;
+  };
+
+  const revisitReferenceId = isNewRevisitArrival
+    ? generateUniqueRevisitRefId()
+    : (db.appointments[aptIndex] as any)?.revisitReferenceId || undefined;
+
+  const rawArrivalDatePre = String(req.body?.arrivalDate || '').trim();
+  const defaultArrivalDatePre = /^\d{4}-\d{2}-\d{2}$/.test(rawArrivalDatePre)
+    ? rawArrivalDatePre
+    : `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}-${String(
+        new Date().getDate()
+      ).padStart(2, '0')}`;
+  const defaultArrivalTimePre = new Date().toLocaleTimeString('en-US', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+
+  const current: any = isNewRevisitArrival
+    ? {
+        id: crypto.randomUUID(),
+        hospitalId: isHospitalScopedRole(user.role)
+          ? String(user.hospitalId || '')
+          : rawRequestedHospId,
+        patientId: String(
+          req.body?.originalPatientId || req.body?.patientId || req.body?.caseNumber || ''
+        ).trim(),
+        patientName: String(req.body?.name || req.body?.patientName || '').trim(),
+        patientMobile: String(req.body?.mobile || '').trim(),
+        department: '',
+        doctorName: String(req.body?.assignedDoctor || '').trim(),
+        appointmentDate: defaultArrivalDatePre,
+        appointmentTime: defaultArrivalTimePre,
+        bookingSource: String(req.body?.howDidYouHearAboutUs || 'Walk-in').trim(),
+        sourceDetails: String(req.body?.sourceDetails || '').trim(),
+        status: 'Scheduled',
+        confirmationStatus: 'Confirmed',
+        isRevisit: true,
+        visitType: 'Revisit',
+        revisitReferenceId,
+        previousAppointmentId: String(req.body?.previousAppointmentId || '').trim() || undefined,
+        chiefComplaint: String(req.body?.condition || '').trim(),
+        remarks: `Revisit arrival registered (${revisitReferenceId})`,
+        followUpDate: '',
+        surgeryDate: '',
+        surgeryName: '',
+        surgeonName: '',
+        statusHistory: [],
+        createdAt: new Date().toISOString(),
+      }
+    : (db.appointments[aptIndex] as any);
+
   if (isHospitalScopedRole(user.role) && current.hospitalId !== user.hospitalId) {
     return res.status(403).json({ error: 'Cannot register arrivals for another hospital.' });
   }
-  if (current.registrationCompleted && current.status === 'Arrived') {
+  if (!isNewRevisitArrival && current.registrationCompleted && current.status === 'Arrived') {
     return res.status(409).json({
       error: 'Patient registration has already been completed for this appointment.',
     });
@@ -8461,9 +8791,14 @@ app.put('/api/appointments/:id/register-arrival', requireAuth, requireRoles(['ho
     req.body?.caseNumber || req.body?.patientId || ''
   ).trim();
 
-  // Prevent duplicate patient registrations: prioritize linked patientId, then normalized mobile
-  let patientIndex = current.patientId
-    ? db.patients.findIndex(p => p.patientId === current.patientId)
+  // Prevent duplicate patient registrations: prioritize linked originalPatientId / patientId, then normalized mobile
+  const lookupPatientId = String(
+    req.body?.originalPatientId || current.patientId || requestedCaseNumber || ''
+  ).trim();
+  let patientIndex = lookupPatientId
+    ? db.patients.findIndex(
+        (p: any) => p.patientId === lookupPatientId || p.caseNumber === lookupPatientId
+      )
     : -1;
   if (patientIndex === -1) {
     const normMobile = cleanMobile.toLowerCase();
@@ -8570,19 +8905,28 @@ app.put('/api/appointments/:id/register-arrival', requireAuth, requireRoles(['ho
     };
   }
 
-  const finalRemarks = `Patient registered at reception and marked as Arrived.${
-    cleanOccupation ? ` Occupation: ${cleanOccupation}.` : ''
-  }${
-    cleanInsurance === 'Yes' ? ` Insurance: ${cleanInsuranceCompany}.` : ' Insurance: No.'
-  }`;
+  const finalRemarks = isNewRevisitArrival
+    ? `Revisit (${revisitReferenceId}) registered and marked as Arrived.${
+        cleanOccupation ? ` Occupation: ${cleanOccupation}.` : ''
+      }${
+        cleanInsurance === 'Yes' ? ` Insurance: ${cleanInsuranceCompany}.` : ' Insurance: No.'
+      }`
+    : `Patient registered at reception and marked as Arrived.${
+        cleanOccupation ? ` Occupation: ${cleanOccupation}.` : ''
+      }${
+        cleanInsurance === 'Yes' ? ` Insurance: ${cleanInsuranceCompany}.` : ' Insurance: No.'
+      }`;
 
   const statusHistory = Array.isArray(current.statusHistory) ? [...current.statusHistory] : [];
   statusHistory.push({
+    previousStatus: isNewRevisitArrival ? 'New Revisit' : current.status || 'Scheduled',
     status: 'Arrived',
     confirmationStatus: current.confirmationStatus || 'Pending Confirmation',
-    actionType: 'registration_arrival',
+    actionType: isNewRevisitArrival ? 'revisit_arrival' : 'registration_arrival',
     timestamp: now,
     updatedBy: staffName,
+    updatedByRole: user.role,
+    updatedByUserId: user.id,
     remarks: finalRemarks,
   });
 
@@ -8605,6 +8949,16 @@ app.put('/api/appointments/:id/register-arrival', requireAuth, requireRoles(['ho
     return res.status(500).json({ error: `Could not save patient registration to database: ${String(patSync.error.message || patSync.error)}` });
   }
 
+  const revisitPreviousAptId = isNewRevisitArrival
+    ? current.previousAppointmentId ||
+      db.appointments.find(
+        (a: any) =>
+          (savedPatientRecord.patientId && a.patientId === savedPatientRecord.patientId) ||
+          (cleanMobile && String(a.patientMobile || '').trim().toLowerCase() === cleanMobile.toLowerCase())
+      )?.id ||
+      undefined
+    : current.previousAppointmentId;
+
   const updatedArrivedApt = {
     ...current,
     patientId: savedPatientRecord.patientId || patientId,
@@ -8612,7 +8966,7 @@ app.put('/api/appointments/:id/register-arrival', requireAuth, requireRoles(['ho
     patientMobile: cleanMobile,
     age: cleanAge,
     gender: cleanGender,
-    department: nextDepartment,
+    department: nextDepartment || current.department || 'General Medicine',
     chiefComplaint: cleanCondition,
     ...(resolvedArrivalTreatmentCost !== null
       ? {
@@ -8623,21 +8977,41 @@ app.put('/api/appointments/:id/register-arrival', requireAuth, requireRoles(['ho
     doctorName: cleanDoctor,
     bookingSource: cleanSource,
     sourceDetails: cleanSourceDetails,
-    remarks: current.remarks || cleanSourceDetails,
+    remarks: isNewRevisitArrival
+      ? `${finalRemarks}${cleanSourceDetails ? ` Notes: ${cleanSourceDetails}` : ''}`
+      : current.remarks || cleanSourceDetails,
     occupation: cleanOccupation,
     hasInsurance: cleanInsurance,
     insuranceCompany: cleanInsuranceCompany,
+    ...(isNewRevisitArrival
+      ? {
+          isRevisit: true,
+          visitType: 'Revisit' as const,
+          revisitReferenceId,
+          ...(revisitPreviousAptId ? { previousAppointmentId: revisitPreviousAptId } : {}),
+        }
+      : {}),
     status: 'Arrived',
     registrationCompleted: true,
     registeredAt: now,
     registeredBy: staffName,
     registeredByUserId: user.id,
-    bookedBy: current.bookedBy || preservedCreator,
-    bookedByUserId: current.bookedByUserId,
-    bookedByRole: current.bookedByRole || 'Front Office',
-    originalBookedBy: current.originalBookedBy || preservedCreator,
-    originalBookedByUserId: current.originalBookedByUserId || current.bookedByUserId,
-    bookingDate: current.bookingDate || resolveServerBookingDate(current, existingPatForCheck),
+    bookedBy: isNewRevisitArrival ? staffName : current.bookedBy || preservedCreator,
+    bookedByUserId: isNewRevisitArrival ? user.id : current.bookedByUserId,
+    bookedByRole: isNewRevisitArrival
+      ? getBookedByRoleLabelForUserRole(user.role)
+      : current.bookedByRole || 'Front Office',
+    ...(isNewRevisitArrival && user.role === 'sales' ? { salespersonName: user.name } : {}),
+    originalBookedBy:
+      existingPatForCheck?.originalBookedBy || current.originalBookedBy || preservedCreator,
+    originalBookedByUserId:
+      existingPatForCheck?.originalBookedByUserId ||
+      current.originalBookedByUserId ||
+      current.bookedByUserId ||
+      user.id,
+    bookingDate: isNewRevisitArrival
+      ? cleanArrivalDate
+      : current.bookingDate || resolveServerBookingDate(current, existingPatForCheck),
     arrivalDate: cleanArrivalDate,
     arrivedAt: now,
     statusHistory,
@@ -8653,12 +9027,17 @@ app.put('/api/appointments/:id/register-arrival', requireAuth, requireRoles(['ho
   } else {
     db.patients.push(savedPatientRecord);
   }
-  db.appointments[aptIndex] = updatedArrivedApt;
+  if (isNewRevisitArrival) {
+    db.appointments.unshift(updatedArrivedApt);
+  } else {
+    db.appointments[aptIndex] = updatedArrivedApt;
+  }
 
   saveDb();
   res.json({
     appointment: updatedArrivedApt,
     patient: savedPatientRecord,
+    ...(revisitReferenceId ? { revisitReferenceId } : {}),
   });
 });
 
@@ -9319,7 +9698,8 @@ app.put('/api/appointments/:id', requireAuth, async (req: AuthenticatedRequest, 
   if (aptIndex === -1) return res.status(404).json({ error: 'Appointment not found' });
 
   const current = db.appointments[aptIndex] as any;
-  if (!canUserAccessAppointment(user, current)) {
+  const canUpdateStage = canUserAccessAppointment(user, current) || user.role === 'sales';
+  if (!canUpdateStage) {
     return res.status(403).json({ error: 'Access denied for updating this appointment.' });
   }
   const requestedStatusRaw = String(req.body.status || current.status || '').trim();
@@ -9334,10 +9714,13 @@ app.put('/api/appointments/:id', requireAuth, async (req: AuthenticatedRequest, 
     });
   }
   const hasRemarksInBody = req.body.remarks !== undefined;
-  const rawRemarks = hasRemarksInBody ? String(req.body.remarks) : String(current.remarks || '');
+  const submittedRemarks = hasRemarksInBody ? String(req.body.remarks) : '';
+  const rawRemarks = hasRemarksInBody
+    ? (submittedRemarks.trim() ? submittedRemarks : String(current.remarks || ''))
+    : String(current.remarks || '');
   const updatedBy = user.name || String(req.body.updatedBy || 'Hospital Staff').trim();
 
-  if (newStatus === 'Not Arrived' && !rawRemarks.trim()) {
+  if (newStatus === 'Not Arrived' && !(hasRemarksInBody ? submittedRemarks.trim() : rawRemarks.trim())) {
     return res.status(400).json({ error: 'Please provide a note explaining why the patient did not arrive.' });
   }
 
@@ -9473,10 +9856,11 @@ app.put('/api/appointments/:id', requireAuth, async (req: AuthenticatedRequest, 
         : 'Open';
 
   const statusHistory = Array.isArray(current.statusHistory) ? [...current.statusHistory] : [];
+  let recordedHistoryNote = '';
   if (newStatus !== current.status || effectiveRemarks !== current.remarks || req.body.forceHistory) {
     const historyNote =
       newStatus === 'Surgery Completed'
-        ? `Surgery Completed on ${nextSurgeryCompletedDate} (Discharge Total: $${nextFinalSurgeryAmount}) — Lead automatically marked Closed`
+        ? `Surgery Completed on ${nextSurgeryCompletedDate} (Discharge Total: $${nextFinalSurgeryAmount}) — Lead automatically marked Closed${hasRemarksInBody && submittedRemarks.trim() ? ` — ${submittedRemarks.trim()}` : ''}`
         : newStatus === 'Package Proposal'
           ? `Package Proposal ($${nextPackageAmount}${nextSurgeryName ? ` · ${nextSurgeryName}` : ''}): ${effectivePackageRemarks}`
           : newStatus === 'Surgery Recommended'
@@ -9484,21 +9868,26 @@ app.put('/api/appointments/:id', requireAuth, async (req: AuthenticatedRequest, 
             : newStatus === 'Surgery Scheduled'
               ? `Surgery Scheduled (${nextSurgeryName} on ${nextSurgeryDate}, Package $${nextPackageAmount}): ${rawRemarks.trim()}`
               : newStatus === 'Surgery Cancelled'
-                ? `Surgery Cancelled (${cleanCancellationReason})${hasRemarksInBody && String(req.body.remarks).trim() ? ` — ${String(req.body.remarks).trim()}` : ''}`
+                ? `Surgery Cancelled (${cleanCancellationReason})${hasRemarksInBody && submittedRemarks.trim() ? ` — ${submittedRemarks.trim()}` : ''}`
                 : newStatus === 'Follow Up'
                   ? `Follow-Up scheduled for ${cleanFollowUpDate} at ${cleanFollowUpTime}: ${cleanFollowUpNotes}`
                   : newStatus === 'No Show' && !effectiveRemarks.trim()
                     ? 'Appointment marked as No Show'
-                    : effectiveRemarks;
+                    : (hasRemarksInBody && submittedRemarks.trim()) || effectiveRemarks;
 
+    recordedHistoryNote = historyNote;
     statusHistory.push({
+      previousStatus: current.status || 'Scheduled',
       status: newStatus,
       confirmationStatus: current.confirmationStatus || 'Pending Confirmation',
       leadStatus: nextLeadStatus,
       ...(newStatus === 'Package Proposal' || newStatus === 'Surgery Scheduled' ? { packageAmount: nextPackageAmount } : {}),
       ...(newStatus === 'Surgery Cancelled' ? { cancellationReason: cleanCancellationReason } : {}),
+      actionType: 'status_update',
       timestamp: now,
       updatedBy,
+      updatedByRole: user.role,
+      updatedByUserId: user.id,
       remarks: historyNote,
     });
   }
@@ -9773,6 +10162,49 @@ app.put('/api/appointments/:id', requireAuth, async (req: AuthenticatedRequest, 
   if (patientPatchApplied) {
     await syncPatientToSupabase(db.patients[patIndex], req.headers);
   }
+  // Permanently append clinical/consultation/surgery/package/follow-up remarks to hms_patient_notes so notes never disappear on stage changes
+  const permanentStageNoteText =
+    newStatus === 'Package Proposal' ||
+    newStatus === 'Surgery Recommended' ||
+    newStatus === 'Surgery Scheduled' ||
+    newStatus === 'Surgery Completed' ||
+    newStatus === 'Surgery Cancelled'
+      ? recordedHistoryNote
+      : newStatus === 'Follow Up'
+        ? cleanFollowUpNotes
+        : hasRemarksInBody && submittedRemarks.trim()
+          ? submittedRemarks.trim()
+          : '';
+  if (permanentStageNoteText) {
+    const stageNoteType =
+      newStatus === 'Package Proposal' ||
+      newStatus === 'Surgery Recommended' ||
+      newStatus === 'Surgery Scheduled' ||
+      newStatus === 'Surgery Completed' ||
+      newStatus === 'Surgery Cancelled' ||
+      newStatus === 'Follow-Up Surgery'
+        ? 'Surgery & Package Remark'
+        : newStatus === 'Follow Up'
+          ? 'Follow-Up Note'
+          : newStatus === 'Medication Done' || newStatus === 'Arrived'
+            ? 'Clinical Note'
+            : 'Consultation Remark';
+    const linkedPatForNote = patIndex !== -1 ? (db.patients[patIndex] as any) : null;
+    await loadMergedPatientNotes(req.headers);
+    await createAndSyncPatientNoteRecord({
+      user,
+      noteText: permanentStageNoteText,
+      noteType: stageNoteType,
+      patientId: linkedPatForNote?.patientId || current.patientId || '',
+      caseNumber: linkedPatForNote?.caseNumber || '',
+      patientRecordId: linkedPatForNote?.id || '',
+      appointmentId: current.id,
+      patientName: linkedPatForNote?.name || current.patientName || 'Patient',
+      patientMobile: linkedPatForNote?.mobile || current.patientMobile || '',
+      hospitalId: current.hospitalId || '',
+      reqHeaders: req.headers,
+    });
+  }
   if (latestFollowUpEntry) {
     await syncSalesFollowUpToSupabase(db.appointments[aptIndex], latestFollowUpEntry, req.headers);
   }
@@ -9874,15 +10306,20 @@ app.post('/api/patients/:patientId/revisit', requireAuth, requireRoles(['sales',
     loadMergedDoctors(req.headers),
     loadMergedHospitals(req.headers),
   ]);
+  const cleanPatientLookup = decodeURIComponent(String(patientId || '')).trim();
   const patIndex = db.patients.findIndex(
-    p => p.patientId === patientId || p.id === patientId
+    p =>
+      p.patientId === cleanPatientLookup ||
+      p.id === cleanPatientLookup ||
+      (p.caseNumber && p.caseNumber === cleanPatientLookup)
   );
   if (patIndex === -1) {
     return res.status(404).json({ error: 'Existing patient record not found.' });
   }
 
   const patient = db.patients[patIndex] as any;
-  if (!canUserAccessPatientRecord(user, patient)) {
+  const canBookRevisit = canUserAccessPatientRecord(user, patient) || user.role === 'sales';
+  if (!canBookRevisit) {
     return res.status(403).json({ error: 'Access denied for scheduling revisit for this patient.' });
   }
 
@@ -10113,12 +10550,15 @@ app.post('/api/patients/:patientId/revisit', requireAuth, requireRoles(['sales',
     bookingDate: now.split('T')[0],
     statusHistory: [
       {
+        previousStatus: 'New Revisit',
         status: 'Scheduled',
         confirmationStatus: 'Confirmed',
         leadStatus: 'Open',
         actionType: 'revisit',
         timestamp: now,
         updatedBy: staffName,
+        updatedByRole: user.role,
+        updatedByUserId: user.id,
         remarks: revisitNotes || 'Old patient revisit scheduled and linked to existing patient record.',
       },
     ],
@@ -10153,6 +10593,23 @@ app.post('/api/patients/:patientId/revisit', requireAuth, requireRoles(['sales',
     return res.status(500).json({ error: `Could not save revisit appointment to database: ${String(aptSync.error.message || aptSync.error)}` });
   }
   await syncPatientToSupabase(updatedRevisitPatient, req.headers);
+
+  if (revisitNotes) {
+    await loadMergedPatientNotes(req.headers);
+    await createAndSyncPatientNoteRecord({
+      user,
+      noteText: revisitNotes,
+      noteType: 'Consultation Remark',
+      patientId: patient.patientId || '',
+      caseNumber: patient.caseNumber || '',
+      patientRecordId: patient.id || '',
+      appointmentId: newRevisitApt.id,
+      patientName: patient.name || 'Patient',
+      patientMobile: patient.mobile || '',
+      hospitalId: cleanHospitalId,
+      reqHeaders: req.headers,
+    });
+  }
 
   db.appointments.unshift(newRevisitApt);
   db.patients[patIndex] = updatedRevisitPatient;
@@ -10284,15 +10741,10 @@ app.get('/api/admin/arrived-patients', requireAuth, async (req: AuthenticatedReq
   res.json(rows);
 });
 
-// Global Patient Registry (Admin & Sales across all hospitals; Front Desk & Hospital Admin scoped to own hospital)
+// Global Patient Registry / Directory (Admin & Sales read-only across all hospitals; Front Desk & Hospital Admin scoped to own hospital)
 app.get('/api/admin/global-patients', requireAuth, async (req: AuthenticatedRequest, res) => {
   const user = req.authUser!;
-  if (user.role === 'sales') {
-    return res.status(403).json({
-      error: 'Sales accounts manage all leads and patient revisits in the Sales Appointments section.',
-    });
-  }
-  const { search, hospitalId, appointmentDate, bookingDate, visitType, status } = req.query;
+  const { search, hospitalId, appointmentDate, bookingDate, visitType, status, treatment } = req.query;
   if (
     isHospitalScopedRole(user.role) &&
     hospitalId &&
@@ -10302,10 +10754,11 @@ app.get('/api/admin/global-patients', requireAuth, async (req: AuthenticatedRequ
     return res.status(403).json({ error: 'Cannot view patient registry from another hospital.' });
   }
 
-  const [mergedApts, mergedPatients, allHospitals] = await Promise.all([
+  const [mergedApts, mergedPatients, allHospitals, allFollowUps] = await Promise.all([
     loadMergedAppointments(req.headers),
     loadMergedPatients(req.headers),
     loadMergedHospitals(req.headers),
+    loadMergedFollowUps(req.headers),
   ]);
 
   const allApts = (mergedApts as any[]).filter((a) => {
@@ -10331,12 +10784,13 @@ app.get('/api/admin/global-patients', requireAuth, async (req: AuthenticatedRequ
   const coveredAppointmentIds = new Set<string>();
   const rows: any[] = [];
 
-  // 1. Process every appointment as an independent entry
+  // 1. Process every appointment as an independent entry across all hospitals
   for (const apt of allApts) {
     if (coveredAppointmentIds.has(apt.id)) continue;
     coveredAppointmentIds.add(apt.id);
 
     const normMob = String(apt.patientMobile || '').trim().toLowerCase();
+    const normMobDigits = normMob.replace(/\D/g, '').slice(-10);
     const pat =
       allPatients.find(
         (p) =>
@@ -10350,11 +10804,25 @@ app.get('/api/admin/global-patients', requireAuth, async (req: AuthenticatedRequ
         (normMob && String(c.patientMobile || '').trim().toLowerCase() === normMob)
     );
 
+    const linkedFollowUp = (allFollowUps as any[]).find(
+      (fu) =>
+        (apt.id && fu.appointmentId === apt.id) ||
+        (apt.patientId && fu.patientId === apt.patientId) ||
+        (normMobDigits &&
+          String(fu.patientMobile || '').replace(/\D/g, '').slice(-10) === normMobDigits)
+    );
+
     const isRevisit =
       Boolean(apt.isRevisit || apt.previousAppointmentId) || patientSameApts.length > 1;
     const bookedBy = resolveServerAppointmentBookedBy(apt, mergedApts as any[], allHospitals, pat);
     const bDate = resolveServerBookingDate(apt, pat);
     const hosp = allHospitals.find((h) => h.id === apt.hospitalId);
+    const treatmentLabel = String(
+      apt.chiefComplaint || apt.surgeryName || apt.department || pat?.condition || ''
+    ).trim();
+    const sourceLabel = String(
+      apt.bookingSource || pat?.howDidYouHearAboutUs || ''
+    ).trim();
 
     rows.push({
       id: apt.id,
@@ -10365,13 +10833,38 @@ app.get('/api/admin/global-patients', requireAuth, async (req: AuthenticatedRequ
       patientId: pat?.caseNumber || pat?.patientId || apt.patientId || '',
       patientName: pat?.name || apt.patientName || '',
       patientMobile: pat?.mobile || apt.patientMobile || '',
+      age: pat?.age ?? apt.age ?? null,
+      gender: String(pat?.gender || apt.gender || '').trim(),
       hospitalId: apt.hospitalId || '',
       hospitalName: hosp?.name || 'Unknown Hospital',
+      treatment: treatmentLabel,
+      department: String(apt.department || '').trim(),
+      doctorName: String(apt.doctorName || pat?.assignedDoctor || '').trim(),
+      source: sourceLabel || 'Direct / Walk-in',
+      sourceDetails: String(apt.sourceDetails || pat?.sourceDetails || '').trim(),
       bookedBy,
       bookedByRole: apt.bookedByRole || '',
       bookingDate: bDate,
       appointmentDate: apt.appointmentDate || '',
       appointmentTime: apt.appointmentTime || '',
+      followUpDate: String(apt.nextFollowUpDate || apt.followUpDate || linkedFollowUp?.scheduledDate || '').trim(),
+      followUpTime: String(apt.nextFollowUpTime || apt.followUpTime || linkedFollowUp?.scheduledTime || '').trim(),
+      followUpType: String(apt.followUpType || linkedFollowUp?.followUpType || '').trim(),
+      followUpNotes: String(apt.followUpNotes || apt.followUpRemarks || linkedFollowUp?.latestNote || '').trim(),
+      chiefComplaint: String(apt.chiefComplaint || '').trim(),
+      remarks: String(apt.remarks || '').trim(),
+      packageAmount: apt.packageAmount ?? apt.surgeryBudget ?? null,
+      surgeryBudget: apt.surgeryBudget ?? apt.packageAmount ?? null,
+      packageRemarks: String(apt.packageRemarks || '').trim(),
+      surgeryName: String(apt.surgeryName || '').trim(),
+      surgeryDate: String(apt.surgeryDate || '').trim(),
+      surgeryCompletedDate: String(apt.surgeryCompletedDate || '').trim(),
+      finalSurgeryAmount: apt.finalSurgeryAmount ?? null,
+      cancellationReason: String(apt.cancellationReason || '').trim(),
+      confirmationStatus: String(apt.confirmationStatus || 'Pending Confirmation').trim(),
+      registrationCompleted: Boolean(apt.registrationCompleted),
+      leadStatus: String(apt.leadStatus || pat?.leadStatus || 'Open').trim(),
+      isRevisit,
       visitType: isRevisit ? 'Revisit' : 'New',
       currentStatus: apt.status || 'Scheduled',
       totalVisits: Math.max(1, patientSameApts.length),
@@ -10410,15 +10903,24 @@ app.get('/api/admin/global-patients', requireAuth, async (req: AuthenticatedRequ
       patientId: pat.caseNumber || pat.patientId || '',
       patientName: pat.name || '',
       patientMobile: pat.mobile || '',
+      age: pat.age ?? null,
+      gender: String(pat.gender || '').trim(),
       hospitalId: effectiveHospitalId,
       hospitalName: hosp?.name || 'Unassigned',
+      treatment: String(pat.condition || pat.medicalHistory || '').trim(),
+      department: '',
+      doctorName: String(pat.assignedDoctor || '').trim(),
+      source: String(pat.howDidYouHearAboutUs || '').trim() || 'Direct / Walk-in',
+      sourceDetails: String(pat.sourceDetails || '').trim(),
       bookedBy: pat.bookedBy || 'System',
       bookedByRole: pat.bookedByRole || 'front_desk',
       bookingDate: pat.createdAt || '',
       appointmentDate: '',
       appointmentTime: '',
+      followUpDate: '',
+      followUpNotes: '',
       visitType: 'New',
-      currentStatus: 'Scheduled',
+      currentStatus: pat.registrationCompleted ? 'Arrived' : 'Scheduled',
       totalVisits: 0,
     });
   }
@@ -10436,6 +10938,14 @@ app.get('/api/admin/global-patients', requireAuth, async (req: AuthenticatedRequ
     if (status && status !== 'All' && row.currentStatus !== String(status)) {
       return false;
     }
+    if (treatment && treatment !== 'All') {
+      const targetTr = String(treatment).trim().toLowerCase();
+      const rowTr = String(row.treatment || '').trim().toLowerCase();
+      const rowDept = String(row.department || '').trim().toLowerCase();
+      if (rowTr !== targetTr && rowDept !== targetTr) {
+        return false;
+      }
+    }
     if (search) {
       const q = String(search).trim().toLowerCase();
       const hay = [
@@ -10443,6 +10953,10 @@ app.get('/api/admin/global-patients', requireAuth, async (req: AuthenticatedRequ
         row.patientName,
         row.patientMobile,
         row.hospitalName,
+        row.treatment,
+        row.department,
+        row.doctorName,
+        row.source,
         row.bookedBy,
         row.bookingDate,
         row.appointmentDate,
@@ -11111,11 +11625,14 @@ app.put('/api/follow-ups/:id', requireAuth, async (req: AuthenticatedRequest, re
           });
         }
         prevAptStatusHistory.push({
+          previousStatus: aptCurrent.status || 'Follow Up',
           status: mappedStageFromType,
           confirmationStatus: aptCurrent.confirmationStatus || 'Pending Confirmation',
           actionType: 'followup_complete',
           timestamp: entryTimestamp,
           updatedBy: user.name,
+          updatedByRole: user.role,
+          updatedByUserId: user.id,
           remarks: `Follow-up Done (${nextType})${incomingNote ? `: ${incomingNote}` : ''}`,
         });
         updatedApt = {
@@ -11158,11 +11675,14 @@ app.put('/api/follow-ups/:id', requireAuth, async (req: AuthenticatedRequest, re
         }
         if (statusChanged || requestedStatus === 'Rescheduled' || mappedStageFromType !== aptCurrent.status) {
           prevAptStatusHistory.push({
+            previousStatus: aptCurrent.status || 'Follow Up',
             status: mappedStageFromType,
             confirmationStatus: aptCurrent.confirmationStatus || 'Pending Confirmation',
             actionType: requestedStatus === 'Rescheduled' ? 'followup_reschedule' : 'followup_update',
             timestamp: entryTimestamp,
             updatedBy: user.name,
+            updatedByRole: user.role,
+            updatedByUserId: user.id,
             remarks: `Follow-up ${requestedStatus} (${nextType}) for ${nextScheduledDate}: ${nextLatestNote}`,
           });
         }
@@ -11261,6 +11781,7 @@ function collectUnifiedPatientNotes(
         patientMobile: String(fu.patientMobile || expandedTarget.patientMobile || ''),
         hospitalId: String(fu.hospitalId || ''),
         note: cleanNote,
+        noteType: 'Follow-Up Note',
         createdAt: String(item.createdAt || fu.updatedAt || fu.createdAt || ''),
         createdByUserId: String(item.createdByUserId || ''),
         createdByName: String(item.createdBy || 'Staff'),
@@ -11294,7 +11815,8 @@ app.get('/api/patient-notes', requireAuth, async (req: AuthenticatedRequest, res
 
   const target = { patientId, caseNumber, patientRecordId, patientMobile, appointmentId };
   const access = canUserAccessPatientNoteTarget(user, target);
-  if (!access.allowed) {
+  const canReadGlobally = user.role === 'sales' && access.exists;
+  if (!access.allowed && !canReadGlobally) {
     return res.status(access.exists ? 403 : 404).json({
       error: access.exists ? 'Access denied to view notes for this patient.' : 'Patient record not found.',
     });
@@ -11329,6 +11851,7 @@ app.post('/api/patient-notes', requireAuth, async (req: AuthenticatedRequest, re
   const rawAppointmentId = String(req.body?.appointmentId || '').trim();
   const rawPatientName = String(req.body?.patientName || '').trim();
   const rawHospitalId = String(req.body?.hospitalId || '').trim();
+  const rawNoteType = String(req.body?.noteType || '').trim();
 
   if (!rawPatientId && !rawCaseNumber && !rawPatientRecordId && !rawPatientMobile && !rawAppointmentId) {
     return res.status(400).json({ error: 'Patient identifier is required.' });
@@ -11349,7 +11872,8 @@ app.post('/api/patient-notes', requireAuth, async (req: AuthenticatedRequest, re
     appointmentId: rawAppointmentId,
   };
   const access = canUserAccessPatientNoteTarget(user, target);
-  if (!access.allowed) {
+  const canAddGlobally = user.role === 'sales' && access.exists;
+  if (!access.allowed && !canAddGlobally) {
     return res.status(access.exists ? 403 : 404).json({
       error: access.exists ? 'Access denied to add notes for this patient.' : 'Patient record not found.',
     });
@@ -11391,6 +11915,7 @@ app.post('/api/patient-notes', requireAuth, async (req: AuthenticatedRequest, re
   const saveRes = await createAndSyncPatientNoteRecord({
     user,
     noteText,
+    noteType: rawNoteType || undefined,
     patientId: resolvedPatientId,
     caseNumber: resolvedCaseNumber,
     patientRecordId: resolvedRecordId,

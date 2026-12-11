@@ -29,6 +29,7 @@ import type {
   HospitalStatus,
   HospitalTab,
   Patient,
+  PatientNote,
   PatientNoteTarget,
   RoleMode,
   Stats,
@@ -81,7 +82,10 @@ import { AcquireLogo } from './components/AcquireLogo';
 import { Sidebar, type SidebarNavGroup } from './components/Sidebar';
 import { ToastContainer } from './components/ToastContainer';
 import { ConfirmDialog } from './components/ConfirmDialog';
-import { BookingModal } from './components/modals/BookingModal';
+import {
+  BookingModal,
+  type BookingRevisitContext,
+} from './components/modals/BookingModal';
 import { HospitalModal } from './components/modals/HospitalModal';
 import { StatusModal } from './components/modals/StatusModal';
 import { PatientHistoryModal } from './components/modals/PatientHistoryModal';
@@ -200,6 +204,7 @@ const ADMIN_TITLES: Record<AdminTab, string> = {
   'surgery-recommended-followup': 'Surgery Recommended Follow-up',
   followup: 'Follow-up',
   'arrived-patients': 'Arrived Patients',
+  'global-patient-directory': 'Global Patient Directory',
   'global-patient-registry': 'Global Patient Registry',
   patients: 'Patient Records Directory',
   doctors: 'Doctor Directory',
@@ -255,6 +260,8 @@ export default function App() {
   const [bookingInitialMobile, setBookingInitialMobile] = useState('');
   const [bookingInitialPrefill, setBookingInitialPrefill] =
     useState<Partial<BookingFormValues> | null>(null);
+  const [bookingRevisitContext, setBookingRevisitContext] =
+    useState<BookingRevisitContext | null>(null);
   const [editingBookingAppointment, setEditingBookingAppointment] =
     useState<Appointment | null>(null);
   const [hospitalModalOpen, setHospitalModalOpen] = useState(false);
@@ -267,6 +274,7 @@ export default function App() {
   const [selectedAppointment, setSelectedAppointment] = useState<Appointment | null>(null);
   const [detailsModalOpen, setDetailsModalOpen] = useState(false);
   const [detailsTargetPatient, setDetailsTargetPatient] = useState<Patient | null>(null);
+  const [detailsReadOnly, setDetailsReadOnly] = useState(false);
   const [editModalOpen, setEditModalOpen] = useState(false);
   const [editMode, setEditMode] = useState<'appointment' | 'patient'>('appointment');
   const [editTargetAppointment, setEditTargetAppointment] = useState<Appointment | null>(null);
@@ -274,6 +282,7 @@ export default function App() {
   const [registryRefreshKey, setRegistryRefreshKey] = useState(0);
   const [reportsTriggerKey, setReportsTriggerKey] = useState(0);
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
+  const [historyReadOnly, setHistoryReadOnly] = useState(false);
   const [selectedPatientHistory, setSelectedPatientHistory] = useState<Patient | null>(null);
   const [historyOverrideAppointments, setHistoryOverrideAppointments] = useState<
     Appointment[] | null
@@ -281,6 +290,7 @@ export default function App() {
   const [historyOverrideFollowUps, setHistoryOverrideFollowUps] = useState<
     FollowUpRecord[] | null
   >(null);
+  const [historyOverridePatientNotes, setHistoryOverridePatientNotes] = useState<PatientNote[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [doctorModalOpen, setDoctorModalOpen] = useState(false);
   const [editingDoctor, setEditingDoctor] = useState<Doctor | null>(null);
@@ -364,11 +374,15 @@ export default function App() {
     setStatusModalAllowedStatuses(null);
     setDetailsModalOpen(false);
     setDetailsTargetPatient(null);
+    setDetailsReadOnly(false);
     setEditModalOpen(false);
     setEditTargetAppointment(null);
     setEditTargetPatient(null);
     setHistoryModalOpen(false);
+    setHistoryReadOnly(false);
+    setHistoryOverrideAppointments(null);
     setHistoryOverrideFollowUps(null);
+    setHistoryOverridePatientNotes([]);
     setDoctorModalOpen(false);
     setAvailabilityModalOpen(false);
     setTreatmentsModalOpen(false);
@@ -743,10 +757,12 @@ export default function App() {
   };
 
   const handleViewPatientHistory = useCallback(
-    async (pat: Patient | null) => {
+    async (pat: Patient | null, options?: { readOnly?: boolean }) => {
       setSelectedPatientHistory(pat);
+      setHistoryReadOnly(Boolean(options?.readOnly));
       setHistoryOverrideAppointments(null);
       setHistoryOverrideFollowUps(null);
+      setHistoryOverridePatientNotes([]);
       setHistoryModalOpen(true);
       if (!pat) return;
 
@@ -763,6 +779,7 @@ export default function App() {
             patient?: Patient;
             appointments?: Appointment[];
             followUps?: FollowUpRecord[];
+            patientNotes?: PatientNote[];
           };
           if (data.patient) {
             setSelectedPatientHistory((prev) =>
@@ -776,6 +793,9 @@ export default function App() {
           }
           if (Array.isArray(data.followUps)) {
             setHistoryOverrideFollowUps(data.followUps);
+          }
+          if (Array.isArray(data.patientNotes)) {
+            setHistoryOverridePatientNotes(data.patientNotes);
           }
         }
       } catch {
@@ -894,6 +914,7 @@ export default function App() {
       return;
     }
     setEditingBookingAppointment(null);
+    setBookingRevisitContext(null);
     setBookingInitialPrefill(null);
     setBookingInitialMobile(initialMobile);
     setBookingModalOpen(true);
@@ -905,6 +926,7 @@ export default function App() {
       return;
     }
     setEditingBookingAppointment(null);
+    setBookingRevisitContext(null);
     setBookingInitialMobile(prefill.patientMobile || '');
     setBookingInitialPrefill(prefill);
     setBookingModalOpen(true);
@@ -955,41 +977,135 @@ export default function App() {
     setRevisitModalOpen(true);
   };
 
+  const openRevisitScheduleInBookingModal = (
+    patient: Patient | null,
+    sourceApt: Appointment | null = null
+  ) => {
+    if (!currentUser || !canBookAppointment(currentUser.role)) {
+      notify('error', 'Access Restricted', 'Your role does not have permission to schedule appointments.');
+      return;
+    }
+    const matchedPatient =
+      patient ||
+      (sourceApt
+        ? patients.find(
+            (p) => p.patientId === sourceApt.patientId || p.mobile === sourceApt.patientMobile
+          ) || null
+        : null);
+    if (!matchedPatient) {
+      notify(
+        'error',
+        'Patient Profile Not Found',
+        'Unable to locate the existing patient record for revisit scheduling.'
+      );
+      return;
+    }
+
+    const normMobile = (matchedPatient.mobile || '').trim().toLowerCase();
+    const fallbackApt =
+      sourceApt ||
+      appointments.find(
+        (a) =>
+          (matchedPatient.patientId && a.patientId === matchedPatient.patientId) ||
+          (normMobile && (a.patientMobile || '').trim().toLowerCase() === normMobile)
+      ) ||
+      null;
+
+    const resolvedHospitalId =
+      fallbackApt?.hospitalId ||
+      matchedPatient.hospitalId ||
+      (portalMode === 'hospital' ? selectedHospital?.id : '') ||
+      '';
+
+    setEditingBookingAppointment(null);
+    setBookingInitialMobile(matchedPatient.mobile || fallbackApt?.patientMobile || '');
+    setBookingRevisitContext({
+      patientId: matchedPatient.patientId,
+      patientRecordId: matchedPatient.id,
+      previousAppointmentId: fallbackApt?.id || '',
+      patientName: matchedPatient.name,
+    });
+    setBookingInitialPrefill({
+      hospitalId: resolvedHospitalId,
+      patientName: matchedPatient.name,
+      patientMobile: matchedPatient.mobile || fallbackApt?.patientMobile || '',
+      chiefComplaint:
+        fallbackApt?.chiefComplaint ||
+        matchedPatient.condition ||
+        matchedPatient.medicalHistory ||
+        '',
+      doctorName: fallbackApt?.doctorName || matchedPatient.assignedDoctor || '',
+      department: fallbackApt?.department || '',
+      bookingSource:
+        fallbackApt?.bookingSource || matchedPatient.howDidYouHearAboutUs || 'Others',
+      sourceDetails: fallbackApt?.sourceDetails || matchedPatient.sourceDetails || '',
+      remarks: fallbackApt?.sourceDetails || matchedPatient.sourceDetails || '',
+      appointmentDate: '',
+      appointmentTime: '',
+    });
+    setBookingModalOpen(true);
+  };
+
   const openRevisitArrivedForPatient = (row: MasterAdminPatientRow) => {
-    if (!currentUser || !canRegisterPatientArrival(currentUser.role)) {
+    if (
+      !currentUser ||
+      (!canRegisterPatientArrival(currentUser.role) && currentUser.role !== 'sales')
+    ) {
       notify('error', 'Access Restricted', 'Your role cannot register patient arrivals.');
       return;
     }
-    const pat = row.patient || {
-      id: row.patientRecordId || row.id,
-      patientId: row.patientId,
-      name: row.patientName,
-      mobile: row.patientMobile,
-      age: row.appointment?.age ?? 30,
-      gender: row.appointment?.gender || 'Other',
-      address: '',
-      bloodGroup: 'O+',
-      medicalHistory: row.appointment?.chiefComplaint || '',
-      hospitalId: row.hospitalId,
-    };
+    const normMobile = (row.patientMobile || '').trim().toLowerCase();
+    const matchedPatient =
+      patients.find(
+        (p) =>
+          (row.patientId && p.patientId === row.patientId) ||
+          (normMobile && (p.mobile || '').trim().toLowerCase() === normMobile)
+      ) ||
+      row.patient ||
+      null;
+
+    const resolvedAge = matchedPatient?.age ?? row.appointment?.age ?? null;
+    const resolvedGender = matchedPatient?.gender || row.appointment?.gender || '';
     const revisitId = `REV-${Math.floor(1000 + Math.random() * 9000)}`;
     const revisitApt: Appointment = {
       id: 'apt-rev-' + Date.now(),
       hospitalId: row.hospitalId || selectedHospital?.id || hospitals[0]?.id || '',
-      patientId: row.patientId,
-      patientName: row.patientName,
-      patientMobile: row.patientMobile,
-      age: pat.age ?? 30,
-      gender: pat.gender || 'Other',
-      department: row.appointment?.department || 'General OPD',
-      doctorName: row.appointment?.doctorName || '',
+      patientId: matchedPatient?.patientId || row.patientId,
+      patientName: matchedPatient?.name || row.patientName,
+      patientMobile: matchedPatient?.mobile || row.patientMobile,
+      age: resolvedAge,
+      gender: resolvedGender,
+      department: row.appointment?.department || '',
+      doctorName: row.appointment?.doctorName || matchedPatient?.assignedDoctor || '',
       appointmentDate: getLocalIsoDate(),
-      appointmentTime: '10:00 AM',
-      bookingSource: row.appointment?.bookingSource || 'Walk-in',
+      appointmentTime: new Date().toLocaleTimeString('en-US', {
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: true,
+      }),
+      bookingSource:
+        row.appointment?.bookingSource ||
+        matchedPatient?.howDidYouHearAboutUs ||
+        row.source ||
+        'Walk-in',
+      sourceDetails:
+        row.appointment?.sourceDetails ||
+        matchedPatient?.sourceDetails ||
+        '',
+      occupation: matchedPatient?.occupation || row.appointment?.occupation || '',
+      hasInsurance: matchedPatient?.hasInsurance || row.appointment?.hasInsurance || 'No',
+      insuranceCompany:
+        matchedPatient?.insuranceCompany || row.appointment?.insuranceCompany || '',
       status: 'Scheduled',
+      isRevisit: true,
       visitType: 'Revisit',
       revisitReferenceId: revisitId,
-      chiefComplaint: pat.medicalHistory || pat.condition || 'Routine Revisit',
+      previousAppointmentId: row.appointment?.id || row.appointmentId || '',
+      chiefComplaint:
+        row.appointment?.chiefComplaint ||
+        matchedPatient?.condition ||
+        matchedPatient?.medicalHistory ||
+        '',
       remarks: `Revisit registration (Ref ID: ${revisitId})`,
       followUpDate: '',
       surgeryDate: '',
@@ -1015,6 +1131,7 @@ export default function App() {
       );
       return;
     }
+    setBookingRevisitContext(null);
     setBookingInitialPrefill(null);
     setBookingInitialMobile('');
     setEditingBookingAppointment(apt);
@@ -1022,9 +1139,21 @@ export default function App() {
   };
 
   const openRegistryDetails = (pat: Patient | null, apt: Appointment | null) => {
+    setDetailsReadOnly(false);
     setSelectedAppointment(apt);
     setDetailsTargetPatient(pat);
     setDetailsModalOpen(true);
+  };
+
+  const openGlobalDirectoryDetails = (pat: Patient, apt: Appointment | null) => {
+    setDetailsReadOnly(true);
+    setSelectedAppointment(apt);
+    setDetailsTargetPatient(pat);
+    setDetailsModalOpen(true);
+  };
+
+  const openGlobalDirectoryHistory = (pat: Patient) => {
+    void handleViewPatientHistory(pat, { readOnly: false });
   };
 
   const openEditRegistryRecord = (
@@ -1156,6 +1285,7 @@ export default function App() {
             heading: 'Sales Workspace',
             items: [
               { id: 'hospital-directory', label: 'Hospital Directory', icon: Building2 },
+              { id: 'global-patient-directory', label: 'Global Patient Directory', icon: Users },
               { id: 'appointments', label: 'Appointments', icon: Calendar },
               {
                 id: 'package-followup',
@@ -1586,13 +1716,16 @@ export default function App() {
                 setStatusModalOpen(true);
               }}
               onViewAppointmentDetails={(apt) => {
+                setDetailsReadOnly(false);
                 setDetailsTargetPatient(null);
                 setSelectedAppointment(apt);
                 setDetailsModalOpen(true);
               }}
               onEditAppointment={openEditAppointment}
-              onViewPatientHistory={handleViewPatientHistory}
+              onViewPatientHistory={(pat) => handleViewPatientHistory(pat, { readOnly: false })}
               onViewRegistryDetails={openRegistryDetails}
+              onViewGlobalDirectoryDetails={openGlobalDirectoryDetails}
+              onViewGlobalDirectoryHistory={openGlobalDirectoryHistory}
               onEditRegistryRecord={openEditRegistryRecord}
               registryRefreshKey={registryRefreshKey}
               onQuickArrival={handleQuickArrival}
@@ -1646,6 +1779,7 @@ export default function App() {
               onRefreshData={() => fetchAllData(false)}
               onNotify={notify}
               onRevisitArrived={openRevisitArrivedForPatient}
+              onScheduleRevisitBooking={openRevisitScheduleInBookingModal}
               onAddPatientNote={openPatientNotesModal}
               reportsTriggerKey={reportsTriggerKey}
             />
@@ -1672,12 +1806,13 @@ export default function App() {
                   setStatusModalOpen(true);
                 }}
                 onViewAppointmentDetails={(apt) => {
+                  setDetailsReadOnly(false);
                   setDetailsTargetPatient(null);
                   setSelectedAppointment(apt);
                   setDetailsModalOpen(true);
                 }}
                 onEditAppointment={openEditAppointment}
-                onViewPatientHistory={handleViewPatientHistory}
+                onViewPatientHistory={(pat) => handleViewPatientHistory(pat, { readOnly: false })}
                 onViewRegistryDetails={openRegistryDetails}
                 onEditRegistryRecord={openEditRegistryRecord}
                 registryRefreshKey={registryRefreshKey}
@@ -1691,7 +1826,7 @@ export default function App() {
                 onRescheduleAppointment={openReschedule}
                 onMarkNotConfirmed={openNotConfirmed}
                 onMarkNotArrived={openNotArrived}
-                onScheduleRevisit={openRevisitForPatient}
+                onScheduleRevisit={openRevisitScheduleInBookingModal}
                 onRefreshData={fetchAllData}
                 onNotify={notify}
                 onOpenAddDoctor={() => {
@@ -1739,11 +1874,13 @@ export default function App() {
           existingAppointments={appointments}
           initialMobile={bookingInitialMobile}
           initialPrefill={bookingInitialPrefill}
+          revisitContext={bookingRevisitContext}
           editingAppointment={editingBookingAppointment}
           onClose={() => {
             setBookingModalOpen(false);
             setBookingInitialMobile('');
             setBookingInitialPrefill(null);
+            setBookingRevisitContext(null);
             setEditingBookingAppointment(null);
           }}
           onSuccess={async () => {
@@ -1842,7 +1979,14 @@ export default function App() {
         />
       )}
 
-      {canRegisterPatientArrival(currentUser.role) && (
+      {(canRegisterPatientArrival(currentUser.role) ||
+        (currentUser.role === 'sales' &&
+          Boolean(
+            registrationTargetAppointment &&
+              (registrationTargetAppointment.isRevisit ||
+                registrationTargetAppointment.visitType === 'Revisit' ||
+                String(registrationTargetAppointment.id || '').startsWith('apt-rev-'))
+          ))) && (
         <PatientRegistrationModal
           open={registrationModalOpen}
           appointment={registrationTargetAppointment}
@@ -1871,26 +2015,39 @@ export default function App() {
         patients={patients}
         appointments={appointments}
         hospitals={hospitals}
-        canEdit={canEditDetailsTarget}
+        canEdit={!detailsReadOnly && canEditDetailsTarget}
         onClose={() => {
           setDetailsModalOpen(false);
           setDetailsTargetPatient(null);
+          setDetailsReadOnly(false);
         }}
-        onUpdateStatus={(apt) => {
-          setSelectedAppointment(apt);
-          setStatusModalTargetStatus(null);
-          setStatusModalAllowedStatuses(null);
-          setStatusModalOpen(true);
-        }}
-        onEditRecord={({ appointment: apt, patient: pat }) => {
-          const openedFromAppointment = !detailsTargetPatient && Boolean(apt);
-          setDetailsModalOpen(false);
-          if (openedFromAppointment && apt) {
-            openEditAppointment(apt);
-          } else {
-            openEditRegistryRecord(apt ? 'appointment' : 'patient', pat || detailsTargetPatient, apt);
-          }
-        }}
+        onUpdateStatus={
+          detailsReadOnly
+            ? undefined
+            : (apt) => {
+                setSelectedAppointment(apt);
+                setStatusModalTargetStatus(null);
+                setStatusModalAllowedStatuses(null);
+                setStatusModalOpen(true);
+              }
+        }
+        onEditRecord={
+          detailsReadOnly
+            ? undefined
+            : ({ appointment: apt, patient: pat }) => {
+                const openedFromAppointment = !detailsTargetPatient && Boolean(apt);
+                setDetailsModalOpen(false);
+                if (openedFromAppointment && apt) {
+                  openEditAppointment(apt);
+                } else {
+                  openEditRegistryRecord(
+                    apt ? 'appointment' : 'patient',
+                    pat || detailsTargetPatient,
+                    apt
+                  );
+                }
+              }
+        }
       />
 
       <EditRecordModal
@@ -1941,6 +2098,9 @@ export default function App() {
         onSuccess={async () => {
           await fetchAllData();
           setRegistryRefreshKey((k) => k + 1);
+          if (historyModalOpen && selectedPatientHistory) {
+            void handleViewPatientHistory(selectedPatientHistory, { readOnly: historyReadOnly });
+          }
         }}
         onNotify={notify}
       />
@@ -1951,18 +2111,30 @@ export default function App() {
         appointments={appointments}
         overrideAppointments={historyOverrideAppointments}
         followUps={historyOverrideFollowUps ?? followUps}
+        patientNotes={historyOverridePatientNotes}
         loading={historyLoading}
         hospitals={hospitals}
         onClose={() => {
           setHistoryModalOpen(false);
+          setHistoryReadOnly(false);
           setHistoryOverrideAppointments(null);
           setHistoryOverrideFollowUps(null);
+          setHistoryOverridePatientNotes([]);
         }}
         onScheduleRevisit={
-          canRevisitHistoryPatient
+          !historyReadOnly && canRevisitHistoryPatient
             ? (pat) => {
                 setHistoryModalOpen(false);
                 openRevisitForPatient(pat);
+              }
+            : undefined
+        }
+        onAddNote={
+          !historyReadOnly && resolvedHistoryPatient
+            ? (pat) => {
+                const latestApt =
+                  (historyOverrideAppointments && historyOverrideAppointments[0]) || null;
+                openPatientNotesModal({ patient: pat, appointment: latestApt });
               }
             : undefined
         }
@@ -2041,6 +2213,7 @@ export default function App() {
         tasks={pendingArrivalTasks}
         disableEscape={statusModalOpen || detailsModalOpen || patientNotesModalOpen}
         onViewDetails={(apt) => {
+          setDetailsReadOnly(false);
           setDetailsTargetPatient(null);
           setSelectedAppointment(apt);
           setDetailsModalOpen(true);
@@ -2100,7 +2273,10 @@ export default function App() {
           setRescheduleModalOpen(false);
           setRescheduleTarget(null);
         }}
-        onSuccess={fetchAllData}
+        onSuccess={async () => {
+          await fetchAllData();
+          setRegistryRefreshKey((k) => k + 1);
+        }}
         onNotify={notify}
       />
 
@@ -2121,12 +2297,17 @@ export default function App() {
       <PatientNotesModal
         isOpen={patientNotesModalOpen}
         target={patientNotesTarget}
+        currentUserRole={currentUser.role}
         onClose={() => {
           setPatientNotesModalOpen(false);
           setPatientNotesTarget(null);
         }}
         onNoteSaved={() => {
           void fetchAllData(true);
+          setRegistryRefreshKey((k) => k + 1);
+          if (historyModalOpen && selectedPatientHistory) {
+            void handleViewPatientHistory(selectedPatientHistory, { readOnly: historyReadOnly });
+          }
         }}
         onNotify={(type, msg) =>
           notify(

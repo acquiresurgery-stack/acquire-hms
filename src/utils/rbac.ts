@@ -24,7 +24,7 @@ export const ROLE_LABELS: Record<UserRole, string> = {
 export const ROLE_DESCRIPTIONS: Record<UserRole, string> = {
   admin: 'Full access to all Admin Dashboard modules, hospitals, users, and permissions.',
   sales:
-    'Restricted Sales Workspace: Hospital Directory, Appointments, and stage-wise Follow-Up sections (Package Follow-up, Surgery Recommended Follow-up, Follow-up) for own bookings and follow-up tracking.',
+    'Sales Workspace: Hospital Directory, Global Patient Directory (view-only across all hospitals), Appointments, and stage-wise Follow-Up sections (Package Follow-up, Surgery Recommended Follow-up, Follow-up) for own bookings and follow-up tracking.',
   front_desk:
     'Restricted Hospital Dashboard: Appointments, Arrived Patients, and Patient Registry for assigned hospital.',
   hospital_admin:
@@ -36,6 +36,7 @@ export const ALL_ADMIN_TABS: AdminTab[] = [
   'hospitals',
   'departments',
   'hospital-directory',
+  'global-patient-directory',
   'appointments',
   'package-followup',
   'surgery-recommended-followup',
@@ -72,6 +73,7 @@ export const HOSPITAL_ADMIN_ALLOWED_HOSPITAL_TABS: HospitalTab[] = [
 
 export const SALES_ALLOWED_ADMIN_TABS: AdminTab[] = [
   'hospital-directory',
+  'global-patient-directory',
   'appointments',
   'package-followup',
   'surgery-recommended-followup',
@@ -123,9 +125,9 @@ export const ROLE_PERMISSION_MATRIX: RolePermissionMatrixRow[] = [
     hospital_admin: 'Own Hospital',
   },
   {
-    section: 'Global Patient Registry',
+    section: 'Global Patient Registry / Directory',
     admin: 'Full (All Hospitals)',
-    sales: 'No',
+    sales: 'Global View-Only (All Hospitals)',
     front_desk: 'Own Hospital',
     hospital_admin: 'Own Hospital',
   },

@@ -1,17 +1,31 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { StickyNote, X, Loader2, AlertTriangle, Send, Clock, User } from 'lucide-react';
-import { PatientNote, PatientNoteTarget } from '../../types/hms';
+import { PatientNote, PatientNoteTarget, PatientNoteType, UserRole } from '../../types/hms';
 import {
-  formatPatientNoteDateTime,
+  formatIstDateAndTimeParts,
   formatPatientNoteRoleLabel,
+  getDefaultNoteTypeForRole,
+  parsePatientNoteTypeAndContent,
   sortPatientNotesNewestFirst,
 } from '../../utils/hmsLogic';
 import { apiFetch } from '../../utils/api';
 
+const SELECTABLE_NOTE_TYPES: PatientNoteType[] = [
+  'Sales Note',
+  'Front Desk Note',
+  'Hospital Admin Note',
+  'Admin Note',
+  'Clinical Note',
+  'Consultation Remark',
+  'Follow-Up Note',
+  'Surgery & Package Remark',
+];
+
 interface PatientNotesModalProps {
   isOpen: boolean;
   target: PatientNoteTarget | null;
+  currentUserRole?: UserRole | string;
   onClose: () => void;
   onNotify: (type: 'success' | 'error' | 'info', message: string) => void;
   onNoteSaved?: (note: PatientNote) => void;
@@ -20,14 +34,17 @@ interface PatientNotesModalProps {
 export const PatientNotesModal: React.FC<PatientNotesModalProps> = ({
   isOpen,
   target,
+  currentUserRole,
   onClose,
   onNotify,
   onNoteSaved,
 }) => {
+  const defaultNoteType = getDefaultNoteTypeForRole(currentUserRole);
   const [notes, setNotes] = useState<PatientNote[]>([]);
   const [loading, setLoading] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [newNote, setNewNote] = useState('');
+  const [noteType, setNoteType] = useState<PatientNoteType>(defaultNoteType);
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -74,12 +91,14 @@ export const PatientNotesModal: React.FC<PatientNotesModalProps> = ({
   useEffect(() => {
     if (!isOpen || !target) return;
     setNewNote('');
+    setNoteType(getDefaultNoteTypeForRole(currentUserRole));
     setFormError(null);
     setFetchError(null);
     setNotes([]);
     void loadNotes(target);
   }, [
     isOpen,
+    currentUserRole,
     target?.patientId,
     target?.caseNumber,
     target?.patientRecordId,
@@ -124,6 +143,7 @@ export const PatientNotesModal: React.FC<PatientNotesModalProps> = ({
           patientMobile: target.patientMobile || '',
           hospitalId: target.hospitalId || '',
           note: trimmed,
+          noteType,
         }),
       });
       const data = (await res.json().catch(() => ({}))) as {
@@ -222,6 +242,27 @@ export const PatientNotesModal: React.FC<PatientNotesModalProps> = ({
 
           {/* Add New Note Form */}
           <form onSubmit={handleSubmit} className="space-y-3" autoComplete="off">
+            <div>
+              <label
+                htmlFor="patient-note-type-select"
+                className="block text-xs font-semibold text-slate-700 mb-1"
+              >
+                Note Type
+              </label>
+              <select
+                id="patient-note-type-select"
+                value={noteType}
+                onChange={(e) => setNoteType(e.target.value as PatientNoteType)}
+                data-testid="patient-notes-type-select"
+                className="w-full sm:w-64 h-9 px-3 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 cursor-pointer"
+              >
+                {SELECTABLE_NOTE_TYPES.map((opt) => (
+                  <option key={opt} value={opt}>
+                    {opt}
+                  </option>
+                ))}
+              </select>
+            </div>
             <div>
               <div className="flex items-center justify-between mb-1.5">
                 <label
@@ -326,28 +367,40 @@ export const PatientNotesModal: React.FC<PatientNotesModalProps> = ({
                 className="divide-y divide-slate-200 border border-slate-200 rounded-lg bg-white"
                 data-testid="patient-notes-history-list"
               >
-                {notes.map((item) => (
-                  <li key={item.id} className="p-4 space-y-1.5">
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
-                      <span className="inline-flex items-center gap-1 font-medium text-slate-700">
-                        <Clock className="w-3.5 h-3.5 text-slate-400" />
-                        {formatPatientNoteDateTime(item.createdAt)}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span className="inline-flex items-center gap-1 font-medium text-slate-800">
-                        <User className="w-3.5 h-3.5 text-slate-400" />
-                        {item.createdByName || 'Staff'}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-medium text-blue-700">
-                        {formatPatientNoteRoleLabel(item.createdByRole)}
-                      </span>
-                    </div>
-                    <p className="text-sm text-slate-800 whitespace-pre-wrap break-words leading-relaxed">
-                      {item.note}
-                    </p>
-                  </li>
-                ))}
+                {notes.map((item) => {
+                  const parsed = parsePatientNoteTypeAndContent(
+                    item.note,
+                    item.createdByRole,
+                    item.noteType
+                  );
+                  const ist = formatIstDateAndTimeParts(item.createdAt);
+                  return (
+                    <li key={item.id} className="p-4 space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
+                          <span className="inline-flex items-center px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 text-[11px] font-semibold">
+                            {parsed.noteType}
+                          </span>
+                          <span className="inline-flex items-center gap-1 font-medium text-slate-800">
+                            <User className="w-3.5 h-3.5 text-slate-400" />
+                            {item.createdByName || 'Staff'}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-medium text-blue-700">
+                            {formatPatientNoteRoleLabel(item.createdByRole)}
+                          </span>
+                        </div>
+                        <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 tabular-nums">
+                          <Clock className="w-3.5 h-3.5 text-slate-400" />
+                          {ist.date} · {ist.time}
+                        </span>
+                      </div>
+                      <p className="text-sm text-slate-800 whitespace-pre-wrap break-words leading-relaxed">
+                        {parsed.content}
+                      </p>
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </div>

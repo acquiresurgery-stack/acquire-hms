@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
+  buildUnifiedPatientNotesHistory,
+  buildUnifiedStatusHistory,
   computeAppointmentTrend,
   computeClinicalWorkflowReport,
   computeDepartmentVolumeReport,
@@ -8,6 +12,9 @@ import {
   computeLeadStatusSummary,
   computeStatusBreakdown,
   computeSurgeryFinancialSummary,
+  encodeNoteWithType,
+  formatIstDateAndTimeParts,
+  parsePatientNoteTypeAndContent,
   filterAppointments,
   filterHospitalQueue,
   formatCurrency,
@@ -5936,5 +5943,325 @@ test('No Show status integrates cleanly across status lists, filters, revenue, f
   assert.equal(noShowStage.revenue, 0);
 });
 
+test('Global Patient Directory History: IST date/time formatting, note type encoding/parsing, Status History timeline, and Complete Notes History', () => {
+  // 1. IST Date & Time formatting (2026-12-10T06:30:00.000Z === 10 Dec 2026, 12:00 PM IST)
+  const ist = formatIstDateAndTimeParts('2026-12-10T06:30:00.000Z');
+  assert.equal(ist.date, '10 Dec 2026');
+  assert.equal(ist.time, '12:00 PM IST');
 
+  // 2. Note type encoding & parsing preserves role defaults & explicit clinical/surgery types
+  assert.equal(encodeNoteWithType('Called patient', 'Sales Note', 'sales'), 'Called patient');
+  const encodedClinical = encodeNoteWithType('BP normal, fit for surgery', 'Clinical Note', 'sales');
+  assert.equal(encodedClinical, '[Clinical Note] BP normal, fit for surgery');
+  const parsedClinical = parsePatientNoteTypeAndContent(encodedClinical, 'sales');
+  assert.equal(parsedClinical.noteType, 'Clinical Note');
+  assert.equal(parsedClinical.content, 'BP normal, fit for surgery');
 
+  // 3. Unified Status History across initial visit + revisit, newest first, with Previous Status & Role
+  const visit1: Appointment = {
+    id: 'apt-hist-1',
+    hospitalId: 'hosp-1',
+    patientId: 'PID-7777',
+    patientName: 'Rohan Sharma',
+    patientMobile: '+91 9876543210',
+    age: 38,
+    gender: 'Male',
+    department: 'General Surgery',
+    doctorName: 'Dr. Mehta',
+    appointmentDate: '2026-12-08',
+    appointmentTime: '10:00 AM',
+    bookingSource: 'Facebook',
+    status: 'Package Proposal',
+    chiefComplaint: 'Hernia',
+    remarks: 'Ultrasound confirmed inguinal hernia.',
+    packageAmount: 45000,
+    packageRemarks: 'Shared laparoscopic package quote',
+    packageUpdatedAt: '2026-12-08T11:30:00.000Z',
+    followUpDate: '2026-12-10',
+    surgeryDate: '',
+    surgeryName: 'Laparoscopic Hernia Repair',
+    surgeonName: 'Dr. Mehta',
+    bookedBy: 'Asha Sales',
+    bookedByRole: 'sales',
+    statusHistory: [
+      {
+        status: 'Scheduled',
+        actionType: 'booking',
+        timestamp: '2026-12-07T09:00:00.000Z',
+        updatedBy: 'Asha Sales',
+        remarks: 'Appointment booked successfully.',
+      },
+      {
+        status: 'Arrived',
+        actionType: 'registration_arrival',
+        timestamp: '2026-12-08T09:45:00.000Z',
+        updatedBy: 'Priya Front Desk',
+        remarks: 'Patient registered at reception and marked as Arrived.',
+      },
+      {
+        previousStatus: 'Arrived',
+        status: 'Package Proposal',
+        actionType: 'status_update',
+        timestamp: '2026-12-08T11:30:00.000Z',
+        updatedBy: 'Dr. Admin',
+        updatedByRole: 'hospital_admin',
+        remarks: 'Package Proposal ($45000): Shared laparoscopic package quote',
+      },
+    ],
+    createdAt: '2026-12-07T09:00:00.000Z',
+  };
+
+  const revisit2: Appointment = {
+    ...visit1,
+    id: 'apt-hist-2',
+    hospitalId: 'hosp-2',
+    appointmentDate: '2026-12-11',
+    appointmentTime: '11:00 AM',
+    status: 'Scheduled',
+    isRevisit: true,
+    previousAppointmentId: 'apt-hist-1',
+    remarks: 'Returning for pre-op clearance',
+    packageAmount: null,
+    packageRemarks: '',
+    statusHistory: [
+      {
+        previousStatus: 'New Revisit',
+        status: 'Scheduled',
+        actionType: 'revisit',
+        timestamp: '2026-12-10T08:00:00.000Z',
+        updatedBy: 'Asha Sales',
+        updatedByRole: 'sales',
+        remarks: 'Returning for pre-op clearance',
+      },
+    ],
+    createdAt: '2026-12-10T08:00:00.000Z',
+  };
+
+  const statusTimeline = buildUnifiedStatusHistory([visit1, revisit2], sampleHospitals);
+  assert.equal(statusTimeline.length, 4);
+  // Newest first
+  assert.equal(statusTimeline[0].newStatus, 'Scheduled');
+  assert.equal(statusTimeline[0].previousStatus, 'New Revisit');
+  assert.equal(statusTimeline[0].updatedByRole, 'Sales');
+  assert.equal(statusTimeline[1].newStatus, 'Package Proposal');
+  assert.equal(statusTimeline[1].previousStatus, 'Arrived');
+  assert.equal(statusTimeline[1].updatedByRole, 'Hospital Admin');
+  // Legacy entries infer previousStatus & role properly
+  assert.equal(statusTimeline[2].newStatus, 'Arrived');
+  assert.equal(statusTimeline[2].previousStatus, 'Scheduled');
+  assert.equal(statusTimeline[2].updatedByRole, 'Front Desk');
+  assert.equal(statusTimeline[3].newStatus, 'Scheduled');
+  assert.equal(statusTimeline[3].previousStatus, 'New Booking');
+
+  // 4. Complete Notes & Clinical Notes History aggregates all note sources newest first without losing clinical notes
+  const unifiedNotes = buildUnifiedPatientNotesHistory(
+    [
+      {
+        id: 'n-1',
+        patientId: 'PID-7777',
+        patientName: 'Rohan Sharma',
+        hospitalId: 'hosp-1',
+        note: 'Patient asked about EMI options',
+        noteType: 'Sales Note',
+        createdAt: '2026-12-10T10:00:00.000Z',
+        createdByUserId: 'u-sales',
+        createdByName: 'Asha Sales',
+        createdByRole: 'sales',
+      },
+      {
+        id: 'n-2',
+        patientId: 'PID-7777',
+        patientName: 'Rohan Sharma',
+        hospitalId: 'hosp-1',
+        note: '[Clinical Note] Fasting labs advised before OT',
+        createdAt: '2026-12-09T09:00:00.000Z',
+        createdByUserId: 'u-fd',
+        createdByName: 'Priya Front Desk',
+        createdByRole: 'front_desk',
+      },
+    ],
+    [visit1, revisit2],
+    [
+      {
+        id: 'fu-1',
+        patientId: 'PID-7777',
+        patientName: 'Rohan Sharma',
+        patientMobile: '+91 9876543210',
+        hospitalId: 'hosp-1',
+        appointmentId: 'apt-hist-1',
+        followUpType: 'Package Follow-up',
+        scheduledDate: '2026-12-10',
+        status: 'Pending',
+        latestNote: 'Follow-up call scheduled for evening',
+        notesHistory: [
+          {
+            id: 'fnh-1',
+            note: 'Follow-up call scheduled for evening',
+            status: 'Pending',
+            scheduledDate: '2026-12-10',
+            action: 'created',
+            createdAt: '2026-12-09T14:00:00.000Z',
+            createdBy: 'Asha Sales',
+          },
+        ],
+        assignedStaffName: 'Asha Sales',
+        createdAt: '2026-12-09T14:00:00.000Z',
+        createdBy: 'Asha Sales',
+        updatedAt: '2026-12-09T14:00:00.000Z',
+        updatedBy: 'Asha Sales',
+      },
+    ],
+    sampleHospitals
+  );
+
+  // Newest first ordering
+  assert.equal(unifiedNotes[0].noteContent, 'Patient asked about EMI options');
+  assert.equal(unifiedNotes[0].noteType, 'Sales Note');
+  assert.equal(unifiedNotes[0].role, 'Sales');
+
+  // Includes Clinical Note, Follow-Up Note, Consultation Remark, and Surgery & Package Remark
+  assert.ok(unifiedNotes.some((n) => n.noteType === 'Clinical Note' && n.noteContent === 'Fasting labs advised before OT'));
+  assert.ok(unifiedNotes.some((n) => n.noteType === 'Follow-Up Note' && n.noteContent === 'Follow-up call scheduled for evening'));
+  assert.ok(unifiedNotes.some((n) => n.noteType === 'Surgery & Package Remark'));
+  assert.ok(unifiedNotes.some((n) => n.noteContent.includes('Ultrasound confirmed inguinal hernia.')));
+});
+
+test('Sales Global Patient Directory Revisit reuses exact Front Desk Arrived & Schedule workflow without duplicating logic or patients', () => {
+  // 1. Schedule Revisit: prefilled patient with empty Appointment Date & Time Slot must require user to choose new date & slot
+  const emptyScheduleErrors = validateBookingForm(
+    {
+      hospitalId: 'hosp-1',
+      patientName: 'Rohan Sharma',
+      patientMobile: '+91 9876543210',
+      chiefComplaint: 'General Consultation',
+      doctorName: 'Dr. Anita Rao',
+      department: 'General Medicine',
+      bookingSource: 'Walk-in',
+      sourceDetails: '',
+      appointmentDate: '',
+      appointmentTime: '',
+      remarks: '',
+    },
+    'admin',
+    []
+  );
+  assert.equal(emptyScheduleErrors.appointmentDate, 'Appointment date is required.');
+  assert.equal(emptyScheduleErrors.appointmentTime, 'Time slot is required.');
+
+  const filledScheduleErrors = validateBookingForm(
+    {
+      hospitalId: 'hosp-1',
+      patientName: 'Rohan Sharma',
+      patientMobile: '+91 9876543210',
+      chiefComplaint: 'General Consultation',
+      doctorName: 'Dr. Anita Rao',
+      department: 'General Medicine',
+      bookingSource: 'Walk-in',
+      sourceDetails: '',
+      appointmentDate: '2026-12-22',
+      appointmentTime: '11:30 AM',
+      remarks: '',
+    },
+    'admin',
+    []
+  );
+  assert.deepEqual(filledScheduleErrors, {});
+
+  // 2. Arrived Revisit: Patient Registration prefill preserves existing patient details and Revisit Arrival history preserves original Patient ID
+  const existingPatient: Patient = {
+    id: 'pat-rev-orig-1',
+    patientId: 'PID-4321',
+    caseNumber: 'PID-4321',
+    name: 'Meera Nair',
+    mobile: '+91 9811122334',
+    age: 38,
+    gender: 'Female',
+    occupation: 'Architect',
+    hasInsurance: 'Yes',
+    insuranceCompany: 'Star Health',
+    howDidYouHearAboutUs: 'Doctor Recommended',
+    sourceDetails: 'Dr. Verma Clinic',
+    condition: 'Gallbladder Stone',
+    assignedDoctor: 'Dr. Anita Rao',
+    address: '',
+    bloodGroup: '',
+    medicalHistory: 'Gallbladder Stone',
+    hospitalId: 'hosp-1',
+  };
+
+  const syntheticArrivedRevisit: Appointment = {
+    ...sampleAppointments[0],
+    id: 'apt-rev-1700000001',
+    hospitalId: 'hosp-1',
+    patientId: 'PID-4321',
+    patientName: 'Meera Nair',
+    patientMobile: '+91 9811122334',
+    age: 38,
+    gender: 'Female',
+    doctorName: 'Dr. Anita Rao',
+    chiefComplaint: 'Gallbladder Stone',
+    bookingSource: 'Doctor Recommended',
+    sourceDetails: 'Dr. Verma Clinic',
+    isRevisit: true,
+    visitType: 'Revisit',
+    revisitReferenceId: 'REV-5821',
+    previousAppointmentId: 'apt-orig-1',
+    status: 'Arrived',
+    registrationCompleted: true,
+    statusHistory: [
+      {
+        previousStatus: 'New Revisit',
+        status: 'Arrived',
+        actionType: 'revisit_arrival',
+        timestamp: '2026-12-11T09:15:00.000Z',
+        updatedBy: 'Asha Sales',
+        updatedByRole: 'sales',
+        remarks: 'Revisit (REV-5821) registered and marked as Arrived. Insurance: Star Health.',
+      },
+    ],
+  };
+
+  const prefilledReg = buildRegistrationFormFromAppointment(syntheticArrivedRevisit, existingPatient);
+  assert.equal(prefilledReg.age, '38');
+  assert.equal(prefilledReg.gender, 'Female');
+  assert.equal(prefilledReg.mobile, '+91 9811122334');
+  assert.equal(prefilledReg.occupation, 'Architect');
+  assert.equal(prefilledReg.hasInsurance, 'Yes');
+  assert.equal(prefilledReg.insuranceCompany, 'Star Health');
+  assert.equal(prefilledReg.assignedDoctor, 'Dr. Anita Rao');
+
+  const statusTimeline = buildUnifiedStatusHistory([syntheticArrivedRevisit], sampleHospitals);
+  assert.equal(statusTimeline.length, 1);
+  assert.equal(statusTimeline[0].previousStatus, 'New Revisit');
+  assert.equal(statusTimeline[0].newStatus, 'Arrived');
+  assert.equal(statusTimeline[0].updatedByRole, 'Sales');
+  assert.ok(statusTimeline[0].remarks.includes('REV-5821'));
+
+  // 3. Structural reuse & RBAC guard checks across shared components and server routes
+  const masterTableSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/MasterAdminRegistryTable.tsx'),
+    'utf8'
+  );
+  const salesDirSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/views/SalesGlobalPatientDirectoryView.tsx'),
+    'utf8'
+  );
+  const bookingModalSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/modals/BookingModal.tsx'),
+    'utf8'
+  );
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
+
+  assert.ok(masterTableSrc.includes('<RevisitChoiceModal'), 'Front Desk table must use shared RevisitChoiceModal');
+  assert.ok(salesDirSrc.includes('<RevisitChoiceModal'), 'Sales Global Directory must reuse exact same RevisitChoiceModal');
+  assert.ok(
+    bookingModalSrc.includes("visitType: 'Revisit'") &&
+      bookingModalSrc.includes('initialPrefill?.appointmentDate !== undefined'),
+    'BookingModal must support Visit Type: Revisit and keep empty Appointment Date when prefilled as blank'
+  );
+  assert.ok(
+    serverSrc.includes("if (user.role === 'sales' && !isRevisitRequest)") &&
+      serverSrc.includes("String(id || '').startsWith('apt-rev-')"),
+    'Server register-arrival route must restrict Sales strictly to revisit arrivals and persist synthetic apt-rev-* revisit records'
+  );
+});

@@ -70,11 +70,12 @@ test('enforces Role & Permission Matrix across dashboards and tabs', () => {
   assert.deepEqual(getAllowedAdminTabs('admin'), ALL_ADMIN_TABS);
   assert.deepEqual(getAllowedHospitalTabs('admin'), []);
 
-  // Sales (Hospital Directory, Appointments & 3 Stage-Wise Follow-Up sections only)
+  // Sales (Hospital Directory, Global Patient Directory, Appointments & 3 Stage-Wise Follow-Up sections)
   assert.equal(canAccessAdminDashboard('sales'), true);
   assert.equal(canAccessHospitalDashboard('sales'), false);
   assert.deepEqual(getAllowedAdminTabs('sales'), [
     'hospital-directory',
+    'global-patient-directory',
     'appointments',
     'package-followup',
     'surgery-recommended-followup',
@@ -82,6 +83,7 @@ test('enforces Role & Permission Matrix across dashboards and tabs', () => {
   ]);
   assert.deepEqual(getAllowedAdminTabs('sales'), SALES_ALLOWED_ADMIN_TABS);
   assert.equal(canAccessAdminTab('sales', 'hospital-directory'), true);
+  assert.equal(canAccessAdminTab('sales', 'global-patient-directory'), true);
   assert.equal(canAccessAdminTab('sales', 'appointments'), true);
   assert.equal(canAccessAdminTab('sales', 'package-followup'), true);
   assert.equal(canAccessAdminTab('sales', 'surgery-recommended-followup'), true);
@@ -211,6 +213,11 @@ test('blocks unauthorized direct URL navigation and resolves permitted redirects
   const salesAllowed = resolveAuthorizedRoute('sales', '/admin/appointments');
   assert.equal(salesAllowed.denied, false);
   assert.equal(salesAllowed.adminTab, 'appointments');
+
+  const salesGlobalDirectoryAllowed = resolveAuthorizedRoute('sales', '/admin/global-patient-directory');
+  assert.equal(salesGlobalDirectoryAllowed.denied, false);
+  assert.equal(salesGlobalDirectoryAllowed.adminTab, 'global-patient-directory');
+  assert.equal(salesGlobalDirectoryAllowed.path, '/admin/global-patient-directory');
 
   const salesPackageFollowUpsAllowed = resolveAuthorizedRoute('sales', '/admin/package-followup');
   assert.equal(salesPackageFollowUpsAllowed.denied, false);

@@ -394,9 +394,14 @@ export const RevisitModal: React.FC<RevisitModalProps> = ({
         <form onSubmit={handleSubmit} className="flex-1 min-h-0 flex flex-col" noValidate>
           <div className="overflow-y-auto p-5 sm:p-6 space-y-4">
             {/* Linked Existing Patient Summary */}
-            <div className="p-3.5 rounded-lg bg-blue-50/60 border border-blue-200/80 text-xs space-y-1">
+            <div className="p-3.5 rounded-lg bg-blue-50/60 border border-blue-200/80 text-xs space-y-1.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-bold text-slate-900 text-sm">{patient.name}</span>
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="font-bold text-slate-900 text-sm truncate">{patient.name}</span>
+                  <span className="inline-flex items-center px-2 py-0.5 rounded bg-blue-100 text-blue-800 border border-blue-200 text-[11px] font-semibold shrink-0">
+                    Visit Type: Revisit
+                  </span>
+                </div>
                 <span className="font-mono font-semibold text-blue-800 tabular-nums">
                   {patient.patientId}
                 </span>
