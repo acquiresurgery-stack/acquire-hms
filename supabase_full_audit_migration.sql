@@ -82,6 +82,8 @@ CREATE TABLE IF NOT EXISTS public.hms_hospital_treatments (
   description text DEFAULT '',
   price numeric(12, 2) DEFAULT 0,
   surgery_cost numeric(12, 2),
+  min_price numeric(12, 2),
+  max_price numeric(12, 2),
   created_at timestamptz DEFAULT now(),
   updated_at timestamptz DEFAULT now()
 );
@@ -91,6 +93,8 @@ ALTER TABLE IF EXISTS public.hms_hospital_treatments
   ADD COLUMN IF NOT EXISTS description text DEFAULT '',
   ADD COLUMN IF NOT EXISTS price numeric(12, 2) DEFAULT 0,
   ADD COLUMN IF NOT EXISTS surgery_cost numeric(12, 2),
+  ADD COLUMN IF NOT EXISTS min_price numeric(12, 2),
+  ADD COLUMN IF NOT EXISTS max_price numeric(12, 2),
   ADD COLUMN IF NOT EXISTS created_at timestamptz DEFAULT now(),
   ADD COLUMN IF NOT EXISTS updated_at timestamptz DEFAULT now();
 
@@ -100,6 +104,13 @@ SET surgery_cost = price
 WHERE surgery_cost IS NULL
   AND price IS NOT NULL
   AND price > 0;
+
+UPDATE public.hms_hospital_treatments
+SET
+  min_price = COALESCE(NULLIF(min_price, 0), NULLIF(surgery_cost, 0), NULLIF(price, 0)),
+  max_price = COALESCE(NULLIF(max_price, 0), NULLIF(min_price, 0), NULLIF(surgery_cost, 0), NULLIF(price, 0))
+WHERE min_price IS NULL
+   OR max_price IS NULL;
 
 CREATE INDEX IF NOT EXISTS idx_hms_hospital_treatments_hospital_id
   ON public.hms_hospital_treatments (hospital_id);
@@ -113,7 +124,103 @@ BEGIN
       ADD CONSTRAINT hms_hospital_treatments_surgery_cost_nonneg
       CHECK (surgery_cost IS NULL OR surgery_cost >= 0);
   END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'hms_hospital_treatments_price_range_valid'
+  ) THEN
+    ALTER TABLE public.hms_hospital_treatments
+      ADD CONSTRAINT hms_hospital_treatments_price_range_valid
+      CHECK (
+        (min_price IS NULL OR min_price >= 0)
+        AND (max_price IS NULL OR max_price >= 0)
+        AND (min_price IS NULL OR max_price IS NULL OR min_price <= max_price)
+      );
+  END IF;
 END $$;
+
+ALTER TABLE IF EXISTS public.hms_hospital_treatments ENABLE ROW LEVEL SECURITY;
+
+DO $$
+DECLARE
+  pol record;
+BEGIN
+  FOR pol IN
+    SELECT policyname
+    FROM pg_policies
+    WHERE schemaname = 'public'
+      AND tablename = 'hms_hospital_treatments'
+  LOOP
+    EXECUTE format('DROP POLICY IF EXISTS %I ON public.hms_hospital_treatments', pol.policyname);
+  END LOOP;
+END $$;
+
+CREATE POLICY hms_hospital_treatments_select_scoped
+  ON public.hms_hospital_treatments
+  FOR SELECT
+  USING (
+    EXISTS (
+      SELECT 1
+      FROM public.hms_user_profiles u
+      WHERE u.auth_user_id = auth.uid()
+        AND lower(coalesce(u.status, 'active')) NOT IN ('inactive', 'suspended')
+        AND (
+          u.role IN ('admin', 'sales')
+          OR (
+            u.role IN ('hospital_admin', 'front_desk')
+            AND u.hospital_id IS NOT NULL
+            AND u.hospital_id::text = hms_hospital_treatments.hospital_id::text
+          )
+        )
+    )
+  );
+
+CREATE POLICY hms_hospital_treatments_insert_admin_only
+  ON public.hms_hospital_treatments
+  FOR INSERT
+  WITH CHECK (
+    EXISTS (
+      SELECT 1
+      FROM public.hms_user_profiles u
+      WHERE u.auth_user_id = auth.uid()
+        AND lower(coalesce(u.status, 'active')) NOT IN ('inactive', 'suspended')
+        AND u.role = 'admin'
+    )
+  );
+
+CREATE POLICY hms_hospital_treatments_update_admin_only
+  ON public.hms_hospital_treatments
+  FOR UPDATE
+  USING (
+    EXISTS (
+      SELECT 1
+      FROM public.hms_user_profiles u
+      WHERE u.auth_user_id = auth.uid()
+        AND lower(coalesce(u.status, 'active')) NOT IN ('inactive', 'suspended')
+        AND u.role = 'admin'
+    )
+  )
+  WITH CHECK (
+    EXISTS (
+      SELECT 1
+      FROM public.hms_user_profiles u
+      WHERE u.auth_user_id = auth.uid()
+        AND lower(coalesce(u.status, 'active')) NOT IN ('inactive', 'suspended')
+        AND u.role = 'admin'
+    )
+  );
+
+CREATE POLICY hms_hospital_treatments_delete_admin_only
+  ON public.hms_hospital_treatments
+  FOR DELETE
+  USING (
+    EXISTS (
+      SELECT 1
+      FROM public.hms_user_profiles u
+      WHERE u.auth_user_id = auth.uid()
+        AND lower(coalesce(u.status, 'active')) NOT IN ('inactive', 'suspended')
+        AND u.role = 'admin'
+    )
+  );
 
 -- -----------------------------------------------------------------------------
 -- 4. DOCTORS, SCHEDULES & LONG LEAVES
@@ -824,6 +931,125 @@ CREATE POLICY hms_patient_notes_insert_scoped
   );
 
 -- -----------------------------------------------------------------------------
--- 10. RELOAD POSTGREST SCHEMA CACHE
+-- 10. CENTRALIZED DEPARTMENTS MANAGEMENT (public.hms_departments)
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.hms_departments (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  name text NOT NULL CHECK (char_length(btrim(name)) > 0),
+  is_active boolean NOT NULL DEFAULT true,
+  display_order integer NOT NULL DEFAULT 0,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+ALTER TABLE IF EXISTS public.hms_departments
+  ADD COLUMN IF NOT EXISTS is_active boolean NOT NULL DEFAULT true,
+  ADD COLUMN IF NOT EXISTS display_order integer NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now(),
+  ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now();
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_hms_departments_name_unique
+  ON public.hms_departments (lower(btrim(name)));
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM public.hms_departments) THEN
+    INSERT INTO public.hms_departments (id, name, is_active, display_order)
+    VALUES
+      ('11111111-1111-4111-8111-000000000001', 'Gastroenterology', true, 1),
+      ('11111111-1111-4111-8111-000000000002', 'General Surgery', true, 2),
+      ('11111111-1111-4111-8111-000000000003', 'General Medicine', true, 3),
+      ('11111111-1111-4111-8111-000000000004', 'Orthopaedics', true, 4),
+      ('11111111-1111-4111-8111-000000000005', 'Gynaecology', true, 5),
+      ('11111111-1111-4111-8111-000000000006', 'Urology', true, 6),
+      ('11111111-1111-4111-8111-000000000007', 'Cardiology', true, 7),
+      ('11111111-1111-4111-8111-000000000008', 'Neurology', true, 8),
+      ('11111111-1111-4111-8111-000000000009', 'ENT', true, 9),
+      ('11111111-1111-4111-8111-000000000010', 'Dermatology', true, 10),
+      ('11111111-1111-4111-8111-000000000011', 'Paediatrics', true, 11),
+      ('11111111-1111-4111-8111-000000000012', 'Oncology', true, 12)
+    ON CONFLICT DO NOTHING;
+
+    INSERT INTO public.hms_departments (name, is_active, display_order)
+    SELECT DISTINCT btrim(src.dept) AS name, true, 100
+    FROM (
+      SELECT department AS dept FROM public.hms_doctors WHERE coalesce(btrim(department), '') <> ''
+      UNION
+      SELECT department AS dept FROM public.hms_hospital_treatments WHERE coalesce(btrim(department), '') <> ''
+      UNION
+      SELECT department AS dept FROM public.hms_appointments WHERE coalesce(btrim(department), '') <> ''
+    ) src
+    ON CONFLICT DO NOTHING;
+  END IF;
+END $$;
+
+ALTER TABLE IF EXISTS public.hms_departments ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS hms_departments_select_authenticated ON public.hms_departments;
+CREATE POLICY hms_departments_select_authenticated
+  ON public.hms_departments
+  FOR SELECT
+  USING (
+    EXISTS (
+      SELECT 1
+      FROM public.hms_user_profiles u
+      WHERE u.auth_user_id = auth.uid()
+        AND lower(coalesce(u.status, 'active')) NOT IN ('inactive', 'suspended')
+    )
+  );
+
+DROP POLICY IF EXISTS hms_departments_insert_admin_only ON public.hms_departments;
+CREATE POLICY hms_departments_insert_admin_only
+  ON public.hms_departments
+  FOR INSERT
+  WITH CHECK (
+    EXISTS (
+      SELECT 1
+      FROM public.hms_user_profiles u
+      WHERE u.auth_user_id = auth.uid()
+        AND lower(coalesce(u.status, 'active')) NOT IN ('inactive', 'suspended')
+        AND u.role = 'admin'
+    )
+  );
+
+DROP POLICY IF EXISTS hms_departments_update_admin_only ON public.hms_departments;
+CREATE POLICY hms_departments_update_admin_only
+  ON public.hms_departments
+  FOR UPDATE
+  USING (
+    EXISTS (
+      SELECT 1
+      FROM public.hms_user_profiles u
+      WHERE u.auth_user_id = auth.uid()
+        AND lower(coalesce(u.status, 'active')) NOT IN ('inactive', 'suspended')
+        AND u.role = 'admin'
+    )
+  )
+  WITH CHECK (
+    EXISTS (
+      SELECT 1
+      FROM public.hms_user_profiles u
+      WHERE u.auth_user_id = auth.uid()
+        AND lower(coalesce(u.status, 'active')) NOT IN ('inactive', 'suspended')
+        AND u.role = 'admin'
+    )
+  );
+
+DROP POLICY IF EXISTS hms_departments_delete_admin_only ON public.hms_departments;
+CREATE POLICY hms_departments_delete_admin_only
+  ON public.hms_departments
+  FOR DELETE
+  USING (
+    EXISTS (
+      SELECT 1
+      FROM public.hms_user_profiles u
+      WHERE u.auth_user_id = auth.uid()
+        AND lower(coalesce(u.status, 'active')) NOT IN ('inactive', 'suspended')
+        AND u.role = 'admin'
+    )
+  );
+
+-- -----------------------------------------------------------------------------
+-- 11. RELOAD POSTGREST SCHEMA CACHE
 -- -----------------------------------------------------------------------------
 NOTIFY pgrst, 'reload schema';

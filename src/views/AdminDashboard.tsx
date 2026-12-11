@@ -22,6 +22,7 @@ import {
 import type {
   AdminTab,
   Appointment,
+  Department,
   Doctor,
   FollowUpRecord,
   FollowUpStaffOption,
@@ -33,6 +34,8 @@ import type {
 } from '../types/hms';
 import {
   canAccessAdminTab,
+  canAddDoctor,
+  canBookAppointment,
   canExportReports,
   canRegisterPatientArrival,
   canUserEditAppointment,
@@ -71,12 +74,14 @@ import { SalesAppointmentsView } from './SalesAppointmentsView';
 import { SalesPendingFollowUpsView } from './SalesPendingFollowUpsView';
 import { SalesStageFollowUpView } from './SalesStageFollowUpView';
 import { SalesHospitalDirectoryView } from './SalesHospitalDirectoryView';
+import { DepartmentsManagementView } from './DepartmentsManagementView';
 
 interface AdminDashboardProps {
   currentUser: UserAccount;
   activeTab: AdminTab;
   onChangeTab: (tab: AdminTab) => void;
   hospitals: Hospital[];
+  departments?: Department[];
   doctors: Doctor[];
   patients: Patient[];
   appointments: Appointment[];
@@ -133,6 +138,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   activeTab,
   onChangeTab,
   hospitals,
+  departments,
   doctors,
   patients,
   appointments,
@@ -717,6 +723,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             allAppointments={appointments}
             patients={patients}
             hospitals={hospitals}
+            departments={departments}
             doctors={doctors}
             isAdmin={true}
             currentUserRole={currentUser.role}
@@ -739,13 +746,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         role={currentUser.role === 'admin' ? 'admin' : 'sales'}
         hospitals={hospitals}
         doctors={doctors}
-        onBookAppointment={(prefill) => {
-          if (onOpenDirectoryBooking) {
-            onOpenDirectoryBooking(prefill);
-          } else {
-            onOpenBooking(prefill.patientMobile);
-          }
-        }}
+        onBookAppointment={
+          canBookAppointment(currentUser.role)
+            ? (prefill) => {
+                if (onOpenDirectoryBooking) {
+                  onOpenDirectoryBooking(prefill);
+                } else {
+                  onOpenBooking(prefill.patientMobile);
+                }
+              }
+            : undefined
+        }
         onManageHospitalTreatments={
           currentUser.role === 'admin' ? onManageTreatments : undefined
         }
@@ -767,6 +778,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         onChangeHospitalStatus={onChangeHospitalStatus}
         onDeleteHospital={onDeleteHospital}
         onRefreshHospitals={() => onRefreshData?.()}
+      />
+    );
+  }
+
+  if (activeTab === 'departments') {
+    return (
+      <DepartmentsManagementView
+        currentUser={currentUser}
+        departments={departments || []}
+        doctors={doctors}
+        hospitals={hospitals}
+        appointments={appointments}
+        loading={loading}
+        onRefreshData={onRefreshData}
+        onNotify={onNotify}
       />
     );
   }
@@ -801,6 +827,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       <AppointmentTable
         appointments={appointments}
         hospitals={hospitals}
+        departments={departments}
         doctors={doctors}
         patients={patients}
         loading={loading}
@@ -824,7 +851,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         onRescheduleAppointment={onRescheduleAppointment}
         onMarkNotArrived={onMarkNotArrived}
         onScheduleRevisit={
-          onScheduleRevisit
+          canBookAppointment(currentUser.role) && onScheduleRevisit
             ? (apt) => {
                 const pat =
                   patients.find(
@@ -835,7 +862,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             : undefined
         }
         onExportCSV={onExportCSV}
-        onBookNew={() => onOpenBooking()}
+        onBookNew={canBookAppointment(currentUser.role) ? () => onOpenBooking() : undefined}
         onAddPatientNote={
           onAddPatientNote
             ? (apt) => onAddPatientNote({ appointment: apt })
@@ -952,8 +979,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             : undefined
         }
         onRefreshData={onRefreshData}
-        onScheduleRevisit={onScheduleRevisit}
-        onRevisitArrived={onRevisitArrived}
+        onScheduleRevisit={canBookAppointment(currentUser.role) ? onScheduleRevisit : undefined}
+        onRevisitArrived={canRegisterPatientArrival(currentUser.role) ? onRevisitArrived : undefined}
         onAddPatientNote={
           onAddPatientNote
             ? (pat, apt) => onAddPatientNote({ patient: pat, appointment: apt })
@@ -970,9 +997,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         appointments={appointments}
         loading={loading}
         onViewHistory={(pat) => onViewPatientHistory(pat)}
-        onBookForPatient={(mobile) => onOpenBooking(mobile)}
+        onBookForPatient={
+          canBookAppointment(currentUser.role)
+            ? (mobile) => onOpenBooking(mobile)
+            : undefined
+        }
         onScheduleRevisit={
-          onScheduleRevisit ? (pat) => onScheduleRevisit(pat, null) : undefined
+          canBookAppointment(currentUser.role) && onScheduleRevisit
+            ? (pat) => onScheduleRevisit(pat, null)
+            : undefined
         }
         onAddPatientNote={
           onAddPatientNote
@@ -988,9 +1021,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       <DoctorsDirectoryView
         doctors={doctors}
         hospitals={hospitals}
+        departments={departments}
         isAdmin={true}
         loading={loading}
-        onAddDoctor={onOpenAddDoctor}
+        onAddDoctor={canAddDoctor(currentUser.role) ? onOpenAddDoctor : undefined}
         onEditDoctor={onEditDoctor}
       />
     );
@@ -1000,6 +1034,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     <MasterAdminReportsView
       currentUser={currentUser}
       hospitals={hospitals}
+      departments={departments}
       doctors={doctors}
       patients={patients}
       appointments={appointments}

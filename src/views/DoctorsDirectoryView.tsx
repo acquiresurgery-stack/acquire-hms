@@ -1,11 +1,11 @@
 import React, { useState, useMemo } from 'react';
 import { Search, Plus, Stethoscope, RefreshCw, Clock, X, Pencil } from 'lucide-react';
-import type { Doctor, Hospital } from '../types/hms';
-import { DEPARTMENTS } from '../types/hms';
+import type { Department, Doctor, Hospital } from '../types/hms';
 import {
   formatDoctorAvailabilityLines,
   getDoctorAvailabilityStatus,
   paginateItems,
+  resolveDepartmentOptions,
 } from '../utils/hmsLogic';
 import { Pagination } from '../components/Pagination';
 import { SearchableSelect } from '../components/SearchableSelect';
@@ -15,26 +15,34 @@ import { UnifiedFilterPanel } from '../components/UnifiedFilterPanel';
 interface DoctorsDirectoryViewProps {
   doctors: Doctor[];
   hospitals: Hospital[];
+  departments?: Department[];
   isAdmin: boolean;
   scopedHospitalId?: string;
   loading: boolean;
-  onAddDoctor: () => void;
+  onAddDoctor?: () => void;
   onEditDoctor?: (doctor: Doctor) => void;
   onManageTreatments?: () => void;
+  treatmentsReadOnly?: boolean;
   onUpdateAvailability?: (doctor: Doctor) => void;
 }
 
 export const DoctorsDirectoryView: React.FC<DoctorsDirectoryViewProps> = ({
   doctors,
   hospitals,
+  departments,
   isAdmin,
   scopedHospitalId,
   loading,
   onAddDoctor,
   onEditDoctor,
   onManageTreatments,
+  treatmentsReadOnly = false,
   onUpdateAvailability,
 }) => {
+  const departmentNames = useMemo(
+    () => resolveDepartmentOptions(departments),
+    [departments]
+  );
   const [search, setSearch] = useState('');
   const [hospitalFilter, setHospitalFilter] = useState('All');
   const [deptFilter, setDeptFilter] = useState('All');
@@ -178,7 +186,7 @@ export const DoctorsDirectoryView: React.FC<DoctorsDirectoryViewProps> = ({
                   onChange={setDraftDept}
                   options={[
                     { value: 'All', label: 'All Departments' },
-                    ...DEPARTMENTS.map((d) => ({ value: d, label: d })),
+                    ...departmentNames.map((d) => ({ value: d, label: d })),
                   ]}
                 />
               </div>
@@ -226,18 +234,22 @@ export const DoctorsDirectoryView: React.FC<DoctorsDirectoryViewProps> = ({
               className="h-10 inline-flex items-center justify-center gap-1.5 px-3.5 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Stethoscope className="w-3.5 h-3.5" />
-              <span>Treatments & Surgery Costs</span>
+              <span>
+                {treatmentsReadOnly ? 'View Treatments & Pricing' : 'Treatments & Surgery Costs'}
+              </span>
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={onAddDoctor}
-            className="h-10 inline-flex items-center justify-center gap-1.5 px-4 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Add Doctor</span>
-          </button>
+          {onAddDoctor && (
+            <button
+              type="button"
+              onClick={onAddDoctor}
+              className="h-10 inline-flex items-center justify-center gap-1.5 px-4 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Add Doctor</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -256,7 +268,9 @@ export const DoctorsDirectoryView: React.FC<DoctorsDirectoryViewProps> = ({
               <Stethoscope className="w-9 h-9 text-slate-300 mx-auto mb-2" />
               <p className="text-sm font-semibold text-slate-700">No doctors found</p>
               <p className="text-xs text-slate-500 mt-1">
-                Add a physician or adjust your department filter.
+                {onAddDoctor
+                  ? 'Add a physician or adjust your department filter.'
+                  : 'No doctors match the current search or department filter.'}
               </p>
             </div>
           ) : (
@@ -385,7 +399,9 @@ export const DoctorsDirectoryView: React.FC<DoctorsDirectoryViewProps> = ({
                   <Stethoscope className="w-9 h-9 text-slate-300 mx-auto mb-2" />
                   <p className="text-sm font-semibold text-slate-700">No doctors found</p>
                   <p className="text-xs text-slate-500 mt-1">
-                    Add a physician or adjust your department filter.
+                    {onAddDoctor
+                      ? 'Add a physician or adjust your department filter.'
+                      : 'No doctors match the current search or department filter.'}
                   </p>
                 </td>
               </tr>

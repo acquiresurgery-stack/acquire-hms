@@ -16,7 +16,7 @@ import {
   StickyNote,
   Eye,
 } from 'lucide-react';
-import type { Appointment, Doctor, Hospital, Patient, UserRole } from '../types/hms';
+import type { Appointment, Department, Doctor, Hospital, Patient, UserRole } from '../types/hms';
 import { SOURCE_LIST, STATUS_LIST } from '../types/hms';
 import {
   computeClinicalWorkflowReport,
@@ -44,6 +44,7 @@ import { ActionMenu } from '../components/ActionMenu';
 interface ReportsViewProps {
   appointments: Appointment[];
   hospitals: Hospital[];
+  departments?: Department[];
   doctors?: Doctor[];
   patients?: Patient[];
   isAdmin: boolean;
@@ -105,6 +106,7 @@ const REPORT_CARD_VISUALS: Record<
 const PROGRESS_BAR_COLOR: Record<string, string> = {
   Arrived: 'bg-emerald-600',
   'Not Arrived': 'bg-rose-600',
+  'No Show': 'bg-stone-500',
   'Medication Done': 'bg-teal-600',
   'Package Proposal': 'bg-violet-600',
   'Surgery Scheduled': 'bg-indigo-600',
@@ -119,6 +121,7 @@ const PROGRESS_BAR_COLOR: Record<string, string> = {
 export const ReportsView: React.FC<ReportsViewProps> = ({
   appointments,
   hospitals,
+  departments,
   doctors = [],
   patients = [],
   isAdmin,
@@ -1028,6 +1031,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         appointments={appointments}
         patients={patients}
         hospitals={hospitals}
+        departments={departments}
         isAdmin={isAdmin}
         scopedHospitalId={scopedHospitalId}
         currentUserRole={currentUserRole}

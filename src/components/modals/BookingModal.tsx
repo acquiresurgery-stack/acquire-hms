@@ -39,6 +39,7 @@ interface BookingModalProps {
   existingAppointments: Appointment[];
   initialMobile?: string;
   initialPrefill?: Partial<BookingFormValues> | null;
+  editingAppointment?: Appointment | null;
   onClose: () => void;
   onSuccess: () => Promise<void> | void;
   onNotify: (type: 'success' | 'error', title: string, message?: string) => void;
@@ -48,22 +49,42 @@ const makeInitialForm = (
   role: RoleMode,
   selectedHospital: Hospital | null,
   initialMobile = '',
-  initialPrefill?: Partial<BookingFormValues> | null
-): BookingFormValues => ({
-  hospitalId:
-    initialPrefill?.hospitalId ||
-    (role === 'hospital' && selectedHospital ? selectedHospital.id : ''),
-  bookingSource: initialPrefill?.bookingSource || SOURCE_LIST[0],
-  sourceDetails: initialPrefill?.sourceDetails || '',
-  patientMobile: initialPrefill?.patientMobile || initialMobile,
-  patientName: initialPrefill?.patientName || '',
-  department: initialPrefill?.department || '',
-  doctorName: initialPrefill?.doctorName || '',
-  appointmentDate: initialPrefill?.appointmentDate || getLocalIsoDate(),
-  appointmentTime: initialPrefill?.appointmentTime || '',
-  chiefComplaint: initialPrefill?.chiefComplaint || '',
-  remarks: initialPrefill?.remarks || '',
-});
+  initialPrefill?: Partial<BookingFormValues> | null,
+  editingAppointment?: Appointment | null
+): BookingFormValues => {
+  if (editingAppointment) {
+    return {
+      hospitalId:
+        editingAppointment.hospitalId ||
+        (role === 'hospital' && selectedHospital ? selectedHospital.id : ''),
+      bookingSource: editingAppointment.bookingSource || SOURCE_LIST[0],
+      sourceDetails: editingAppointment.sourceDetails || '',
+      patientMobile: editingAppointment.patientMobile || initialMobile,
+      patientName: editingAppointment.patientName || '',
+      department: editingAppointment.department || '',
+      doctorName: editingAppointment.doctorName || '',
+      appointmentDate: editingAppointment.appointmentDate || getLocalIsoDate(),
+      appointmentTime: editingAppointment.appointmentTime || '',
+      chiefComplaint: editingAppointment.chiefComplaint || '',
+      remarks: editingAppointment.sourceDetails || '',
+    };
+  }
+  return {
+    hospitalId:
+      initialPrefill?.hospitalId ||
+      (role === 'hospital' && selectedHospital ? selectedHospital.id : ''),
+    bookingSource: initialPrefill?.bookingSource || SOURCE_LIST[0],
+    sourceDetails: initialPrefill?.sourceDetails || '',
+    patientMobile: initialPrefill?.patientMobile || initialMobile,
+    patientName: initialPrefill?.patientName || '',
+    department: initialPrefill?.department || '',
+    doctorName: initialPrefill?.doctorName || '',
+    appointmentDate: initialPrefill?.appointmentDate || getLocalIsoDate(),
+    appointmentTime: initialPrefill?.appointmentTime || '',
+    chiefComplaint: initialPrefill?.chiefComplaint || '',
+    remarks: initialPrefill?.remarks || '',
+  };
+};
 
 export const BookingModal: React.FC<BookingModalProps> = ({
   open,
@@ -74,12 +95,14 @@ export const BookingModal: React.FC<BookingModalProps> = ({
   existingAppointments,
   initialMobile = '',
   initialPrefill = null,
+  editingAppointment = null,
   onClose,
   onSuccess,
   onNotify,
 }) => {
+  const isEditMode = Boolean(editingAppointment);
   const [form, setForm] = useState<BookingFormValues>(() =>
-    makeInitialForm(role, selectedHospital, initialMobile, initialPrefill)
+    makeInitialForm(role, selectedHospital, initialMobile, initialPrefill, editingAppointment)
   );
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
@@ -98,7 +121,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
   useEffect(() => {
     if (!open) {
       initializedSessionRef.current = '';
-      setForm(makeInitialForm(role, selectedHospital, '', null));
+      setForm(makeInitialForm(role, selectedHospital, '', null, null));
       setErrors({});
       setSubmitting(false);
       return;
@@ -112,14 +135,16 @@ export const BookingModal: React.FC<BookingModalProps> = ({
           s: initialPrefill.bookingSource || '',
         })
       : '';
-    const sessionKey = `${role}::${selectedHospital?.id || ''}::${initialMobile || ''}::${prefillKey}`;
+    const sessionKey = `${editingAppointment?.id || 'new'}::${role}::${selectedHospital?.id || ''}::${initialMobile || ''}::${prefillKey}`;
     if (initializedSessionRef.current !== sessionKey) {
       initializedSessionRef.current = sessionKey;
-      setForm(makeInitialForm(role, selectedHospital, initialMobile, initialPrefill));
+      setForm(
+        makeInitialForm(role, selectedHospital, initialMobile, initialPrefill, editingAppointment)
+      );
       setErrors({});
       setSubmitting(false);
     }
-  }, [open, role, selectedHospital, initialMobile, initialPrefill]);
+  }, [open, role, selectedHospital, initialMobile, initialPrefill, editingAppointment]);
 
   const activeHospitalId =
     role === 'hospital' && selectedHospital ? selectedHospital.id : form.hospitalId;
@@ -162,12 +187,23 @@ export const BookingModal: React.FC<BookingModalProps> = ({
               d.name === prev.doctorName &&
               (!activeHospitalId || d.hospitalId === activeHospitalId)
           );
+          const isUnchangedEditSchedule =
+            Boolean(editingAppointment) &&
+            activeHospitalId === (editingAppointment?.hospitalId || '') &&
+            prev.doctorName === (editingAppointment?.doctorName || '') &&
+            prev.appointmentDate === (editingAppointment?.appointmentDate || '') &&
+            prev.appointmentTime === (editingAppointment?.appointmentTime || '');
+
           if (!matchedDoc) {
+            if (isUnchangedEditSchedule) {
+              return prev;
+            }
             return { ...prev, doctorName: '', appointmentTime: '' };
           }
           const nextTime =
             prev.appointmentTime &&
-            isTimeWithinDoctorAvailability(matchedDoc, prev.appointmentDate, prev.appointmentTime)
+            (isUnchangedEditSchedule ||
+              isTimeWithinDoctorAvailability(matchedDoc, prev.appointmentDate, prev.appointmentTime))
               ? prev.appointmentTime
               : '';
           if (nextTime === prev.appointmentTime && matchedDoc.department === prev.department) {
@@ -191,7 +227,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [open, activeHospitalId]);
+  }, [open, activeHospitalId, editingAppointment]);
 
   useEffect(() => {
     if (!open || !activeHospitalId) {
@@ -231,11 +267,16 @@ export const BookingModal: React.FC<BookingModalProps> = ({
         const validValues = new Set(
           buildHospitalTreatmentOptions(scoped, activeHospitalId).map((opt) => opt.value)
         );
+        const preservedEditComplaint =
+          editingAppointment && activeHospitalId === (editingAppointment.hospitalId || '')
+            ? editingAppointment.chiefComplaint
+            : '';
         setForm((prev) =>
           prev.chiefComplaint &&
           validValues.size > 0 &&
           !validValues.has(prev.chiefComplaint) &&
-          prev.chiefComplaint !== initialPrefill?.chiefComplaint
+          prev.chiefComplaint !== initialPrefill?.chiefComplaint &&
+          prev.chiefComplaint !== preservedEditComplaint
             ? { ...prev, chiefComplaint: '' }
             : prev
         );
@@ -252,7 +293,7 @@ export const BookingModal: React.FC<BookingModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [open, activeHospitalId, hospitals, initialPrefill?.chiefComplaint]);
+  }, [open, activeHospitalId, hospitals, initialPrefill?.chiefComplaint, editingAppointment]);
 
   const availableDoctors = useMemo(() => {
     return liveDoctors.filter((d) =>
@@ -262,12 +303,25 @@ export const BookingModal: React.FC<BookingModalProps> = ({
 
   const treatmentOptions = useMemo(() => {
     const base = buildHospitalTreatmentOptions(hospitalTreatments, activeHospitalId);
-    const prefilledComplaint = (form.chiefComplaint || initialPrefill?.chiefComplaint || '').trim();
-    if (prefilledComplaint && !base.some((opt) => opt.value === prefilledComplaint)) {
-      return [{ value: prefilledComplaint, label: prefilledComplaint }, ...base];
+    const preservedComplaint = (
+      form.chiefComplaint ||
+      initialPrefill?.chiefComplaint ||
+      (editingAppointment && activeHospitalId === editingAppointment.hospitalId
+        ? editingAppointment.chiefComplaint
+        : '') ||
+      ''
+    ).trim();
+    if (preservedComplaint && !base.some((opt) => opt.value === preservedComplaint)) {
+      return [{ value: preservedComplaint, label: preservedComplaint }, ...base];
     }
     return base;
-  }, [hospitalTreatments, activeHospitalId, form.chiefComplaint, initialPrefill?.chiefComplaint]);
+  }, [
+    hospitalTreatments,
+    activeHospitalId,
+    form.chiefComplaint,
+    initialPrefill?.chiefComplaint,
+    editingAppointment,
+  ]);
 
   const leadSourceOptions = useMemo(() => {
     const base: Array<{ value: string; label: string }> = SOURCE_LIST.map((src) => ({
@@ -275,13 +329,21 @@ export const BookingModal: React.FC<BookingModalProps> = ({
       label: src,
     }));
     if (
-      (form.bookingSource === 'Sales' || initialPrefill?.bookingSource === 'Sales') &&
+      (form.bookingSource === 'Sales' ||
+        initialPrefill?.bookingSource === 'Sales' ||
+        editingAppointment?.bookingSource === 'Sales') &&
       !base.some((opt) => opt.value === 'Sales')
     ) {
       return [{ value: 'Sales', label: 'Sales' }, ...base];
     }
+    if (
+      form.bookingSource &&
+      !base.some((opt) => opt.value === form.bookingSource)
+    ) {
+      return [{ value: form.bookingSource, label: form.bookingSource }, ...base];
+    }
     return base;
-  }, [form.bookingSource, initialPrefill?.bookingSource]);
+  }, [form.bookingSource, initialPrefill?.bookingSource, editingAppointment?.bookingSource]);
 
   const selectedTreatmentObj = useMemo(
     () =>
@@ -324,8 +386,21 @@ export const BookingModal: React.FC<BookingModalProps> = ({
       sublabel: `${d.department}${hosp && !activeHospitalId ? ` · ${hosp.name}` : ''} · ${formatDoctorAvailabilitySummary(d)}`,
     };
   });
+  if (
+    isEditMode &&
+    form.doctorName &&
+    !doctorOptions.some((opt) => opt.value === form.doctorName)
+  ) {
+    doctorOptions.unshift({
+      value: form.doctorName,
+      label: form.doctorName,
+      sublabel: form.department || 'Assigned Doctor',
+    });
+  }
 
-  const showSourceDetails = isSourceDetailsRequired(form.bookingSource);
+  const showSourceDetails =
+    isSourceDetailsRequired(form.bookingSource) ||
+    (isEditMode && Boolean((form.sourceDetails || '').trim()));
 
   const handleMobileChange = (mobile: string) => {
     setForm((prev) => ({ ...prev, patientMobile: mobile }));
@@ -342,7 +417,13 @@ export const BookingModal: React.FC<BookingModalProps> = ({
       existingAppointments,
       selectedHospital?.id,
       liveDoctors,
-      hospitalTreatments
+      hospitalTreatments,
+      isEditMode
+        ? {
+            isEditMode: true,
+            originalAppointment: editingAppointment,
+          }
+        : undefined
     );
     if (Object.keys(validationErrors).length > 0) {
       setErrors(validationErrors);
@@ -354,38 +435,58 @@ export const BookingModal: React.FC<BookingModalProps> = ({
       const matchedDoc = availableDoctors.find((d) => d.name === form.doctorName);
       const effectiveDepartment = matchedDoc?.department || form.department || 'General Medicine';
       const effectiveHospitalId = activeHospitalId || matchedDoc?.hospitalId || hospitals[0]?.id || '';
-      const finalSourceDetails = showSourceDetails
+      const finalSourceDetails = isSourceDetailsRequired(form.bookingSource)
         ? (form.sourceDetails || form.remarks || '').trim()
-        : '';
+        : (form.sourceDetails || '').trim();
 
-      const res = await apiFetch('/api/appointments', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...form,
-          hospitalId: effectiveHospitalId,
-          department: effectiveDepartment,
-          bookingSource: form.bookingSource || SOURCE_LIST[0],
-          sourceDetails: finalSourceDetails,
-          remarks: finalSourceDetails,
-          chiefComplaint: form.chiefComplaint || '',
-          ...(selectedTreatmentCost !== null
-            ? {
-                surgeryBudget: selectedTreatmentCost,
-                treatmentSurgeryCost: selectedTreatmentCost,
-              }
-            : {}),
-          bookedBy:
-            role === 'hospital'
-              ? selectedHospital?.contactPerson || `${selectedHospital?.name || 'Hospital'} Staff`
-              : 'Admin User',
-          bookedByRole: role === 'hospital' ? 'Front Office' : 'Admin',
-          updatedBy: role === 'admin' ? 'Admin User' : 'Hospital Staff',
-        }),
-      });
+      const res =
+        isEditMode && editingAppointment
+          ? await apiFetch(`/api/appointments/${encodeURIComponent(editingAppointment.id)}/edit`, {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                hospitalId: effectiveHospitalId,
+                patientName: form.patientName.trim(),
+                patientMobile: form.patientMobile.trim(),
+                chiefComplaint: form.chiefComplaint || '',
+                appointmentDate: form.appointmentDate,
+                doctorName: form.doctorName,
+                department: effectiveDepartment,
+                appointmentTime: form.appointmentTime,
+                bookingSource: form.bookingSource || SOURCE_LIST[0],
+                sourceDetails: finalSourceDetails,
+              }),
+            })
+          : await apiFetch('/api/appointments', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                ...form,
+                hospitalId: effectiveHospitalId,
+                department: effectiveDepartment,
+                bookingSource: form.bookingSource || SOURCE_LIST[0],
+                sourceDetails: finalSourceDetails,
+                remarks: finalSourceDetails,
+                chiefComplaint: form.chiefComplaint || '',
+                ...(selectedTreatmentCost !== null
+                  ? {
+                      surgeryBudget: selectedTreatmentCost,
+                      treatmentSurgeryCost: selectedTreatmentCost,
+                    }
+                  : {}),
+                bookedBy:
+                  role === 'hospital'
+                    ? selectedHospital?.contactPerson || `${selectedHospital?.name || 'Hospital'} Staff`
+                    : 'Admin User',
+                bookedByRole: role === 'hospital' ? 'Front Office' : 'Admin',
+                updatedBy: role === 'admin' ? 'Admin User' : 'Hospital Staff',
+              }),
+            });
 
       if (!res.ok) {
-        let msg = 'Unable to save appointment. Please try again.';
+        let msg = isEditMode
+          ? 'Unable to update appointment. Please try again.'
+          : 'Unable to save appointment. Please try again.';
         try {
           const errData = await res.json();
           if (errData?.error) msg = errData.error;
@@ -397,15 +498,17 @@ export const BookingModal: React.FC<BookingModalProps> = ({
 
       onNotify(
         'success',
-        'Appointment Booked',
-        `Scheduled for ${form.patientName} on ${form.appointmentDate} at ${form.appointmentTime}.`
+        isEditMode ? 'Appointment Updated' : 'Appointment Booked',
+        isEditMode
+          ? `Updated appointment for ${form.patientName} on ${form.appointmentDate} at ${form.appointmentTime}.`
+          : `Scheduled for ${form.patientName} on ${form.appointmentDate} at ${form.appointmentTime}.`
       );
       await onSuccess();
       onClose();
     } catch (err) {
       onNotify(
         'error',
-        'Booking Failed',
+        isEditMode ? 'Update Failed' : 'Booking Failed',
         err instanceof Error ? err.message : 'Unable to save appointment. Please try again.'
       );
     } finally {
@@ -425,16 +528,18 @@ export const BookingModal: React.FC<BookingModalProps> = ({
         <div className="flex items-center justify-between gap-3 px-5 sm:px-6 py-4 border-b border-slate-200 bg-white shrink-0">
           <div className="min-w-0">
             <h2 id="booking-modal-title" className="text-base sm:text-lg font-bold text-slate-900">
-              Book Appointment
+              {isEditMode ? 'Edit Appointment' : 'Book Appointment'}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Enter patient details and appointment schedule.
+              {isEditMode
+                ? `Update booking details for ${editingAppointment?.patientId || editingAppointment?.id || 'selected appointment'} without creating duplicate records.`
+                : 'Enter patient details and appointment schedule.'}
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close booking dialog"
+            aria-label={isEditMode ? 'Close edit appointment dialog' : 'Close booking dialog'}
             className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 shrink-0 cursor-pointer"
           >
             <X className="w-5 h-5" />
@@ -822,7 +927,13 @@ export const BookingModal: React.FC<BookingModalProps> = ({
               disabled={submitting}
               className="h-9 px-5 text-xs sm:text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors shadow-xs disabled:opacity-50 cursor-pointer"
             >
-              {submitting ? 'Booking...' : 'Confirm Booking'}
+              {submitting
+                ? isEditMode
+                  ? 'Saving...'
+                  : 'Booking...'
+                : isEditMode
+                  ? 'Save Changes'
+                  : 'Confirm Booking'}
             </button>
           </div>
         </form>

@@ -736,7 +736,7 @@ export const MasterAdminRegistryTable: React.FC<MasterAdminRegistryTableProps> =
                   </td>
                   <td className="py-3.5 pl-2.5 pr-5 text-right whitespace-nowrap">
                     <div className="inline-flex items-center justify-end gap-1.5">
-                      {mode === 'global' && (
+                      {mode === 'global' && (Boolean(onRevisitArrived) || Boolean(onRevisitSchedule)) && (
                         <button
                           type="button"
                           onClick={() => setRevisitPopupRow(row)}
@@ -779,11 +779,12 @@ export const MasterAdminRegistryTable: React.FC<MasterAdminRegistryTableProps> =
                               icon: Pencil,
                               onClick: () => onEditRow(row),
                             },
-                          mode === 'global' && {
-                            label: 'Patient Revisit',
-                            icon: RotateCcw,
-                            onClick: () => setRevisitPopupRow(row),
-                          },
+                          mode === 'global' &&
+                            (Boolean(onRevisitArrived) || Boolean(onRevisitSchedule)) && {
+                              label: 'Patient Revisit',
+                              icon: RotateCcw,
+                              onClick: () => setRevisitPopupRow(row),
+                            },
                         ].filter(Boolean) as any[]}
                       />
                     </div>
@@ -947,7 +948,7 @@ export const MasterAdminRegistryTable: React.FC<MasterAdminRegistryTableProps> =
                     <span>Add Note</span>
                   </button>
                 )}
-                {mode === 'global' && (
+                {mode === 'global' && (Boolean(onRevisitArrived) || Boolean(onRevisitSchedule)) && (
                   <button
                     type="button"
                     onClick={() => setRevisitPopupRow(row)}
@@ -1022,37 +1023,41 @@ export const MasterAdminRegistryTable: React.FC<MasterAdminRegistryTableProps> =
             </p>
 
             <div className="grid grid-cols-2 gap-3 pt-1">
-              <button
-                type="button"
-                onClick={() => {
-                  const row = revisitPopupRow;
-                  setRevisitPopupRow(null);
-                  onRevisitArrived?.(row);
-                }}
-                className="flex flex-col items-center justify-center p-4 rounded-xl border border-emerald-200 bg-emerald-50/60 hover:bg-emerald-100 text-emerald-900 transition-colors cursor-pointer group shadow-2xs"
-              >
-                <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center mb-2 shadow-sm group-hover:scale-105 transition-transform">
-                  <UserCheck className="w-5 h-5" />
-                </div>
-                <span className="font-display text-sm font-bold">Arrived</span>
-                <span className="text-[11px] text-emerald-700 mt-0.5 text-center">Register arrival popup</span>
-              </button>
+              {onRevisitArrived && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const row = revisitPopupRow;
+                    setRevisitPopupRow(null);
+                    onRevisitArrived(row);
+                  }}
+                  className="flex flex-col items-center justify-center p-4 rounded-xl border border-emerald-200 bg-emerald-50/60 hover:bg-emerald-100 text-emerald-900 transition-colors cursor-pointer group shadow-2xs"
+                >
+                  <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center mb-2 shadow-sm group-hover:scale-105 transition-transform">
+                    <UserCheck className="w-5 h-5" />
+                  </div>
+                  <span className="font-display text-sm font-bold">Arrived</span>
+                  <span className="text-[11px] text-emerald-700 mt-0.5 text-center">Register arrival popup</span>
+                </button>
+              )}
 
-              <button
-                type="button"
-                onClick={() => {
-                  const row = revisitPopupRow;
-                  setRevisitPopupRow(null);
-                  onRevisitSchedule?.(row);
-                }}
-                className="flex flex-col items-center justify-center p-4 rounded-xl border border-blue-200 bg-blue-50/60 hover:bg-blue-100 text-blue-900 transition-colors cursor-pointer group shadow-2xs"
-              >
-                <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center mb-2 shadow-sm group-hover:scale-105 transition-transform">
-                  <Calendar className="w-5 h-5" />
-                </div>
-                <span className="font-display text-sm font-bold">Schedule</span>
-                <span className="text-[11px] text-blue-700 mt-0.5 text-center">Book future revisit</span>
-              </button>
+              {onRevisitSchedule && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const row = revisitPopupRow;
+                    setRevisitPopupRow(null);
+                    onRevisitSchedule(row);
+                  }}
+                  className="flex flex-col items-center justify-center p-4 rounded-xl border border-blue-200 bg-blue-50/60 hover:bg-blue-100 text-blue-900 transition-colors cursor-pointer group shadow-2xs"
+                >
+                  <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center mb-2 shadow-sm group-hover:scale-105 transition-transform">
+                    <Calendar className="w-5 h-5" />
+                  </div>
+                  <span className="font-display text-sm font-bold">Schedule</span>
+                  <span className="text-[11px] text-blue-700 mt-0.5 text-center">Book future revisit</span>
+                </button>
+              )}
             </div>
 
             <div className="pt-2 flex justify-end">

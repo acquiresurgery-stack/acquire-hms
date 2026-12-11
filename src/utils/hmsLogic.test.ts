@@ -49,6 +49,7 @@ import {
   buildHospitalTreatmentOptions,
   getTreatmentSurgeryCost,
   validateTreatmentSurgeryCost,
+  validateTreatmentPriceRange,
   findHospitalTreatmentBySelection,
   buildRegistrationFormFromAppointment,
   validatePatientRegistrationForm,
@@ -129,9 +130,13 @@ import {
   sortPatientNotesNewestFirst,
   matchesPatientNoteRecord,
   resolvePatientNoteTarget,
+  normalizeDepartmentName,
+  validateDepartmentName,
+  resolveDepartmentOptions,
 } from './hmsLogic';
 import {
   DEMO_PRIMARY_COMPLAINTS,
+  DEPARTMENTS,
   FOLLOW_UP_TYPES,
   FOLLOW_UP_WORKFLOW_STATUSES,
   SOURCE_LIST,
@@ -5614,4 +5619,319 @@ test('Multi-note Sales & Front Desk history preserves appointmentId, keeps every
   assert.equal(formatPatientNoteRoleLabel(ordered[1].createdByRole), 'Front Desk');
   assert.equal(formatPatientNoteDateTime(ordered[0].createdAt), '10 Aug 2026 · 02:45 PM IST');
 });
+
+test('validates treatment minimum and maximum surgery cost ranges and builds options without descriptions', () => {
+  const invalidMissing = validateTreatmentPriceRange('', '45000');
+  assert.equal(invalidMissing.valid, false);
+  assert.match(invalidMissing.error || '', /Minimum Surgery Cost/i);
+
+  const invalidZero = validateTreatmentPriceRange('0', '45000');
+  assert.equal(invalidZero.valid, false);
+  assert.match(invalidZero.error || '', /Minimum Surgery Cost/i);
+
+  const invalidInverted = validateTreatmentPriceRange('55000', '45000');
+  assert.equal(invalidInverted.valid, false);
+  assert.match(invalidInverted.error || '', /cannot be greater than maximum/i);
+
+  const equalRange = validateTreatmentPriceRange('₹30,000', '30000');
+  assert.deepEqual(equalRange, { valid: true, minPrice: 30000, maxPrice: 30000 });
+
+  const validRange = validateTreatmentPriceRange('₹25,000', '₹45,000');
+  assert.deepEqual(validRange, { valid: true, minPrice: 25000, maxPrice: 45000 });
+
+  const treatments: HospitalTreatment[] = [
+    {
+      id: 'trt-hernia',
+      hospitalId: 'hosp-1',
+      name: 'Hernia Surgery',
+      department: 'General Surgery',
+      minPrice: 25000,
+      maxPrice: 45000,
+      surgeryCost: 25000,
+      price: 25000,
+      description: 'Legacy description should stay hidden',
+    },
+    {
+      id: 'trt-gallstone',
+      hospitalId: 'hosp-1',
+      name: 'Gallstone Surgery',
+      department: 'General Surgery',
+      minPrice: 30000,
+      maxPrice: 30000,
+      surgeryCost: 30000,
+      price: 30000,
+    },
+  ];
+
+  const options = buildHospitalTreatmentOptions(treatments, 'hosp-1');
+  assert.equal(options.length, 2);
+  assert.equal(options[0].sublabel, 'Surgery Cost: ₹25,000 – ₹45,000 · General Surgery');
+  assert.doesNotMatch(options[0].sublabel || '', /Legacy description/i);
+  assert.equal(options[1].sublabel, 'Surgery Cost: ₹30,000 · General Surgery');
+  assert.equal(formatTreatmentPriceRange(getTreatmentPriceRange(treatments[0])), '₹25,000 – ₹45,000');
+});
+
+test('normalizes, validates, and dynamically resolves managed departments', () => {
+  assert.equal(normalizeDepartmentName('   General   Surgery  '), 'General Surgery');
+
+  const existing = [
+    { id: 'dep-1', name: 'Gastroenterology' },
+    { id: 'dep-2', name: 'General Surgery' },
+  ];
+
+  // Rejects empty, too-short, too-long, and case-insensitive duplicates
+  assert.equal(validateDepartmentName('   ', existing).valid, false);
+  assert.equal(validateDepartmentName('A', existing).valid, false);
+  assert.equal(validateDepartmentName('X'.repeat(81), existing).valid, false);
+
+  const dupErr = validateDepartmentName('  general   surgery ', existing);
+  assert.equal(dupErr.valid, false);
+  assert.match(dupErr.error || '', /already exists/i);
+
+  // Allows keeping or updating casing on the same department id during edit
+  const selfEdit = validateDepartmentName('General Surgery', existing, 'dep-2');
+  assert.deepEqual(selfEdit, { valid: true, normalized: 'General Surgery' });
+
+  // Accepts a new unique department
+  const newDept = validateDepartmentName('  Vascular   Surgery ', existing);
+  assert.deepEqual(newDept, { valid: true, normalized: 'Vascular Surgery' });
+
+  // Default fallback provides all 12 core clinical departments
+  const defaultOpts = resolveDepartmentOptions(undefined);
+  assert.equal(defaultOpts.length, 12);
+  assert.deepEqual(defaultOpts, [...DEPARTMENTS]);
+
+  // Dynamic add / rename / delete propagation with deduplication
+  const added = resolveDepartmentOptions([
+    ...existing,
+    { id: 'dep-3', name: '  Vascular   Surgery ' },
+    { id: 'dep-4', name: 'vascular surgery' },
+  ]);
+  assert.deepEqual(added, ['Gastroenterology', 'General Surgery', 'Vascular Surgery']);
+
+  // Deleting all departments returns [] cleanly instead of resurrecting static defaults
+  assert.deepEqual(resolveDepartmentOptions([]), []);
+
+  // Hospital validation requires zero email field
+  assert.deepEqual(
+    validateHospitalForm({
+      name: 'Apollo Care',
+      code: 'APC',
+      address: 'MG Road',
+      phone: '+91 9876543210',
+      contactPerson: 'Dr. Mehta',
+      status: 'active',
+    }),
+    {}
+  );
+});
+
+test('validateBookingForm edit mode preserves untouched historical schedules/complaints while enforcing validation on changed fields', () => {
+  const historicalDoctor: Doctor = {
+    id: 'doc-edit-1',
+    hospitalId: 'hosp-1',
+    name: 'Dr. Historical Schedule',
+    department: 'General Surgery',
+    specialization: 'General Surgery',
+    phone: '9999900011',
+    availabilityStatus: 'Available',
+    availability: [
+      { id: 'slot-mon', day: 'Mon', startTime: '09:00 AM', endTime: '12:00 PM' },
+    ],
+  };
+
+  const treatments: HospitalTreatment[] = [
+    {
+      id: 'trt-h1',
+      hospitalId: 'hosp-1',
+      name: 'Hernia Surgery',
+      department: 'General Surgery',
+      price: 35000,
+    },
+    {
+      id: 'trt-h2',
+      hospitalId: 'hosp-2',
+      name: 'Gallstone Surgery',
+      department: 'General Surgery',
+      price: 45000,
+    },
+  ];
+
+  // Existing appointment was booked on a Sunday at 04:00 PM with a legacy complaint label
+  const existingApt: Appointment = {
+    id: 'apt-edit-1',
+    hospitalId: 'hosp-1',
+    patientId: 'PID-7001',
+    patientName: 'Old Patient Name',
+    patientMobile: '+91 9876543210',
+    age: 42,
+    gender: 'Male',
+    department: 'General Surgery',
+    doctorName: 'Dr. Historical Schedule',
+    appointmentDate: '2026-12-06', // Sunday (outside Mon-only current schedule)
+    appointmentTime: '04:00 PM',
+    bookingSource: 'Walk-in',
+    sourceDetails: '',
+    status: 'Scheduled',
+    chiefComplaint: 'Legacy Hernia Review',
+    remarks: '',
+    followUpDate: '',
+    surgeryDate: '',
+    surgeryName: '',
+    surgeonName: '',
+    statusHistory: [],
+    createdAt: '2026-12-01T09:00:00Z',
+  };
+
+  // Editing only name/mobile/lead source preserves historical schedule & complaint without false rejection
+  const nonScheduleEditErrors = validateBookingForm(
+    {
+      hospitalId: 'hosp-1',
+      patientName: 'Updated Patient Name',
+      patientMobile: '+91 9876543299',
+      chiefComplaint: 'Legacy Hernia Review',
+      appointmentDate: '2026-12-06',
+      doctorName: 'Dr. Historical Schedule',
+      appointmentTime: '04:00 PM',
+      bookingSource: 'Google Ads',
+      sourceDetails: '',
+    },
+    'admin',
+    [existingApt],
+    undefined,
+    [historicalDoctor],
+    treatments,
+    { isEditMode: true, originalAppointment: existingApt }
+  );
+  assert.deepEqual(nonScheduleEditErrors, {});
+
+  // Changing Lead Source to Others requires Source Name / Details
+  const missingSourceDetailsErrors = validateBookingForm(
+    {
+      hospitalId: 'hosp-1',
+      patientName: 'Updated Patient Name',
+      patientMobile: '+91 9876543299',
+      chiefComplaint: 'Legacy Hernia Review',
+      appointmentDate: '2026-12-06',
+      doctorName: 'Dr. Historical Schedule',
+      appointmentTime: '04:00 PM',
+      bookingSource: 'Others',
+      sourceDetails: '',
+    },
+    'admin',
+    [existingApt],
+    undefined,
+    [historicalDoctor],
+    treatments,
+    { isEditMode: true, originalAppointment: existingApt }
+  );
+  assert.ok(missingSourceDetailsErrors.sourceDetails);
+
+  // Changing date/time validates doctor's live schedule
+  const changedScheduleErrors = validateBookingForm(
+    {
+      hospitalId: 'hosp-1',
+      patientName: 'Updated Patient Name',
+      patientMobile: '+91 9876543299',
+      chiefComplaint: 'Hernia Surgery',
+      appointmentDate: '2026-12-07', // Monday
+      doctorName: 'Dr. Historical Schedule',
+      appointmentTime: '04:00 PM', // Outside 09:00 AM - 12:00 PM
+      bookingSource: 'Walk-in',
+      sourceDetails: '',
+    },
+    'admin',
+    [existingApt],
+    undefined,
+    [historicalDoctor],
+    treatments,
+    { isEditMode: true, originalAppointment: existingApt }
+  );
+  assert.ok(changedScheduleErrors.appointmentTime);
+});
+
+test('No Show status integrates cleanly across status lists, filters, revenue, follow-up exclusion, and reports', () => {
+  assert.ok(STATUS_LIST.includes('No Show'));
+  assert.ok(FRONT_DESK_STAGE_STATUS_OPTIONS.includes('No Show'));
+  assert.equal(isArrivedOrPostArrivalStatus('No Show'), false);
+
+  const noShowApt: Appointment = {
+    id: 'apt-noshow-1',
+    hospitalId: 'hosp-1',
+    patientId: 'PID-8001',
+    patientName: 'Missed Patient',
+    patientMobile: '9988776655',
+    age: 34,
+    gender: 'Female',
+    department: 'General Surgery',
+    doctorName: 'Dr. One',
+    appointmentDate: '2026-12-10',
+    appointmentTime: '11:00 AM',
+    bookingSource: 'Google',
+    status: 'No Show',
+    chiefComplaint: 'Hernia Surgery',
+    remarks: 'Patient did not turn up',
+    followUpDate: '2026-12-10',
+    nextFollowUpDate: '2026-12-10',
+    surgeryDate: '',
+    surgeryName: '',
+    surgeonName: '',
+    statusHistory: [],
+    createdAt: '2026-12-09T10:00:00Z',
+  };
+
+  assert.equal(getActualAppointmentStatus(noShowApt), 'No Show');
+  assert.equal(getAppointmentRevenue(noShowApt), 0);
+  assert.equal(isStrictScheduledAppointment(noShowApt), false);
+  assert.equal(hasAppointmentReachedArrived(noShowApt), false);
+  assert.equal(isNonFollowUpStageStatus('No Show'), true);
+  assert.equal(getEffectiveSalesFollowUpDate(noShowApt), '');
+  assert.equal(getFollowUpDueState(noShowApt), 'none');
+
+  // Remarks are optional when updating to No Show
+  assert.deepEqual(
+    validateStatusUpdateForm({
+      status: 'No Show',
+      remarks: '',
+      followUpDate: '',
+      surgeryDate: '',
+      surgeryName: '',
+    }),
+    {}
+  );
+
+  // Next stage dropdowns include No Show for active follow-up stages & Scheduled
+  assert.ok(getValidNextStageStatuses('Scheduled', 'hospital_admin').includes('No Show'));
+  assert.ok(getValidNextStageStatuses('Package Proposal', 'sales').includes('No Show'));
+  assert.ok(getValidNextStageStatuses('Follow Up', 'sales').includes('No Show'));
+
+  // Filtering by No Show returns No Show without mixing Cancelled or Arrived
+  const cancelledApt: Appointment = { ...noShowApt, id: 'apt-cancel-1', patientId: 'PID-8002', patientMobile: '9988776656', status: 'Surgery Cancelled' };
+  const arrivedApt: Appointment = { ...noShowApt, id: 'apt-arr-1', patientId: 'PID-8003', patientMobile: '9988776657', status: 'Arrived', registrationCompleted: true };
+
+  const filteredSingle = filterAppointments([noShowApt, cancelledApt, arrivedApt], {
+    searchTerm: '',
+    statusFilter: 'No Show',
+    dateFilter: '',
+    hospitalFilter: 'All',
+  });
+  assert.deepEqual(filteredSingle.map((a) => a.id), ['apt-noshow-1']);
+
+  const filteredMulti = filterAppointments([noShowApt, cancelledApt, arrivedApt], {
+    searchTerm: '',
+    statusFilter: 'All',
+    statusFilters: ['No Show'],
+    dateFilter: '',
+    hospitalFilter: 'All',
+  });
+  assert.deepEqual(filteredMulti.map((a) => a.id), ['apt-noshow-1']);
+
+  const workflow = computeClinicalWorkflowReport([noShowApt, cancelledApt, arrivedApt]);
+  const noShowStage = workflow.stages.find((s) => s.status === 'No Show');
+  assert.ok(noShowStage);
+  assert.equal(noShowStage.count, 1);
+  assert.equal(noShowStage.revenue, 0);
+});
+
+
 

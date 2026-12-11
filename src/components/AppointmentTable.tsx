@@ -19,12 +19,13 @@ import {
 import type {
   Appointment,
   DateRangePreset,
+  Department,
   Doctor,
   Hospital,
   Patient,
   VisitType,
 } from '../types/hms';
-import { DEPARTMENTS, SOURCE_LIST, STATUS_LIST } from '../types/hms';
+import { SOURCE_LIST, STATUS_LIST } from '../types/hms';
 import { VisitTypeBadge } from './VisitTypeBadge';
 import {
   filterAppointments,
@@ -37,6 +38,7 @@ import {
   getRegisteredPatientId,
   paginateItems,
   resolveDateRangeBounds,
+  resolveDepartmentOptions,
   resolveRecordSource,
   formatBookedByDisplay,
 } from '../utils/hmsLogic';
@@ -51,6 +53,7 @@ import { FrontDeskFilterControls } from './FrontDeskFilterControls';
 interface AppointmentTableProps {
   appointments: Appointment[];
   hospitals: Hospital[];
+  departments?: Department[];
   doctors: Doctor[];
   patients?: Patient[];
   loading: boolean;
@@ -74,7 +77,7 @@ interface AppointmentTableProps {
   onMarkNotArrived?: (apt: Appointment) => void;
   onScheduleRevisit?: (apt: Appointment) => void;
   onExportCSV: (filtered: Appointment[]) => void;
-  onBookNew: () => void;
+  onBookNew?: () => void;
   onAddPatientNote?: (apt: Appointment) => void;
   viewerRole?: string;
 }
@@ -82,6 +85,7 @@ interface AppointmentTableProps {
 export const AppointmentTable: React.FC<AppointmentTableProps> = ({
   appointments,
   hospitals,
+  departments,
   doctors,
   patients,
   loading,
@@ -109,6 +113,10 @@ export const AppointmentTable: React.FC<AppointmentTableProps> = ({
   onBookNew,
   viewerRole,
 }) => {
+  const departmentNames = useMemo(
+    () => resolveDepartmentOptions(departments),
+    [departments]
+  );
   const todayDate = getLocalIsoDate();
   const initialDate = defaultDateFilter ?? '';
   const [searchTerm, setSearchTerm] = useState('');
@@ -399,7 +407,7 @@ export const AppointmentTable: React.FC<AppointmentTableProps> = ({
                         onChange={setDraftDepartment}
                         options={[
                           { value: 'All', label: 'All Treatments / Depts' },
-                          ...DEPARTMENTS.map((d) => ({ value: d, label: d })),
+                          ...departmentNames.map((d) => ({ value: d, label: d })),
                         ]}
                       />
                     </div>
@@ -520,7 +528,7 @@ export const AppointmentTable: React.FC<AppointmentTableProps> = ({
                       onChange={setDraftDepartment}
                       options={[
                         { value: 'All', label: 'All Treatments / Depts' },
-                        ...DEPARTMENTS.map((d) => ({ value: d, label: d })),
+                        ...departmentNames.map((d) => ({ value: d, label: d })),
                       ]}
                     />
                   </div>
@@ -622,7 +630,9 @@ export const AppointmentTable: React.FC<AppointmentTableProps> = ({
                     <p className="text-xs text-slate-500">
                       {hasActiveFilters
                         ? 'Try adjusting or clearing your active search and filters.'
-                        : 'Book a new appointment to begin tracking patient visits.'}
+                        : onBookNew
+                          ? 'Book a new appointment to begin tracking patient visits.'
+                          : 'No appointments recorded yet.'}
                     </p>
                     {hasActiveFilters ? (
                       <button
@@ -632,7 +642,7 @@ export const AppointmentTable: React.FC<AppointmentTableProps> = ({
                       >
                         {isFrontDesk ? 'Clear All' : 'Reset Filters'}
                       </button>
-                    ) : (
+                    ) : onBookNew ? (
                       <button
                         type="button"
                         onClick={onBookNew}
@@ -640,7 +650,7 @@ export const AppointmentTable: React.FC<AppointmentTableProps> = ({
                       >
                         Book First Appointment
                       </button>
-                    )}
+                    ) : null}
                   </div>
                 </td>
               </tr>

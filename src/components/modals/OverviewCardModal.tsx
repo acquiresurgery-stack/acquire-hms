@@ -12,12 +12,13 @@ import {
 } from 'lucide-react';
 import type {
   Appointment,
+  Department,
   Doctor,
   Hospital,
   Patient,
   UserRole,
 } from '../../types/hms';
-import { DEPARTMENTS, SOURCE_LIST } from '../../types/hms';
+import { SOURCE_LIST } from '../../types/hms';
 import {
   formatBookedByDisplay,
   formatCurrency,
@@ -28,6 +29,7 @@ import {
   getPatientInitials,
   getRegisteredPatientId,
   paginateItems,
+  resolveDepartmentOptions,
   resolveRecordSource,
 } from '../../utils/hmsLogic';
 import { Pagination } from '../Pagination';
@@ -46,6 +48,7 @@ interface OverviewCardModalProps {
   allAppointments: Appointment[];
   patients: Patient[];
   hospitals: Hospital[];
+  departments?: Department[];
   doctors?: Doctor[];
   isAdmin: boolean;
   currentUserRole: UserRole;
@@ -64,6 +67,7 @@ export const OverviewCardModal: React.FC<OverviewCardModalProps> = ({
   allAppointments,
   patients,
   hospitals,
+  departments,
   doctors = [],
   isAdmin,
   currentUserRole,
@@ -131,15 +135,10 @@ export const OverviewCardModal: React.FC<OverviewCardModalProps> = ({
     return () => document.removeEventListener('keydown', handleKeyDown);
   }, [open, filterPanelOpen, onClose]);
 
-  const departmentOptions = useMemo(() => {
-    const set = new Set<string>(DEPARTMENTS);
-    for (const apt of records) {
-      if (apt.department?.trim()) {
-        set.add(apt.department.trim());
-      }
-    }
-    return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [records]);
+  const departmentOptions = useMemo(
+    () => resolveDepartmentOptions(departments),
+    [departments]
+  );
 
   const doctorOptions = useMemo(() => {
     const map = new Map<string, string>();

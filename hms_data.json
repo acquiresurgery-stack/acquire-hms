@@ -35,35 +35,51 @@
   ],
   "departments": [
     {
-      "id": "dept-1",
-      "name": "Cardiology"
+      "id": "11111111-1111-4111-8111-000000000001",
+      "name": "Gastroenterology"
     },
     {
-      "id": "dept-2",
-      "name": "Orthopedics"
-    },
-    {
-      "id": "dept-3",
-      "name": "Neurology"
-    },
-    {
-      "id": "dept-4",
+      "id": "11111111-1111-4111-8111-000000000002",
       "name": "General Surgery"
     },
     {
-      "id": "dept-5",
-      "name": "Pediatrics"
+      "id": "11111111-1111-4111-8111-000000000003",
+      "name": "General Medicine"
     },
     {
-      "id": "dept-6",
-      "name": "Ophthalmology"
+      "id": "11111111-1111-4111-8111-000000000004",
+      "name": "Orthopaedics"
     },
     {
-      "id": "dept-7",
+      "id": "11111111-1111-4111-8111-000000000005",
+      "name": "Gynaecology"
+    },
+    {
+      "id": "11111111-1111-4111-8111-000000000006",
+      "name": "Urology"
+    },
+    {
+      "id": "11111111-1111-4111-8111-000000000007",
+      "name": "Cardiology"
+    },
+    {
+      "id": "11111111-1111-4111-8111-000000000008",
+      "name": "Neurology"
+    },
+    {
+      "id": "11111111-1111-4111-8111-000000000009",
+      "name": "ENT"
+    },
+    {
+      "id": "11111111-1111-4111-8111-000000000010",
       "name": "Dermatology"
     },
     {
-      "id": "dept-8",
+      "id": "11111111-1111-4111-8111-000000000011",
+      "name": "Paediatrics"
+    },
+    {
+      "id": "11111111-1111-4111-8111-000000000012",
       "name": "Oncology"
     }
   ],

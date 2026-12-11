@@ -2,6 +2,7 @@ import React, { useMemo } from 'react';
 import { ShieldAlert } from 'lucide-react';
 import type {
   Appointment,
+  Department,
   Doctor,
   FollowUpRecord,
   FollowUpStaffOption,
@@ -14,6 +15,7 @@ import type {
 import {
   canAccessHospitalTab,
   canExportReports,
+  canManageTreatments,
   canUserEditAppointment,
   getDefaultHospitalTabForRole,
   ROLE_LABELS,
@@ -36,6 +38,7 @@ interface HospitalDashboardProps {
   onChangeTab: (tab: HospitalTab) => void;
   hospital: Hospital;
   hospitals: Hospital[];
+  departments?: Department[];
   doctors: Doctor[];
   patients: Patient[];
   appointments: Appointment[];
@@ -83,6 +86,7 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
   onChangeTab,
   hospital,
   hospitals,
+  departments,
   doctors,
   patients,
   appointments,
@@ -134,6 +138,7 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
         key={hospital.id}
         hospital={hospital}
         hospitals={hospitals}
+        departments={departments}
         doctors={doctors}
         patients={patients}
         appointments={appointments}
@@ -251,6 +256,7 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
       <AppointmentTable
         appointments={appointments}
         hospitals={hospitals}
+        departments={departments}
         doctors={doctors}
         loading={loading}
         isAdmin={false}
@@ -341,6 +347,7 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
       <DoctorsDirectoryView
         doctors={doctors}
         hospitals={hospitals}
+        departments={departments}
         isAdmin={false}
         scopedHospitalId={hospital.id}
         loading={loading}
@@ -349,6 +356,7 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
         onManageTreatments={
           onManageTreatments ? () => onManageTreatments(hospital) : undefined
         }
+        treatmentsReadOnly={!canManageTreatments(currentUser.role)}
         onUpdateAvailability={onOpenDoctorAvailability}
       />
     );
@@ -417,6 +425,7 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
       <ReportsView
         appointments={appointments}
         hospitals={hospitals}
+        departments={departments}
         doctors={doctors}
         patients={patients}
         isAdmin={false}

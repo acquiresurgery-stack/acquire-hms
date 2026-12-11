@@ -565,9 +565,13 @@ export async function ensureAuthenticatedSupabaseServerClient(
       }
 
       const candidates = [...profiles].sort((a, b) => {
-        const aAdmin = String(a?.role || '').toLowerCase().includes('admin') ? 0 : 1;
-        const bAdmin = String(b?.role || '').toLowerCase().includes('admin') ? 0 : 1;
-        return aAdmin - bAdmin;
+        const rankRole = (roleValue: unknown) => {
+          const normalized = String(roleValue || '').trim().toLowerCase();
+          if (normalized === 'admin') return 0;
+          if (normalized === 'hospital_admin') return 1;
+          return 2;
+        };
+        return rankRole(a?.role) - rankRole(b?.role);
       });
 
       for (const row of candidates) {

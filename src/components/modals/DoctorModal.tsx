@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { X } from 'lucide-react';
-import type { Doctor, Hospital, RoleMode } from '../../types/hms';
-import { DEPARTMENTS } from '../../types/hms';
+import type { Department, Doctor, Hospital, RoleMode } from '../../types/hms';
+import { resolveDepartmentOptions } from '../../utils/hmsLogic';
 import { SearchableSelect } from '../SearchableSelect';
 import { apiFetch } from '../../utils/api';
 
@@ -10,6 +10,7 @@ interface DoctorModalProps {
   role: RoleMode;
   selectedHospital: Hospital | null;
   hospitals: Hospital[];
+  departments?: Department[];
   editingDoctor?: Doctor | null;
   onClose: () => void;
   onSuccess: () => Promise<void> | void;
@@ -21,15 +22,21 @@ export const DoctorModal: React.FC<DoctorModalProps> = ({
   role,
   selectedHospital,
   hospitals,
+  departments,
   editingDoctor,
   onClose,
   onSuccess,
   onNotify,
 }) => {
+  const departmentNames = resolveDepartmentOptions(departments);
+  const defaultDepartment = departmentNames.includes('Cardiology')
+    ? 'Cardiology'
+    : departmentNames[0] || '';
+
   const [form, setForm] = useState({
     hospitalId: '',
     name: '',
-    department: 'Cardiology',
+    department: defaultDepartment,
     specialization: '',
     phone: '',
     treatmentsText: '',
@@ -46,7 +53,7 @@ export const DoctorModal: React.FC<DoctorModalProps> = ({
       setForm({
         hospitalId: '',
         name: '',
-        department: 'Cardiology',
+        department: defaultDepartment,
         specialization: '',
         phone: '',
         treatmentsText: '',
@@ -70,7 +77,7 @@ export const DoctorModal: React.FC<DoctorModalProps> = ({
       setForm({
         hospitalId: editingDoctor.hospitalId || '',
         name: editingDoctor.name || '',
-        department: editingDoctor.department || 'Cardiology',
+        department: editingDoctor.department || defaultDepartment,
         specialization: editingDoctor.specialization || '',
         phone: editingDoctor.phone || '',
         treatmentsText: Array.isArray(editingDoctor.treatments)
@@ -89,7 +96,7 @@ export const DoctorModal: React.FC<DoctorModalProps> = ({
       setForm({
         hospitalId: role === 'hospital' && selectedHospital ? selectedHospital.id : '',
         name: '',
-        department: 'Cardiology',
+        department: defaultDepartment,
         specialization: '',
         phone: '',
         treatmentsText: '',
@@ -99,7 +106,7 @@ export const DoctorModal: React.FC<DoctorModalProps> = ({
     }
     setErrors({});
     setSubmitting(false);
-  }, [open, role, selectedHospital, editingDoctor]);
+  }, [open, role, selectedHospital, editingDoctor, defaultDepartment]);
 
   if (!open) return null;
 
@@ -251,10 +258,18 @@ export const DoctorModal: React.FC<DoctorModalProps> = ({
               </label>
               <SearchableSelect
                 ariaLabel="Select department"
+                placeholder="Choose department"
+                error={Boolean(errors.department)}
                 value={form.department}
-                onChange={(val) => setForm((prev) => ({ ...prev, department: val }))}
-                options={DEPARTMENTS.map((d) => ({ value: d, label: d }))}
+                onChange={(val) => {
+                  setForm((prev) => ({ ...prev, department: val }));
+                  setErrors((prev) => ({ ...prev, department: '' }));
+                }}
+                options={departmentNames.map((d) => ({ value: d, label: d }))}
               />
+              {errors.department && (
+                <p className="text-xs text-rose-600 mt-1">{errors.department}</p>
+              )}
             </div>
 
             <div>

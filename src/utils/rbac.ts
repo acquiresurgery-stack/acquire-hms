@@ -34,6 +34,7 @@ export const ROLE_DESCRIPTIONS: Record<UserRole, string> = {
 export const ALL_ADMIN_TABS: AdminTab[] = [
   'overview',
   'hospitals',
+  'departments',
   'hospital-directory',
   'appointments',
   'pending-followups',
@@ -223,8 +224,28 @@ export function canManageDoctors(role: UserRole): boolean {
   return role === 'admin' || role === 'hospital_admin';
 }
 
+export function canAddDoctor(role: UserRole): boolean {
+  return role === 'hospital_admin';
+}
+
+export function canManageTreatments(role: UserRole): boolean {
+  return role === 'admin';
+}
+
+export function canViewTreatments(role: UserRole): boolean {
+  return role === 'admin' || role === 'hospital_admin';
+}
+
+export function canManageDepartments(role: UserRole): boolean {
+  return role === 'admin';
+}
+
+export function canBookAppointment(role: UserRole): boolean {
+  return role === 'sales' || role === 'hospital_admin' || role === 'front_desk';
+}
+
 export function canRegisterPatientArrival(role: UserRole): boolean {
-  return role === 'admin' || role === 'hospital_admin' || role === 'front_desk';
+  return role === 'hospital_admin' || role === 'front_desk';
 }
 
 export function getBookedByRoleLabelForUserRole(role: UserRole): string {

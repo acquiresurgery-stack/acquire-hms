@@ -319,7 +319,8 @@ function getEffectiveSalesFollowUpDate(apt: any): string {
   if (
     statusClean === 'Cancelled' ||
     statusClean === 'Surgery Cancelled' ||
-    statusClean === 'Not Arrived'
+    statusClean === 'Not Arrived' ||
+    statusClean === 'No Show'
   ) {
     return '';
   }
@@ -345,7 +346,8 @@ function getFollowUpDueState(apt: any, now: Date = new Date()): FollowUpDueState
   if (
     statusClean === 'Cancelled' ||
     statusClean === 'Surgery Cancelled' ||
-    statusClean === 'Not Arrived'
+    statusClean === 'Not Arrived' ||
+    statusClean === 'No Show'
   ) {
     return 'none';
   }
@@ -661,15 +663,26 @@ const initialData = {
     availabilityUpdatedAt?: string;
   }>,
   departments: [
-    { id: 'dept-1', name: 'Cardiology' },
-    { id: 'dept-2', name: 'Orthopedics' },
-    { id: 'dept-3', name: 'Neurology' },
-    { id: 'dept-4', name: 'General Surgery' },
-    { id: 'dept-5', name: 'Pediatrics' },
-    { id: 'dept-6', name: 'Ophthalmology' },
-    { id: 'dept-7', name: 'Dermatology' },
-    { id: 'dept-8', name: 'Oncology' }
-  ],
+    { id: '11111111-1111-4111-8111-000000000001', name: 'Gastroenterology', isActive: true, displayOrder: 1 },
+    { id: '11111111-1111-4111-8111-000000000002', name: 'General Surgery', isActive: true, displayOrder: 2 },
+    { id: '11111111-1111-4111-8111-000000000003', name: 'General Medicine', isActive: true, displayOrder: 3 },
+    { id: '11111111-1111-4111-8111-000000000004', name: 'Orthopaedics', isActive: true, displayOrder: 4 },
+    { id: '11111111-1111-4111-8111-000000000005', name: 'Gynaecology', isActive: true, displayOrder: 5 },
+    { id: '11111111-1111-4111-8111-000000000006', name: 'Urology', isActive: true, displayOrder: 6 },
+    { id: '11111111-1111-4111-8111-000000000007', name: 'Cardiology', isActive: true, displayOrder: 7 },
+    { id: '11111111-1111-4111-8111-000000000008', name: 'Neurology', isActive: true, displayOrder: 8 },
+    { id: '11111111-1111-4111-8111-000000000009', name: 'ENT', isActive: true, displayOrder: 9 },
+    { id: '11111111-1111-4111-8111-000000000010', name: 'Dermatology', isActive: true, displayOrder: 10 },
+    { id: '11111111-1111-4111-8111-000000000011', name: 'Paediatrics', isActive: true, displayOrder: 11 },
+    { id: '11111111-1111-4111-8111-000000000012', name: 'Oncology', isActive: true, displayOrder: 12 },
+  ] as Array<{
+    id: string;
+    name: string;
+    isActive?: boolean;
+    displayOrder?: number;
+    createdAt?: string;
+    updatedAt?: string;
+  }>,
   patients: [] as Array<Record<string, any>>,
   appointments: [] as Array<Record<string, any>>,
   followUps: [] as Array<Record<string, any>>,
@@ -717,6 +730,9 @@ if (!Array.isArray((db as any).followUps)) {
 }
 if (!Array.isArray((db as any).patientNotes)) {
   (db as any).patientNotes = [];
+}
+if (!Array.isArray((db as any).departments) || (db as any).departments.length === 0) {
+  (db as any).departments = [...initialData.departments];
 }
 
 function saveDb() {
@@ -771,6 +787,7 @@ app.use('/api', (req, _res, next) => {
 const ALLOWED_CLINICAL_STATUSES = new Set([
   'Arrived',
   'Not Arrived',
+  'No Show',
   'Medication Done',
   'Package Proposal',
   'Surgery Recommended',
@@ -2671,20 +2688,23 @@ async function loadMergedUsers(reqHeaders?: any): Promise<StoredUser[]> {
   }
 }
 
-function parsePositiveSurgeryCost(raw: unknown): {
+function parsePositiveSurgeryCost(
+  raw: unknown,
+  fieldLabel = 'Surgery Cost (₹)'
+): {
   valid: boolean;
   value: number | null;
   error?: string;
 } {
   if (raw === undefined || raw === null || String(raw).trim() === '') {
-    return { valid: false, value: null, error: 'Surgery Cost (₹) is required.' };
+    return { valid: false, value: null, error: `${fieldLabel} is required.` };
   }
   const cleaned = String(raw).trim().replace(/[₹,\s]/g, '');
   if (!/^\d+(\.\d{1,2})?$/.test(cleaned)) {
     return {
       valid: false,
       value: null,
-      error: 'Surgery Cost (₹) must be a valid positive numeric amount.',
+      error: `${fieldLabel} must be a valid positive numeric amount.`,
     };
   }
   const num = Number(cleaned);
@@ -2692,27 +2712,85 @@ function parsePositiveSurgeryCost(raw: unknown): {
     return {
       valid: false,
       value: null,
-      error: 'Surgery Cost (₹) must be a positive amount greater than 0.',
+      error: `${fieldLabel} must be a positive amount greater than 0.`,
     };
   }
   if (num > 100_000_000) {
     return {
       valid: false,
       value: null,
-      error: 'Surgery Cost (₹) exceeds the maximum allowed amount.',
+      error: `${fieldLabel} exceeds the maximum allowed amount.`,
     };
   }
   return { valid: true, value: Math.round(num * 100) / 100 };
 }
 
+function parseTreatmentPriceRange(
+  minRaw: unknown,
+  maxRaw: unknown
+): {
+  valid: boolean;
+  minPrice: number | null;
+  maxPrice: number | null;
+  error?: string;
+} {
+  const minCheck = parsePositiveSurgeryCost(minRaw, 'Minimum Surgery Cost (₹)');
+  if (!minCheck.valid || minCheck.value === null) {
+    return { valid: false, minPrice: null, maxPrice: null, error: minCheck.error };
+  }
+  const maxCheck = parsePositiveSurgeryCost(maxRaw, 'Maximum Surgery Cost (₹)');
+  if (!maxCheck.valid || maxCheck.value === null) {
+    return { valid: false, minPrice: null, maxPrice: null, error: maxCheck.error };
+  }
+  if (minCheck.value > maxCheck.value) {
+    return {
+      valid: false,
+      minPrice: null,
+      maxPrice: null,
+      error: 'Minimum surgery cost cannot be greater than maximum surgery cost.',
+    };
+  }
+  return {
+    valid: true,
+    minPrice: minCheck.value,
+    maxPrice: maxCheck.value,
+  };
+}
+
+function getServerTreatmentPriceRange(
+  treatment: any
+): { minPrice: number; maxPrice: number } | null {
+  if (!treatment || typeof treatment !== 'object') return null;
+  const toPositive = (val: unknown): number | null => {
+    if (val === undefined || val === null || String(val).trim() === '') return null;
+    const n = Number(val);
+    return Number.isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : null;
+  };
+  const explicitMin = toPositive(treatment.minPrice ?? treatment.min_price);
+  const explicitMax = toPositive(treatment.maxPrice ?? treatment.max_price);
+  const fallback =
+    toPositive(treatment.surgeryCost ?? treatment.surgery_cost) ??
+    toPositive(treatment.price);
+
+  const minVal = explicitMin ?? fallback;
+  const maxVal = explicitMax ?? explicitMin ?? fallback;
+  if (minVal === null && maxVal === null) return null;
+  const low = minVal ?? maxVal!;
+  const high = maxVal ?? minVal!;
+  return {
+    minPrice: Math.min(low, high),
+    maxPrice: Math.max(low, high),
+  };
+}
+
 function getServerTreatmentSurgeryCost(treatment: any): number | null {
   if (!treatment || typeof treatment !== 'object') return null;
   const candidates = [
+    treatment.minPrice,
+    treatment.min_price,
     treatment.surgeryCost,
     treatment.surgery_cost,
     treatment.price,
-    treatment.minPrice,
-    treatment.min_price,
     treatment.maxPrice,
     treatment.max_price,
   ];
@@ -2804,22 +2882,21 @@ function decodeTreatmentDescriptionAndRange(
       : 0;
   const primaryCost = explicitSurgeryCost > 0 ? explicitSurgeryCost : basePrice;
 
+  const tagMin = tagMatch ? Math.round(Number(tagMatch[1]) * 100) / 100 : 0;
+  const tagMax = tagMatch ? Math.round(Number(tagMatch[2]) * 100) / 100 : 0;
+
   let minPrice =
     rawMinPrice != null && Number.isFinite(Number(rawMinPrice)) && Number(rawMinPrice) > 0
-      ? Number(rawMinPrice)
-      : explicitSurgeryCost > 0
-        ? explicitSurgeryCost
-        : tagMatch
-          ? Number(tagMatch[1])
-          : primaryCost;
+      ? Math.round(Number(rawMinPrice) * 100) / 100
+      : tagMin > 0
+        ? tagMin
+        : primaryCost;
   let maxPrice =
     rawMaxPrice != null && Number.isFinite(Number(rawMaxPrice)) && Number(rawMaxPrice) > 0
-      ? Number(rawMaxPrice)
-      : explicitSurgeryCost > 0
-        ? explicitSurgeryCost
-        : tagMatch
-          ? Number(tagMatch[2])
-          : minPrice || primaryCost;
+      ? Math.round(Number(rawMaxPrice) * 100) / 100
+      : tagMax > 0
+        ? tagMax
+        : minPrice || primaryCost;
 
   if (minPrice > maxPrice && maxPrice > 0) {
     const tmp = minPrice;
@@ -2912,15 +2989,15 @@ async function loadMergedHospitals(reqHeaders?: any): Promise<any[]> {
               (String(lt.name || '').toLowerCase() === String(rt.name || '').toLowerCase() &&
                 String(lt.department || '').toLowerCase() === String(rt.department || '').toLowerCase())
           );
-          const remoteCost = getServerTreatmentSurgeryCost(rt);
-          const localCost = getServerTreatmentSurgeryCost(localMatch);
-          if (remoteCost === null && localCost !== null) {
+          const remoteRange = getServerTreatmentPriceRange(rt);
+          const localRange = getServerTreatmentPriceRange(localMatch);
+          if (remoteRange === null && localRange !== null) {
             return {
               ...rt,
-              surgeryCost: localCost,
-              price: localCost,
-              minPrice: localCost,
-              maxPrice: localCost,
+              surgeryCost: localRange.minPrice,
+              price: localRange.minPrice,
+              minPrice: localRange.minPrice,
+              maxPrice: localRange.maxPrice,
             };
           }
           return rt;
@@ -2987,17 +3064,18 @@ async function syncTreatmentToSupabase(
     const trtId = isValidUuid(rawId) ? rawId : crypto.randomUUID();
     treatment.id = trtId;
 
+    const resolvedRange = getServerTreatmentPriceRange(treatment);
+    const minVal = resolvedRange?.minPrice ?? 0;
+    const maxVal = resolvedRange?.maxPrice ?? minVal;
     const costVal =
-      getServerTreatmentSurgeryCost(treatment) ??
-      (treatment.price != null && Number.isFinite(Number(treatment.price))
-        ? Math.round(Number(treatment.price) * 100) / 100
-        : 0);
+      minVal > 0
+        ? minVal
+        : (getServerTreatmentSurgeryCost(treatment) ??
+          (treatment.price != null && Number.isFinite(Number(treatment.price))
+            ? Math.round(Number(treatment.price) * 100) / 100
+            : 0));
 
-    const encodedDescription = encodeTreatmentDescriptionWithRange(
-      String(treatment.description || '').trim(),
-      costVal,
-      costVal
-    );
+    const encodedDescription = encodeTreatmentDescriptionWithRange('', minVal, maxVal);
 
     const payload: Record<string, unknown> = {
       id: trtId,
@@ -3007,11 +3085,13 @@ async function syncTreatmentToSupabase(
       description: encodedDescription,
       price: costVal,
       surgery_cost: costVal,
+      min_price: minVal,
+      max_price: maxVal,
       updated_at: new Date().toISOString(),
     };
 
     let hospitalSyncedForFk = false;
-    for (let attempt = 0; attempt < 6; attempt++) {
+    for (let attempt = 0; attempt < 8; attempt++) {
       const { error } = await client
         .schema('public')
         .from('hms_hospital_treatments')
@@ -3417,6 +3497,7 @@ function normalizeAppointmentStatus(val: unknown): string {
   if (lower === 'scheduled') return 'Scheduled';
   if (lower === 'arrived') return 'Arrived';
   if (lower === 'not arrived') return 'Not Arrived';
+  if (lower === 'no show' || lower === 'no-show') return 'No Show';
   if (lower === 'follow up' || lower === 'follow-up') return 'Follow Up';
   if (lower === 'medication done') return 'Medication Done';
   if (lower === 'package proposal') return 'Package Proposal';
@@ -3436,6 +3517,7 @@ function isPostScheduledClinicalStatus(status: unknown): boolean {
   return (
     normalized !== 'Scheduled' &&
     normalized !== 'Not Arrived' &&
+    normalized !== 'No Show' &&
     normalized !== 'Cancelled' &&
     normalized !== 'Revisit'
   );
@@ -4777,7 +4859,9 @@ function isClosedOrNonFollowUpStage(status: unknown): boolean {
     clean === 'surgery cancelled' ||
     clean === 'medication done' ||
     clean === 'cancelled' ||
-    clean === 'not arrived'
+    clean === 'not arrived' ||
+    clean === 'no show' ||
+    clean === 'no-show'
   );
 }
 
@@ -4805,7 +4889,10 @@ function buildFollowUpRecordFromAppointment(apt: any): any | null {
   }
   if (
     !isCompleted &&
-    (statusClean === 'Cancelled' || statusClean === 'Surgery Cancelled' || statusClean === 'Not Arrived')
+    (statusClean === 'Cancelled' ||
+      statusClean === 'Surgery Cancelled' ||
+      statusClean === 'Not Arrived' ||
+      statusClean === 'No Show')
   ) {
     return null;
   }
@@ -6235,13 +6322,36 @@ app.post('/api/hospitals', requireAuth, requireRoles(['admin']), async (req: Aut
 
 app.put('/api/hospitals/:id', requireAuth, requireRoles(['admin']), async (req: AuthenticatedRequest, res) => {
   const { id } = req.params;
+  await loadMergedHospitals(req.headers);
   const index = db.hospitals.findIndex((h) => h.id === id);
   if (index === -1) return res.status(404).json({ error: 'Hospital not found' });
 
+  const existing: any = db.hospitals[index];
+  const nextName = req.body?.name !== undefined ? String(req.body.name || '').trim() : existing.name;
+  const nextPhone = req.body?.phone !== undefined ? String(req.body.phone || '').trim() : existing.phone;
+  if (!nextName) return res.status(400).json({ error: 'Hospital name is required.' });
+  if (req.body?.phone !== undefined && nextPhone && !isValidPhoneNumber(nextPhone, '+91')) {
+    return res.status(400).json({ error: 'Valid hospital mobile number is required.' });
+  }
+
+  const normalizedPhone = nextPhone ? normalizePhoneNumber(nextPhone, '+91') || nextPhone : existing.phone;
   db.hospitals[index] = {
-    ...db.hospitals[index],
-    ...req.body,
+    ...existing,
     id,
+    name: nextName,
+    code: req.body?.code !== undefined ? String(req.body.code || '').trim() || existing.code : existing.code,
+    address: req.body?.address !== undefined ? String(req.body.address || '').trim() : existing.address,
+    phone: normalizedPhone,
+    email: '',
+    contactPerson:
+      req.body?.contactPerson !== undefined
+        ? String(req.body.contactPerson || '').trim()
+        : existing.contactPerson,
+    status: req.body?.status !== undefined ? String(req.body.status || 'active') : existing.status,
+    ...(req.body?.area !== undefined ? { area: String(req.body.area || '').trim() } : {}),
+    ...(req.body?.city !== undefined ? { city: String(req.body.city || '').trim() } : {}),
+    ...(req.body?.pinCode !== undefined ? { pinCode: String(req.body.pinCode || '').trim() } : {}),
+    ...(req.body?.timings !== undefined ? { timings: String(req.body.timings || '').trim() } : {}),
   };
   await syncHospitalToSupabase(db.hospitals[index], req.headers);
   saveDb();
@@ -6269,14 +6379,16 @@ app.get('/api/hospitals/:id/treatments', requireAuth, async (req: AuthenticatedR
     ? hospital.treatments
         .filter((t: any) => Boolean(t && String(t.name || '').trim()) && (!t.hospitalId || t.hospitalId === id))
         .map((t: any) => {
-          const surgeryCost = getServerTreatmentSurgeryCost(t) ?? 0;
+          const range = getServerTreatmentPriceRange(t);
+          const surgeryCost = range?.minPrice ?? getServerTreatmentSurgeryCost(t) ?? 0;
           return {
             ...t,
             hospitalId: id,
+            description: '',
             surgeryCost,
             price: surgeryCost,
-            minPrice: t.minPrice && t.minPrice > 0 ? t.minPrice : surgeryCost,
-            maxPrice: t.maxPrice && t.maxPrice > 0 ? t.maxPrice : surgeryCost,
+            minPrice: range?.minPrice ?? surgeryCost,
+            maxPrice: range?.maxPrice ?? surgeryCost,
           };
         })
     : [];
@@ -6284,35 +6396,44 @@ app.get('/api/hospitals/:id/treatments', requireAuth, async (req: AuthenticatedR
   res.json(treatments);
 });
 
-app.post('/api/hospitals/:id/treatments', requireAuth, requireRoles(['admin', 'hospital_admin']), async (req: AuthenticatedRequest, res) => {
+app.post('/api/hospitals/:id/treatments', requireAuth, requireRoles(['admin']), async (req: AuthenticatedRequest, res) => {
   const { id } = req.params;
-  const user = req.authUser!;
-  if (user.role === 'hospital_admin' && user.hospitalId !== id) {
-    return res.status(403).json({ error: 'Cannot modify treatments for another hospital.' });
-  }
   await loadMergedHospitals(req.headers);
   const hospIndex = db.hospitals.findIndex(h => h.id === id);
   if (hospIndex === -1) return res.status(404).json({ error: 'Hospital not found' });
 
   const name = String(req.body.name || '').trim();
   const department = String(req.body.department || 'General Surgery').trim() || 'General Surgery';
-  const description = String(req.body.description || '').trim();
-  const rawCostInput =
-    req.body.surgeryCost !== undefined
-      ? req.body.surgeryCost
-      : req.body.surgery_cost !== undefined
-        ? req.body.surgery_cost
-        : req.body.price !== undefined
-          ? req.body.price
-          : req.body.minPrice;
+  const fallbackSingle =
+    req.body.surgeryCost ??
+    req.body.surgery_cost ??
+    req.body.price;
+  const rawMinInput =
+    req.body.minPrice !== undefined
+      ? req.body.minPrice
+      : req.body.min_price !== undefined
+        ? req.body.min_price
+        : req.body.minSurgeryCost !== undefined
+          ? req.body.minSurgeryCost
+          : fallbackSingle;
+  const rawMaxInput =
+    req.body.maxPrice !== undefined
+      ? req.body.maxPrice
+      : req.body.max_price !== undefined
+        ? req.body.max_price
+        : req.body.maxSurgeryCost !== undefined
+          ? req.body.maxSurgeryCost
+          : fallbackSingle;
 
   if (!name) return res.status(400).json({ error: 'Treatment name is required.' });
 
-  const parsedCost = parsePositiveSurgeryCost(rawCostInput);
-  if (!parsedCost.valid || parsedCost.value === null) {
-    return res.status(400).json({ error: parsedCost.error || 'Surgery Cost (₹) must be a valid positive numeric amount.' });
+  const parsedRange = parseTreatmentPriceRange(rawMinInput, rawMaxInput);
+  if (!parsedRange.valid || parsedRange.minPrice === null || parsedRange.maxPrice === null) {
+    return res.status(400).json({
+      error: parsedRange.error || 'Minimum and Maximum Surgery Cost (₹) must be valid positive numeric amounts.',
+    });
   }
-  const surgeryCost = parsedCost.value;
+  const { minPrice, maxPrice } = parsedRange;
 
   const treatments = Array.isArray(db.hospitals[hospIndex].treatments)
     ? db.hospitals[hospIndex].treatments!
@@ -6332,11 +6453,11 @@ app.post('/api/hospitals/:id/treatments', requireAuth, requireRoles(['admin', 'h
     hospitalId: id,
     name,
     department,
-    description,
-    surgeryCost,
-    price: surgeryCost,
-    minPrice: surgeryCost,
-    maxPrice: surgeryCost,
+    description: '',
+    surgeryCost: minPrice,
+    price: minPrice,
+    minPrice,
+    maxPrice,
   };
 
   const syncRes = await syncTreatmentToSupabase(newTreatment, req.headers);
@@ -6352,12 +6473,8 @@ app.post('/api/hospitals/:id/treatments', requireAuth, requireRoles(['admin', 'h
   res.json(newTreatment);
 });
 
-app.put('/api/hospitals/:hospitalId/treatments/:treatmentId', requireAuth, requireRoles(['admin', 'hospital_admin']), async (req: AuthenticatedRequest, res) => {
+app.put('/api/hospitals/:hospitalId/treatments/:treatmentId', requireAuth, requireRoles(['admin']), async (req: AuthenticatedRequest, res) => {
   const { hospitalId, treatmentId } = req.params;
-  const user = req.authUser!;
-  if (user.role === 'hospital_admin' && user.hospitalId !== hospitalId) {
-    return res.status(403).json({ error: 'Cannot modify treatments for another hospital.' });
-  }
   await loadMergedHospitals(req.headers);
   const hospIndex = db.hospitals.findIndex(h => h.id === hospitalId);
   if (hospIndex === -1) return res.status(404).json({ error: 'Hospital not found' });
@@ -6369,30 +6486,47 @@ app.put('/api/hospitals/:hospitalId/treatments/:treatmentId', requireAuth, requi
   if (trtIndex === -1) return res.status(404).json({ error: 'Treatment not found' });
 
   const existingTrt: any = treatments[trtIndex];
+  const existingRange = getServerTreatmentPriceRange(existingTrt);
   const name = req.body.name !== undefined ? String(req.body.name).trim() : String(existingTrt.name || '').trim();
   const department =
     req.body.department !== undefined
       ? String(req.body.department).trim() || 'General Surgery'
       : String(existingTrt.department || 'General Surgery').trim() || 'General Surgery';
-  const description = req.body.description !== undefined ? String(req.body.description).trim() : String(existingTrt.description || '').trim();
-  const rawCostInput =
-    req.body.surgeryCost !== undefined
-      ? req.body.surgeryCost
-      : req.body.surgery_cost !== undefined
-        ? req.body.surgery_cost
-        : req.body.price !== undefined
-          ? req.body.price
-          : req.body.minPrice !== undefined
-            ? req.body.minPrice
-            : getServerTreatmentSurgeryCost(existingTrt);
+
+  const fallbackSingle =
+    req.body.surgeryCost ??
+    req.body.surgery_cost ??
+    req.body.price;
+  const rawMinInput =
+    req.body.minPrice !== undefined
+      ? req.body.minPrice
+      : req.body.min_price !== undefined
+        ? req.body.min_price
+        : req.body.minSurgeryCost !== undefined
+          ? req.body.minSurgeryCost
+          : fallbackSingle !== undefined
+            ? fallbackSingle
+            : existingRange?.minPrice;
+  const rawMaxInput =
+    req.body.maxPrice !== undefined
+      ? req.body.maxPrice
+      : req.body.max_price !== undefined
+        ? req.body.max_price
+        : req.body.maxSurgeryCost !== undefined
+          ? req.body.maxSurgeryCost
+          : fallbackSingle !== undefined
+            ? fallbackSingle
+            : existingRange?.maxPrice;
 
   if (!name) return res.status(400).json({ error: 'Treatment name is required.' });
 
-  const parsedCost = parsePositiveSurgeryCost(rawCostInput);
-  if (!parsedCost.valid || parsedCost.value === null) {
-    return res.status(400).json({ error: parsedCost.error || 'Surgery Cost (₹) must be a valid positive numeric amount.' });
+  const parsedRange = parseTreatmentPriceRange(rawMinInput, rawMaxInput);
+  if (!parsedRange.valid || parsedRange.minPrice === null || parsedRange.maxPrice === null) {
+    return res.status(400).json({
+      error: parsedRange.error || 'Minimum and Maximum Surgery Cost (₹) must be valid positive numeric amounts.',
+    });
   }
-  const surgeryCost = parsedCost.value;
+  const { minPrice, maxPrice } = parsedRange;
 
   const duplicate = treatments.some(
     t =>
@@ -6410,11 +6544,11 @@ app.put('/api/hospitals/:hospitalId/treatments/:treatmentId', requireAuth, requi
     hospitalId,
     name,
     department,
-    description,
-    surgeryCost,
-    price: surgeryCost,
-    minPrice: surgeryCost,
-    maxPrice: surgeryCost,
+    description: '',
+    surgeryCost: minPrice,
+    price: minPrice,
+    minPrice,
+    maxPrice,
   };
 
   const syncRes = await syncTreatmentToSupabase(updatedTreatment, req.headers);
@@ -6430,12 +6564,8 @@ app.put('/api/hospitals/:hospitalId/treatments/:treatmentId', requireAuth, requi
   res.json(updatedTreatment);
 });
 
-app.delete('/api/hospitals/:hospitalId/treatments/:treatmentId', requireAuth, requireRoles(['admin', 'hospital_admin']), async (req: AuthenticatedRequest, res) => {
+app.delete('/api/hospitals/:hospitalId/treatments/:treatmentId', requireAuth, requireRoles(['admin']), async (req: AuthenticatedRequest, res) => {
   const { hospitalId, treatmentId } = req.params;
-  const user = req.authUser!;
-  if (user.role === 'hospital_admin' && user.hospitalId !== hospitalId) {
-    return res.status(403).json({ error: 'Cannot modify treatments for another hospital.' });
-  }
   await loadMergedHospitals(req.headers);
   const hospIndex = db.hospitals.findIndex(h => h.id === hospitalId);
   if (hospIndex === -1) return res.status(404).json({ error: 'Hospital not found' });
@@ -6473,7 +6603,7 @@ app.get('/api/doctors', requireAuth, async (req: AuthenticatedRequest, res) => {
   res.json(doctors);
 });
 
-app.post('/api/doctors', requireAuth, requireRoles(['admin', 'hospital_admin']), async (req: AuthenticatedRequest, res) => {
+app.post('/api/doctors', requireAuth, requireRoles(['hospital_admin']), async (req: AuthenticatedRequest, res) => {
   const user = req.authUser!;
   const reqHospitalId = String(req.body?.hospitalId || '').trim();
   const targetHospitalId = user.role === 'hospital_admin' ? String(user.hospitalId || '') : reqHospitalId;
@@ -6807,9 +6937,374 @@ app.put('/api/doctors/:id/availability', requireAuth, requireRoles(['hospital_ad
   res.json(db.doctors[index]);
 });
 
-// Departments
-app.get('/api/departments', requireAuth, (_req, res) => {
-  res.json(db.departments);
+// Departments (Centralized Master Admin Management + Dynamic Dropdown Feed)
+let departmentsDeletedAll = false;
+
+function normalizeDeptLabel(raw: unknown): string {
+  return String(raw ?? '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+async function loadMergedDepartments(reqHeaders?: any): Promise<any[]> {
+  const localDepartments = (Array.isArray(db.departments) ? db.departments : []).map((d: any, idx: number) => ({
+    id: String(d.id || `dept-${idx + 1}`),
+    name: normalizeDeptLabel(d.name),
+    isActive: d.isActive !== false,
+    displayOrder: typeof d.displayOrder === 'number' ? d.displayOrder : idx + 1,
+    ...(d.createdAt ? { createdAt: d.createdAt } : {}),
+    ...(d.updatedAt ? { updatedAt: d.updatedAt } : {}),
+  })).filter((d: any) => Boolean(d.name));
+
+  await ensureAuthenticatedSupabaseServerClient(reqHeaders);
+  const { dataClient, adminClient } = resolveSupabaseTargetClients(reqHeaders);
+  const client = adminClient || dataClient;
+  if (!client) return localDepartments;
+
+  try {
+    const { data, error } = await client
+      .schema('public')
+      .from('hms_departments')
+      .select('*')
+      .order('display_order', { ascending: true })
+      .order('name', { ascending: true });
+
+    if (error || !Array.isArray(data)) {
+      return localDepartments;
+    }
+
+    if (data.length === 0) {
+      return departmentsDeletedAll ? [] : localDepartments;
+    }
+
+    const mapped = data
+      .filter((r: any) => r && normalizeDeptLabel(r.name) && r.is_active !== false)
+      .map((r: any, idx: number) => ({
+        id: String(r.id),
+        name: normalizeDeptLabel(r.name),
+        isActive: r.is_active !== false,
+        displayOrder: typeof r.display_order === 'number' ? r.display_order : idx + 1,
+        createdAt: r.created_at || undefined,
+        updatedAt: r.updated_at || undefined,
+      }));
+
+    departmentsDeletedAll = false;
+    db.departments = mapped as any;
+    return mapped;
+  } catch {
+    return localDepartments;
+  }
+}
+
+async function cascadeDepartmentRename(
+  oldName: string,
+  newName: string,
+  reqHeaders?: any
+): Promise<{ doctors: number; treatments: number; appointments: number }> {
+  const oldLower = normalizeDeptLabel(oldName).toLowerCase();
+  let updatedDoctors = 0;
+  let updatedTreatments = 0;
+  let updatedAppointments = 0;
+
+  if (!oldLower || oldLower === newName.toLowerCase()) {
+    return { doctors: 0, treatments: 0, appointments: 0 };
+  }
+
+  // Update local in-memory arrays & track Supabase IDs
+  const matchedDoctorIds: string[] = [];
+  for (const doc of db.doctors || []) {
+    if (normalizeDeptLabel(doc?.department).toLowerCase() === oldLower) {
+      doc.department = newName;
+      updatedDoctors += 1;
+      if (isValidUuid(String(doc.id || ''))) {
+        matchedDoctorIds.push(String(doc.id));
+      }
+    }
+  }
+
+  const matchedTreatmentIds: string[] = [];
+  for (const hosp of db.hospitals || []) {
+    if (!Array.isArray(hosp?.treatments)) continue;
+    for (const trt of hosp.treatments) {
+      if (normalizeDeptLabel(trt?.department).toLowerCase() === oldLower) {
+        trt.department = newName;
+        updatedTreatments += 1;
+        if (isValidUuid(String(trt.id || ''))) {
+          matchedTreatmentIds.push(String(trt.id));
+        }
+      }
+    }
+  }
+
+  const matchedAppointmentIds: string[] = [];
+  for (const apt of db.appointments || []) {
+    if (normalizeDeptLabel(apt?.department).toLowerCase() === oldLower) {
+      apt.department = newName;
+      updatedAppointments += 1;
+      if (isValidUuid(String(apt.id || ''))) {
+        matchedAppointmentIds.push(String(apt.id));
+      }
+    }
+  }
+
+  await ensureAuthenticatedSupabaseServerClient(reqHeaders);
+  const { dataClient, adminClient } = resolveSupabaseTargetClients(reqHeaders);
+  const client = adminClient || dataClient;
+  if (client) {
+    const nowIso = new Date().toISOString();
+    // Query remote rows first so Supabase records not in memory cache also cascade accurately
+    try {
+      const { data: docRows } = await client.schema('public').from('hms_doctors').select('id, department');
+      if (Array.isArray(docRows)) {
+        const ids = Array.from(
+          new Set([
+            ...matchedDoctorIds,
+            ...docRows
+              .filter((r: any) => normalizeDeptLabel(r?.department).toLowerCase() === oldLower)
+              .map((r: any) => String(r.id)),
+          ])
+        ).filter((id) => isValidUuid(id));
+        if (ids.length > 0) {
+          await client.schema('public').from('hms_doctors').update({ department: newName }).in('id', ids);
+        }
+      }
+    } catch {}
+
+    try {
+      const { data: trtRows } = await client
+        .schema('public')
+        .from('hms_hospital_treatments')
+        .select('id, department');
+      if (Array.isArray(trtRows)) {
+        const ids = Array.from(
+          new Set([
+            ...matchedTreatmentIds,
+            ...trtRows
+              .filter((r: any) => normalizeDeptLabel(r?.department).toLowerCase() === oldLower)
+              .map((r: any) => String(r.id)),
+          ])
+        ).filter((id) => isValidUuid(id));
+        if (ids.length > 0) {
+          await client
+            .schema('public')
+            .from('hms_hospital_treatments')
+            .update({ department: newName, updated_at: nowIso })
+            .in('id', ids);
+        }
+      }
+    } catch {}
+
+    try {
+      const { data: aptRows } = await client
+        .schema('public')
+        .from('hms_appointments')
+        .select('id, department');
+      if (Array.isArray(aptRows)) {
+        const ids = Array.from(
+          new Set([
+            ...matchedAppointmentIds,
+            ...aptRows
+              .filter((r: any) => normalizeDeptLabel(r?.department).toLowerCase() === oldLower)
+              .map((r: any) => String(r.id)),
+          ])
+        ).filter((id) => isValidUuid(id));
+        if (ids.length > 0) {
+          await client
+            .schema('public')
+            .from('hms_appointments')
+            .update({ department: newName })
+            .in('id', ids);
+        }
+      }
+    } catch {}
+  }
+
+  return {
+    doctors: updatedDoctors,
+    treatments: updatedTreatments,
+    appointments: updatedAppointments,
+  };
+}
+
+app.get('/api/departments', requireAuth, async (req: AuthenticatedRequest, res) => {
+  const departments = await loadMergedDepartments(req.headers);
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(departments);
+});
+
+app.post('/api/departments', requireAuth, requireRoles(['admin']), async (req: AuthenticatedRequest, res) => {
+  const name = normalizeDeptLabel(req.body?.name);
+  if (!name) return res.status(400).json({ error: 'Department name is required.' });
+  if (name.length < 2) return res.status(400).json({ error: 'Department name must be at least 2 characters.' });
+  if (name.length > 80) return res.status(400).json({ error: 'Department name must be 80 characters or fewer.' });
+
+  const current = await loadMergedDepartments(req.headers);
+  const existing = current.find((d) => normalizeDeptLabel(d.name).toLowerCase() === name.toLowerCase());
+  if (existing) {
+    return res.status(409).json({ error: `Department "${existing.name}" already exists.` });
+  }
+
+  const now = new Date().toISOString();
+  const maxOrder = current.reduce(
+    (max, d) => (typeof d.displayOrder === 'number' && d.displayOrder > max ? d.displayOrder : max),
+    0
+  );
+  const newDept = {
+    id: crypto.randomUUID(),
+    name,
+    isActive: true,
+    displayOrder: maxOrder + 1,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  await ensureAuthenticatedSupabaseServerClient(req.headers);
+  const { dataClient, adminClient } = resolveSupabaseTargetClients(req.headers);
+  const client = adminClient || dataClient;
+  if (client) {
+    try {
+      const { error } = await client
+        .schema('public')
+        .from('hms_departments')
+        .insert({
+          id: newDept.id,
+          name: newDept.name,
+          is_active: true,
+          display_order: newDept.displayOrder,
+          created_at: now,
+          updated_at: now,
+        });
+      if (error) {
+        const code = String(error.code || '');
+        const msg = String(error.message || '');
+        if (code === '23505') {
+          return res.status(409).json({ error: `Department "${newDept.name}" already exists.` });
+        }
+        if (code === '42501') {
+          return res.status(403).json({ error: 'Only Master Admin can add departments.' });
+        }
+        if (code !== 'PGRST205' && !/relation .*hms_departments.* does not exist/i.test(msg)) {
+          return res.status(500).json({ error: `Unable to save department to database: ${msg}` });
+        }
+      }
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || 'Unable to save department.' });
+    }
+  }
+
+  departmentsDeletedAll = false;
+  db.departments = [...current, newDept] as any;
+  saveDb();
+  res.status(201).json(newDept);
+});
+
+app.put('/api/departments/:id', requireAuth, requireRoles(['admin']), async (req: AuthenticatedRequest, res) => {
+  const { id } = req.params;
+  const nextName = normalizeDeptLabel(req.body?.name);
+  if (!nextName) return res.status(400).json({ error: 'Department name is required.' });
+  if (nextName.length < 2) return res.status(400).json({ error: 'Department name must be at least 2 characters.' });
+  if (nextName.length > 80) return res.status(400).json({ error: 'Department name must be 80 characters or fewer.' });
+
+  const current = await loadMergedDepartments(req.headers);
+  const idx = current.findIndex((d) => d.id === id);
+  if (idx === -1) return res.status(404).json({ error: 'Department not found.' });
+
+  const duplicate = current.find(
+    (d) => d.id !== id && normalizeDeptLabel(d.name).toLowerCase() === nextName.toLowerCase()
+  );
+  if (duplicate) {
+    return res.status(409).json({ error: `Department "${duplicate.name}" already exists.` });
+  }
+
+  const oldName = normalizeDeptLabel(current[idx].name);
+  const now = new Date().toISOString();
+  const updatedDept = {
+    ...current[idx],
+    name: nextName,
+    updatedAt: now,
+  };
+
+  await ensureAuthenticatedSupabaseServerClient(req.headers);
+  const { dataClient, adminClient } = resolveSupabaseTargetClients(req.headers);
+  const client = adminClient || dataClient;
+  if (client && isValidUuid(id)) {
+    try {
+      const { error } = await client
+        .schema('public')
+        .from('hms_departments')
+        .upsert(
+          {
+            id,
+            name: nextName,
+            is_active: updatedDept.isActive !== false,
+            display_order: updatedDept.displayOrder ?? idx + 1,
+            created_at: updatedDept.createdAt || now,
+            updated_at: now,
+          },
+          { onConflict: 'id' }
+        );
+      if (error) {
+        const code = String(error.code || '');
+        const msg = String(error.message || '');
+        if (code === '23505') {
+          return res.status(409).json({ error: `Department "${nextName}" already exists.` });
+        }
+        if (code === '42501') {
+          return res.status(403).json({ error: 'Only Master Admin can edit departments.' });
+        }
+        if (code !== 'PGRST205' && !/relation .*hms_departments.* does not exist/i.test(msg)) {
+          return res.status(500).json({ error: `Unable to update department in database: ${msg}` });
+        }
+      }
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || 'Unable to update department.' });
+    }
+  }
+
+  const nextList = current.map((d) => (d.id === id ? updatedDept : d));
+  db.departments = nextList as any;
+
+  const cascaded = await cascadeDepartmentRename(oldName, nextName, req.headers);
+  saveDb();
+  res.json({ department: updatedDept, oldName, cascaded });
+});
+
+app.delete('/api/departments/:id', requireAuth, requireRoles(['admin']), async (req: AuthenticatedRequest, res) => {
+  const { id } = req.params;
+  const current = await loadMergedDepartments(req.headers);
+  const target = current.find((d) => d.id === id);
+  if (!target) return res.status(404).json({ error: 'Department not found.' });
+
+  await ensureAuthenticatedSupabaseServerClient(req.headers);
+  const { dataClient, adminClient } = resolveSupabaseTargetClients(req.headers);
+  const client = adminClient || dataClient;
+  if (client && isValidUuid(id)) {
+    try {
+      const { error } = await client
+        .schema('public')
+        .from('hms_departments')
+        .delete()
+        .eq('id', id);
+      if (error) {
+        const code = String(error.code || '');
+        const msg = String(error.message || '');
+        if (code === '42501') {
+          return res.status(403).json({ error: 'Only Master Admin can delete departments.' });
+        }
+        if (code !== 'PGRST205' && !/relation .*hms_departments.* does not exist/i.test(msg)) {
+          return res.status(500).json({ error: `Unable to delete department from database: ${msg}` });
+        }
+      }
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || 'Unable to delete department.' });
+    }
+  }
+
+  const remaining = current.filter((d) => d.id !== id);
+  departmentsDeletedAll = remaining.length === 0;
+  db.departments = remaining as any;
+  saveDb();
+  res.json({ success: true, deletedId: id, deletedName: target.name });
 });
 
 // Patients
@@ -6934,7 +7429,7 @@ app.get('/api/patients/:patientId/details', requireAuth, async (req: Authenticat
   });
 });
 
-app.post('/api/patients', requireAuth, requireRoles(['admin', 'hospital_admin', 'front_desk']), async (req: AuthenticatedRequest, res) => {
+app.post('/api/patients', requireAuth, requireRoles(['hospital_admin', 'front_desk']), async (req: AuthenticatedRequest, res) => {
   const user = req.authUser!;
   const reqHospitalId = req.body?.hospitalId ? String(req.body.hospitalId).trim() : null;
   if (isHospitalScopedRole(user.role) && reqHospitalId && reqHospitalId !== user.hospitalId) {
@@ -6972,7 +7467,7 @@ app.post('/api/patients', requireAuth, requireRoles(['admin', 'hospital_admin', 
   res.json(newPatient);
 });
 
-app.post('/api/patients/direct-register', requireAuth, requireRoles(['admin', 'hospital_admin', 'front_desk']), async (req: AuthenticatedRequest, res) => {
+app.post('/api/patients/direct-register', requireAuth, requireRoles(['hospital_admin', 'front_desk']), async (req: AuthenticatedRequest, res) => {
   const user = req.authUser!;
   const {
     hospitalId: reqHospitalId,
@@ -7353,7 +7848,7 @@ app.get('/api/appointments/:id', requireAuth, async (req: AuthenticatedRequest, 
   res.json({ appointment, patient });
 });
 
-app.post('/api/appointments', requireAuth, async (req: AuthenticatedRequest, res) => {
+app.post('/api/appointments', requireAuth, requireRoles(['sales', 'hospital_admin', 'front_desk']), async (req: AuthenticatedRequest, res) => {
   const user = req.authUser!;
   const requestedHospitalId = String(req.body.hospitalId || '').trim();
   if (isHospitalScopedRole(user.role) && requestedHospitalId && requestedHospitalId !== user.hospitalId) {
@@ -7861,7 +8356,7 @@ app.put('/api/appointments/:id/arrival', requireAuth, async (req: AuthenticatedR
   res.json(updatedArrivalApt);
 });
 
-app.put('/api/appointments/:id/register-arrival', requireAuth, requireRoles(['admin', 'hospital_admin', 'front_desk']), async (req: AuthenticatedRequest, res) => {
+app.put('/api/appointments/:id/register-arrival', requireAuth, requireRoles(['hospital_admin', 'front_desk']), async (req: AuthenticatedRequest, res) => {
   const user = req.authUser!;
   const { id } = req.params;
   await Promise.all([
@@ -8233,12 +8728,36 @@ app.put('/api/appointments/:id/edit', requireAuth, async (req: AuthenticatedRequ
     return res.status(400).json({ error: 'Insurance Company Name is required when Insurance is Yes.' });
   }
 
+  const requestedHospitalId =
+    req.body?.hospitalId !== undefined
+      ? String(req.body.hospitalId || '').trim()
+      : String(current.hospitalId || '').trim();
+  if (!requestedHospitalId) {
+    return res.status(400).json({ error: 'Please select a hospital.' });
+  }
+  if (
+    requestedHospitalId !== current.hospitalId &&
+    isHospitalScopedRole(user.role) &&
+    requestedHospitalId !== user.hospitalId
+  ) {
+    return res.status(403).json({
+      error: 'You do not have permission to reassign an appointment to another hospital.',
+    });
+  }
+
+  const targetHospital = (db.hospitals as any[]).find((h) => h.id === requestedHospitalId);
+  if (!targetHospital) {
+    return res.status(400).json({ error: 'Selected hospital does not exist.' });
+  }
+  if (requestedHospitalId !== current.hospitalId && targetHospital.status !== 'active') {
+    return res.status(400).json({ error: 'Selected hospital is not active.' });
+  }
+
   const cleanComplaint = String(req.body?.chiefComplaint ?? req.body?.condition ?? current.chiefComplaint ?? '').trim();
   if (!cleanComplaint) {
     return res.status(400).json({ error: 'Primary Complaint is required.' });
   }
 
-  const targetHospital = (db.hospitals as any[]).find((h) => h.id === current.hospitalId);
   const hospitalTreatments = Array.isArray(targetHospital?.treatments)
     ? targetHospital.treatments.filter(
         (t: any) => Boolean(t && String(t.name || '').trim()) && (!t.hospitalId || t.hospitalId === targetHospital.id)
@@ -8260,6 +8779,7 @@ app.put('/api/appointments/:id/edit', requireAuth, async (req: AuthenticatedRequ
     (c) => c.toLowerCase() === cleanComplaint.toLowerCase()
   );
   const matchesExistingComplaint =
+    requestedHospitalId === current.hospitalId &&
     cleanComplaint.toLowerCase() === String(current.chiefComplaint || '').trim().toLowerCase();
   if (!validHospitalComplaints.has(cleanComplaint) && !isDemoComplaint && !matchesExistingComplaint) {
     return res.status(400).json({
@@ -8295,9 +8815,10 @@ app.put('/api/appointments/:id/edit', requireAuth, async (req: AuthenticatedRequ
       : String(current.remarks || '').trim();
 
   const matchedDoctor = (db.doctors as any[]).find(
-    (d) => d.name === cleanDoctor && (!current.hospitalId || d.hospitalId === current.hospitalId)
+    (d) => d.name === cleanDoctor && (!requestedHospitalId || d.hospitalId === requestedHospitalId)
   );
   const scheduleChanged =
+    requestedHospitalId !== current.hospitalId ||
     cleanDate !== current.appointmentDate ||
     cleanTime !== current.appointmentTime ||
     cleanDoctor !== current.doctorName;
@@ -8362,6 +8883,7 @@ app.put('/api/appointments/:id/edit', requireAuth, async (req: AuthenticatedRequ
 
   const updatedAppointment = {
     ...current,
+    hospitalId: requestedHospitalId,
     patientName: cleanName,
     patientMobile: cleanMobile,
     age: parsedAge,
@@ -8954,7 +9476,9 @@ app.put('/api/appointments/:id', requireAuth, async (req: AuthenticatedRequest, 
                 ? `Surgery Cancelled (${cleanCancellationReason})${hasRemarksInBody && String(req.body.remarks).trim() ? ` — ${String(req.body.remarks).trim()}` : ''}`
                 : newStatus === 'Follow Up'
                   ? `Follow-Up scheduled for ${cleanFollowUpDate} at ${cleanFollowUpTime}: ${cleanFollowUpNotes}`
-                  : effectiveRemarks;
+                  : newStatus === 'No Show' && !effectiveRemarks.trim()
+                    ? 'Appointment marked as No Show'
+                    : effectiveRemarks;
 
     statusHistory.push({
       status: newStatus,
@@ -9060,7 +9584,8 @@ app.put('/api/appointments/:id', requireAuth, async (req: AuthenticatedRequest, 
       newStatus !== 'Cancelled' &&
       newStatus !== 'Surgery Cancelled' &&
       newStatus !== 'Surgery Completed' &&
-      newStatus !== 'Not Arrived'
+      newStatus !== 'Not Arrived' &&
+      newStatus !== 'No Show'
     ) {
       followUpHistoryPatch = {
         followUpDate: validOptionalDate,
@@ -9076,6 +9601,7 @@ app.put('/api/appointments/:id', requireAuth, async (req: AuthenticatedRequest, 
       newStatus === 'Surgery Cancelled' ||
       newStatus === 'Surgery Completed' ||
       newStatus === 'Not Arrived' ||
+      newStatus === 'No Show' ||
       newStatus !== current.status
     ) {
       const prevFollowUpHistory = Array.isArray(current.followUpHistory)
@@ -9328,7 +9854,7 @@ app.put('/api/appointments/:id', requireAuth, async (req: AuthenticatedRequest, 
 });
 
 // Schedule a Revisit appointment linked to an existing patient without creating duplicate patient records
-app.post('/api/patients/:patientId/revisit', requireAuth, async (req: AuthenticatedRequest, res) => {
+app.post('/api/patients/:patientId/revisit', requireAuth, requireRoles(['sales', 'hospital_admin', 'front_desk']), async (req: AuthenticatedRequest, res) => {
   const user = req.authUser!;
   const { patientId } = req.params;
   await Promise.all([
@@ -11878,6 +12404,7 @@ app.get('/api/stats', requireAuth, async (req: AuthenticatedRequest, res) => {
     scheduled: apts.filter(a => a.status === 'Scheduled').length,
     arrived: apts.filter(a => a.status === 'Arrived').length,
     notArrived: apts.filter(a => a.status === 'Not Arrived').length,
+    noShow: apts.filter(a => a.status === 'No Show').length,
     pendingConfirmation: apts.filter(
       a =>
         a.status === 'Scheduled' &&

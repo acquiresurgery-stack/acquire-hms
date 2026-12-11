@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type {
   Appointment,
+  Department,
   Doctor,
   Hospital,
   HospitalTab,
@@ -45,6 +46,7 @@ import { TreatmentReportModal } from './modals/TreatmentReportModal';
 interface HospitalOverviewReportProps {
   hospital: Hospital;
   hospitals: Hospital[];
+  departments?: Department[];
   doctors: Doctor[];
   patients: Patient[];
   appointments: Appointment[];
@@ -61,6 +63,7 @@ interface HospitalOverviewReportProps {
 export const HospitalOverviewReport: React.FC<HospitalOverviewReportProps> = ({
   hospital,
   hospitals,
+  departments,
   doctors,
   patients,
   appointments,
@@ -949,6 +952,7 @@ export const HospitalOverviewReport: React.FC<HospitalOverviewReportProps> = ({
         allAppointments={resolvedAllAppointments}
         patients={patients}
         hospitals={hospitals}
+        departments={departments}
         doctors={hospitalDoctors}
         isAdmin={false}
         currentUserRole={currentUserRole}

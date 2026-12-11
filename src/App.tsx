@@ -8,6 +8,7 @@ import {
   Database,
   FileSearch,
   FileText,
+  Layers,
   Menu,
   PhoneCall,
   Plus,
@@ -20,6 +21,7 @@ import {
 import type {
   AdminTab,
   Appointment,
+  Department,
   Doctor,
   FollowUpRecord,
   FollowUpStaffOption,
@@ -49,11 +51,15 @@ import {
 import {
   canAccessAdminTab,
   canAccessHospitalTab,
+  canAddDoctor,
+  canBookAppointment,
   canExportReports,
   canManageDoctors,
+  canManageTreatments,
   canRegisterPatientArrival,
   canUserEditAppointment,
   canUserEditPatientRecord,
+  canViewTreatments,
   getDefaultAdminTabForRole,
   getDefaultDashboardForRole,
   getDefaultHospitalTabForRole,
@@ -107,6 +113,7 @@ const buildAdminGroups = (pendingFollowUpBadgeCount: number): SidebarNavGroup[] 
     items: [
       { id: 'overview', label: 'Dashboard Overview', icon: Activity },
       { id: 'hospitals', label: 'Hospital & Staff Access', icon: Building2 },
+      { id: 'departments', label: 'Manage Departments', icon: Layers },
       { id: 'appointments', label: 'Appointments', icon: Calendar },
       {
         id: 'pending-followups',
@@ -168,6 +175,7 @@ const buildHospitalGroups = (pendingBadgeCount: number): SidebarNavGroup[] => [
 const ADMIN_TITLES: Record<AdminTab, string> = {
   overview: 'Dashboard Overview',
   hospitals: 'Hospital & Staff Access Management',
+  departments: 'Manage Departments',
   'hospital-directory': 'Hospital Directory',
   appointments: 'System Appointments & Bookings',
   'pending-followups': 'Pending Follow-Ups',
@@ -215,6 +223,7 @@ export default function App() {
 
   // Database state
   const [hospitals, setHospitals] = useState<Hospital[]>([]);
+  const [departments, setDepartments] = useState<Department[]>([]);
   const [doctors, setDoctors] = useState<Doctor[]>([]);
   const [patients, setPatients] = useState<Patient[]>([]);
   const [appointments, setAppointments] = useState<Appointment[]>([]);
@@ -229,6 +238,8 @@ export default function App() {
   const [bookingInitialMobile, setBookingInitialMobile] = useState('');
   const [bookingInitialPrefill, setBookingInitialPrefill] =
     useState<Partial<BookingFormValues> | null>(null);
+  const [editingBookingAppointment, setEditingBookingAppointment] =
+    useState<Appointment | null>(null);
   const [hospitalModalOpen, setHospitalModalOpen] = useState(false);
   const [editingHospital, setEditingHospital] = useState<Hospital | null>(null);
   const [statusModalOpen, setStatusModalOpen] = useState(false);
@@ -319,6 +330,7 @@ export default function App() {
     setCurrentUser(null);
     setSelectedHospital(null);
     setHospitals([]);
+    setDepartments([]);
     setDoctors([]);
     setPatients([]);
     setAppointments([]);
@@ -328,6 +340,7 @@ export default function App() {
     setMobileMenuOpen(false);
     setTodayConfirmationModalOpen(false);
     setBookingModalOpen(false);
+    setEditingBookingAppointment(null);
     setHospitalModalOpen(false);
     setStatusModalOpen(false);
     setStatusModalTargetStatus(null);
@@ -463,6 +476,8 @@ export default function App() {
     return () => window.removeEventListener('popstate', handlePopState);
   }, [currentUser, notify]);
 
+  const selectedHospitalId = selectedHospital?.id || '';
+
   const fetchAllData = useCallback(
     async (silent = false) => {
       if (!currentUser) return;
@@ -472,22 +487,25 @@ export default function App() {
       try {
         const isHospitalDash = getDefaultDashboardForRole(currentUser.role) === 'hospital';
         const hospIdParam =
-          isHospitalDash && selectedHospital
-            ? `?hospitalId=${encodeURIComponent(selectedHospital.id)}`
+          isHospitalDash && selectedHospitalId
+            ? `?hospitalId=${encodeURIComponent(selectedHospitalId)}`
             : '';
 
-        const [hospRes, docRes, patRes, aptRes, statsRes, followUpsRes, staffRes] = await Promise.all([
-          apiFetch('/api/hospitals', { cache: 'no-store' }),
-          apiFetch('/api/doctors', { cache: 'no-store' }),
-          apiFetch('/api/patients', { cache: 'no-store' }),
-          apiFetch(`/api/appointments${hospIdParam}`, { cache: 'no-store' }),
-          apiFetch(`/api/stats${hospIdParam}`, { cache: 'no-store' }),
-          apiFetch(`/api/follow-ups${hospIdParam}`, { cache: 'no-store' }),
-          apiFetch('/api/follow-ups/staff', { cache: 'no-store' }),
-        ]);
+        const [hospRes, deptRes, docRes, patRes, aptRes, statsRes, followUpsRes, staffRes] =
+          await Promise.all([
+            apiFetch('/api/hospitals', { cache: 'no-store' }),
+            apiFetch('/api/departments', { cache: 'no-store' }),
+            apiFetch('/api/doctors', { cache: 'no-store' }),
+            apiFetch('/api/patients', { cache: 'no-store' }),
+            apiFetch(`/api/appointments${hospIdParam}`, { cache: 'no-store' }),
+            apiFetch(`/api/stats${hospIdParam}`, { cache: 'no-store' }),
+            apiFetch(`/api/follow-ups${hospIdParam}`, { cache: 'no-store' }),
+            apiFetch('/api/follow-ups/staff', { cache: 'no-store' }),
+          ]);
 
         if (
           hospRes.status === 401 ||
+          deptRes.status === 401 ||
           docRes.status === 401 ||
           patRes.status === 401 ||
           aptRes.status === 401 ||
@@ -497,24 +515,42 @@ export default function App() {
           return;
         }
 
-        const [hospData, docData, patData, aptData, statsData, followUpsPayload, staffData] =
-          await Promise.all([
-            hospRes.ok ? hospRes.json() : [],
-            docRes.ok ? docRes.json() : [],
-            patRes.ok ? patRes.json() : [],
-            aptRes.ok ? aptRes.json() : [],
-            statsRes.ok ? statsRes.json() : {},
-            followUpsRes.ok ? followUpsRes.json() : { followUps: [] },
-            staffRes.ok ? staffRes.json() : [],
-          ]);
+        const [
+          hospData,
+          deptData,
+          docData,
+          patData,
+          aptData,
+          statsData,
+          followUpsPayload,
+          staffData,
+        ] = await Promise.all([
+          hospRes.ok ? hospRes.json() : [],
+          deptRes.ok ? deptRes.json() : [],
+          docRes.ok ? docRes.json() : [],
+          patRes.ok ? patRes.json() : [],
+          aptRes.ok ? aptRes.json() : [],
+          statsRes.ok ? statsRes.json() : {},
+          followUpsRes.ok ? followUpsRes.json() : { followUps: [] },
+          staffRes.ok ? staffRes.json() : [],
+        ]);
 
+        const safeHospitals = Array.isArray(hospData) ? (hospData as Hospital[]) : [];
+        const safeDepartments = Array.isArray(deptData) ? (deptData as Department[]) : [];
         const safePat = Array.isArray(patData) ? (patData as Patient[]) : [];
         const safeApts = Array.isArray(aptData) ? (aptData as Appointment[]) : [];
         const safeFollowUps = Array.isArray((followUpsPayload as { followUps?: unknown })?.followUps)
           ? ((followUpsPayload as { followUps: FollowUpRecord[] }).followUps)
           : [];
         const safeStaff = Array.isArray(staffData) ? (staffData as FollowUpStaffOption[]) : [];
-        setHospitals(Array.isArray(hospData) ? hospData : []);
+        setHospitals(safeHospitals);
+        setDepartments(safeDepartments);
+        setSelectedHospital((prev) =>
+          prev ? safeHospitals.find((h) => h.id === prev.id) || prev : null
+        );
+        setTreatmentsTargetHospital((prev) =>
+          prev ? safeHospitals.find((h) => h.id === prev.id) || prev : null
+        );
         setDoctors(Array.isArray(docData) ? docData : []);
         setPatients(safePat);
         setAppointments(safeApts);
@@ -550,7 +586,7 @@ export default function App() {
         }
       }
     },
-    [currentUser, selectedHospital, notify]
+    [currentUser, selectedHospitalId, notify]
   );
 
   useEffect(() => {
@@ -836,12 +872,22 @@ export default function App() {
   };
 
   const openBooking = (initialMobile = '') => {
+    if (!currentUser || !canBookAppointment(currentUser.role)) {
+      notify('error', 'Access Restricted', 'Your role does not have permission to book appointments.');
+      return;
+    }
+    setEditingBookingAppointment(null);
     setBookingInitialPrefill(null);
     setBookingInitialMobile(initialMobile);
     setBookingModalOpen(true);
   };
 
   const openBookingWithPrefill = (prefill: Partial<BookingFormValues>) => {
+    if (!currentUser || !canBookAppointment(currentUser.role)) {
+      notify('error', 'Access Restricted', 'Your role does not have permission to book appointments.');
+      return;
+    }
+    setEditingBookingAppointment(null);
     setBookingInitialMobile(prefill.patientMobile || '');
     setBookingInitialPrefill(prefill);
     setBookingModalOpen(true);
@@ -868,6 +914,10 @@ export default function App() {
     patient: Patient | null,
     sourceApt: Appointment | null = null
   ) => {
+    if (!currentUser || !canBookAppointment(currentUser.role)) {
+      notify('error', 'Access Restricted', 'Your role does not have permission to schedule appointments.');
+      return;
+    }
     const resolved =
       patient ||
       (sourceApt
@@ -889,6 +939,10 @@ export default function App() {
   };
 
   const openRevisitArrivedForPatient = (row: MasterAdminPatientRow) => {
+    if (!currentUser || !canRegisterPatientArrival(currentUser.role)) {
+      notify('error', 'Access Restricted', 'Your role cannot register patient arrivals.');
+      return;
+    }
     const pat = row.patient || {
       id: row.patientRecordId || row.id,
       patientId: row.patientId,
@@ -944,12 +998,10 @@ export default function App() {
       );
       return;
     }
-    const matchedPat =
-      patients.find((p) => p.patientId === apt.patientId || p.mobile === apt.patientMobile) || null;
-    setEditMode('appointment');
-    setEditTargetAppointment(apt);
-    setEditTargetPatient(matchedPat);
-    setEditModalOpen(true);
+    setBookingInitialPrefill(null);
+    setBookingInitialMobile('');
+    setEditingBookingAppointment(apt);
+    setBookingModalOpen(true);
   };
 
   const openRegistryDetails = (pat: Patient | null, apt: Appointment | null) => {
@@ -1237,6 +1289,7 @@ export default function App() {
 
   const canRevisitHistoryPatient =
     Boolean(resolvedHistoryPatient) &&
+    canBookAppointment(currentUser.role) &&
     (currentUser.role !== 'sales' ||
       appointments.some(
         (a) =>
@@ -1457,17 +1510,19 @@ export default function App() {
                 </button>
               )}
 
-              <button
-                type="button"
-                onClick={() => openBooking()}
-                aria-label="Book Appointment"
-                data-testid="header-book-appointment-button"
-                className="inline-flex items-center gap-1.5 h-9 sm:h-10 px-3 sm:px-4 text-xs sm:text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Plus className="w-4 h-4 shrink-0" />
-                <span className="sm:hidden">Book</span>
-                <span className="hidden sm:inline">Book Appointment</span>
-              </button>
+              {canBookAppointment(currentUser.role) && (
+                <button
+                  type="button"
+                  onClick={() => openBooking()}
+                  aria-label="Book Appointment"
+                  data-testid="header-book-appointment-button"
+                  className="inline-flex items-center gap-1.5 h-9 sm:h-10 px-3 sm:px-4 text-xs sm:text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4 shrink-0" />
+                  <span className="sm:hidden">Book</span>
+                  <span className="hidden sm:inline">Book Appointment</span>
+                </button>
+              )}
             </div>
           </div>
         </header>
@@ -1480,6 +1535,7 @@ export default function App() {
               activeTab={resolvedActiveAdminTab}
               onChangeTab={handleSelectAdminTab}
               hospitals={hospitals}
+              departments={departments}
               doctors={doctors}
               patients={patients}
               appointments={appointments}
@@ -1509,7 +1565,7 @@ export default function App() {
                 );
               }}
               onManageTreatments={(hosp) => {
-                if (currentUser.role !== 'admin') return;
+                if (!canManageTreatments(currentUser.role)) return;
                 setTreatmentsTargetHospital(hosp);
                 setTreatmentsModalOpen(true);
               }}
@@ -1536,7 +1592,7 @@ export default function App() {
               onScheduleRevisit={openRevisitForPatient}
               onOpenRevisitSearch={() => setRevisitSearchModalOpen(true)}
               onOpenAddDoctor={() => {
-                if (canManageDoctors(currentUser.role)) {
+                if (canAddDoctor(currentUser.role)) {
                   setEditingDoctor(null);
                   setDoctorModalOpen(true);
                 }
@@ -1591,6 +1647,7 @@ export default function App() {
                 onChangeTab={handleSelectHospitalTab}
                 hospital={selectedHospital}
                 hospitals={hospitals}
+                departments={departments}
                 doctors={doctors}
                 patients={patients}
                 appointments={appointments}
@@ -1628,7 +1685,7 @@ export default function App() {
                 onRefreshData={fetchAllData}
                 onNotify={notify}
                 onOpenAddDoctor={() => {
-                  if (canManageDoctors(currentUser.role)) {
+                  if (canAddDoctor(currentUser.role)) {
                     setEditingDoctor(null);
                     setDoctorModalOpen(true);
                   }
@@ -1640,7 +1697,7 @@ export default function App() {
                   }
                 }}
                 onManageTreatments={(hosp) => {
-                  if (currentUser.role === 'hospital_admin' || currentUser.role === 'admin') {
+                  if (canViewTreatments(currentUser.role)) {
                     setTreatmentsTargetHospital(hosp);
                     setTreatmentsModalOpen(true);
                   }
@@ -1661,24 +1718,31 @@ export default function App() {
       </div>
 
       {/* Modals */}
-      <BookingModal
-        open={bookingModalOpen}
-        role={portalMode}
-        selectedHospital={selectedHospital}
-        hospitals={hospitals}
-        doctors={doctors}
-        patients={patients}
-        existingAppointments={appointments}
-        initialMobile={bookingInitialMobile}
-        initialPrefill={bookingInitialPrefill}
-        onClose={() => {
-          setBookingModalOpen(false);
-          setBookingInitialMobile('');
-          setBookingInitialPrefill(null);
-        }}
-        onSuccess={fetchAllData}
-        onNotify={notify}
-      />
+      {(canBookAppointment(currentUser.role) || Boolean(editingBookingAppointment)) && (
+        <BookingModal
+          open={bookingModalOpen}
+          role={portalMode}
+          selectedHospital={selectedHospital}
+          hospitals={hospitals}
+          doctors={doctors}
+          patients={patients}
+          existingAppointments={appointments}
+          initialMobile={bookingInitialMobile}
+          initialPrefill={bookingInitialPrefill}
+          editingAppointment={editingBookingAppointment}
+          onClose={() => {
+            setBookingModalOpen(false);
+            setBookingInitialMobile('');
+            setBookingInitialPrefill(null);
+            setEditingBookingAppointment(null);
+          }}
+          onSuccess={async () => {
+            await fetchAllData();
+            setRegistryRefreshKey((k) => k + 1);
+          }}
+          onNotify={notify}
+        />
+      )}
 
       {currentUser.role === 'admin' && (
         <HospitalModal
@@ -1726,28 +1790,30 @@ export default function App() {
         onNotify={notify}
       />
 
-      <RevisitModal
-        open={revisitModalOpen}
-        patient={revisitTargetPatient}
-        sourceAppointment={revisitSourceAppointment}
-        role={portalMode}
-        userName={currentUser.name}
-        isSales={currentUser.role === 'sales'}
-        selectedHospital={selectedHospital}
-        hospitals={hospitals}
-        doctors={doctors}
-        existingAppointments={appointments}
-        onClose={() => {
-          setRevisitModalOpen(false);
-          setRevisitTargetPatient(null);
-          setRevisitSourceAppointment(null);
-        }}
-        onSuccess={async () => {
-          await fetchAllData();
-          setRegistryRefreshKey((k) => k + 1);
-        }}
-        onNotify={notify}
-      />
+      {canBookAppointment(currentUser.role) && (
+        <RevisitModal
+          open={revisitModalOpen}
+          patient={revisitTargetPatient}
+          sourceAppointment={revisitSourceAppointment}
+          role={portalMode}
+          userName={currentUser.name}
+          isSales={currentUser.role === 'sales'}
+          selectedHospital={selectedHospital}
+          hospitals={hospitals}
+          doctors={doctors}
+          existingAppointments={appointments}
+          onClose={() => {
+            setRevisitModalOpen(false);
+            setRevisitTargetPatient(null);
+            setRevisitSourceAppointment(null);
+          }}
+          onSuccess={async () => {
+            await fetchAllData();
+            setRegistryRefreshKey((k) => k + 1);
+          }}
+          onNotify={notify}
+        />
+      )}
 
       {currentUser.role === 'sales' && (
         <PatientRevisitSearchModal
@@ -1807,8 +1873,13 @@ export default function App() {
           setStatusModalOpen(true);
         }}
         onEditRecord={({ appointment: apt, patient: pat }) => {
+          const openedFromAppointment = !detailsTargetPatient && Boolean(apt);
           setDetailsModalOpen(false);
-          openEditRegistryRecord(apt ? 'appointment' : 'patient', pat || detailsTargetPatient, apt);
+          if (openedFromAppointment && apt) {
+            openEditAppointment(apt);
+          } else {
+            openEditRegistryRecord(apt ? 'appointment' : 'patient', pat || detailsTargetPatient, apt);
+          }
         }}
       />
 
@@ -1887,12 +1958,14 @@ export default function App() {
         }
       />
 
-      {canManageDoctors(currentUser.role) && (
+      {(canAddDoctor(currentUser.role) ||
+        (canManageDoctors(currentUser.role) && Boolean(editingDoctor))) && (
         <DoctorModal
           open={doctorModalOpen}
           role={portalMode}
           selectedHospital={selectedHospital}
           hospitals={hospitals}
+          departments={departments}
           editingDoctor={editingDoctor}
           onClose={() => {
             setDoctorModalOpen(false);
@@ -1918,9 +1991,11 @@ export default function App() {
         />
       )}
 
-      {(currentUser.role === 'admin' || currentUser.role === 'hospital_admin') && (
+      {canViewTreatments(currentUser.role) && (
         <HospitalTreatmentsModal
           open={treatmentsModalOpen}
+          readOnly={!canManageTreatments(currentUser.role)}
+          departments={departments}
           hospital={
             treatmentsTargetHospital
               ? hospitals.find((h) => h.id === treatmentsTargetHospital.id) ||

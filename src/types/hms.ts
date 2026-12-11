@@ -81,6 +81,10 @@ export interface Doctor {
 export interface Department {
   id: string;
   name: string;
+  isActive?: boolean;
+  displayOrder?: number;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export type LeadStatus = 'Open' | 'Closed';
@@ -411,6 +415,7 @@ export type SalesFollowUpDueTiming = 'overdue' | 'today' | 'upcoming' | 'unsched
 export type AdminTab =
   | 'overview'
   | 'hospitals'
+  | 'departments'
   | 'hospital-directory'
   | 'appointments'
   | 'pending-followups'
@@ -486,6 +491,7 @@ export const STATUS_LIST = [
   'Surgery Completed',
   'Scheduled',
   'Follow Up',
+  'No Show',
 ] as const;
 
 export const SURGERY_CANCELLATION_REASONS = [
@@ -500,13 +506,17 @@ export const SURGERY_CANCELLATION_REASONS = [
 ] as const;
 
 export const DEPARTMENTS = [
-  'Cardiology',
-  'Orthopedics',
-  'Neurology',
+  'Gastroenterology',
   'General Surgery',
-  'Pediatrics',
-  'Ophthalmology',
+  'General Medicine',
+  'Orthopaedics',
+  'Gynaecology',
+  'Urology',
+  'Cardiology',
+  'Neurology',
+  'ENT',
   'Dermatology',
+  'Paediatrics',
   'Oncology',
 ] as const;
 

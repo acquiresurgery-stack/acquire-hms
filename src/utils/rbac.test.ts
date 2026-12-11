@@ -11,12 +11,17 @@ import {
   canAccessAdminTab,
   canAccessHospitalDashboard,
   canAccessHospitalTab,
+  canAddDoctor,
+  canBookAppointment,
   canExportReports,
   canManageDoctors,
+  canManageDepartments,
+  canManageTreatments,
   canManageUsers,
   canRegisterPatientArrival,
   canUserEditAppointment,
   canUserEditPatientRecord,
+  canViewTreatments,
   getAllowedAdminTabs,
   getAllowedHospitalTabs,
   getBookedByRoleLabelForUserRole,
@@ -147,7 +152,27 @@ test('checks feature capability helpers and matrix definition', () => {
   assert.equal(canManageDoctors('sales'), false);
   assert.equal(canManageDoctors('front_desk'), false);
 
-  assert.equal(canRegisterPatientArrival('admin'), true);
+  assert.equal(canAddDoctor('admin'), false);
+  assert.equal(canAddDoctor('hospital_admin'), true);
+  assert.equal(canAddDoctor('sales'), false);
+  assert.equal(canAddDoctor('front_desk'), false);
+
+  assert.equal(canManageTreatments('admin'), true);
+  assert.equal(canManageTreatments('hospital_admin'), false);
+  assert.equal(canManageTreatments('sales'), false);
+  assert.equal(canManageTreatments('front_desk'), false);
+
+  assert.equal(canViewTreatments('admin'), true);
+  assert.equal(canViewTreatments('hospital_admin'), true);
+  assert.equal(canViewTreatments('sales'), false);
+  assert.equal(canViewTreatments('front_desk'), false);
+
+  assert.equal(canBookAppointment('admin'), false);
+  assert.equal(canBookAppointment('hospital_admin'), true);
+  assert.equal(canBookAppointment('front_desk'), true);
+  assert.equal(canBookAppointment('sales'), true);
+
+  assert.equal(canRegisterPatientArrival('admin'), false);
   assert.equal(canRegisterPatientArrival('hospital_admin'), true);
   assert.equal(canRegisterPatientArrival('front_desk'), true);
   assert.equal(canRegisterPatientArrival('sales'), false);
@@ -446,4 +471,34 @@ test('allows Master Admin access to pending-followups and Front Desk / Hospital 
   const haGlobalSearch = resolveAuthorizedRoute('hospital_admin', '/hospital/global-search');
   assert.equal(haGlobalSearch.denied, true);
   assert.equal(haGlobalSearch.path, '/hospital/overview');
+});
+
+test('restricts Master Admin Manage Departments tab and capability strictly to admin role', () => {
+  assert.equal(ALL_ADMIN_TABS.includes('departments'), true);
+  assert.equal(SALES_ALLOWED_ADMIN_TABS.includes('departments'), false);
+
+  assert.equal(canManageDepartments('admin'), true);
+  assert.equal(canManageDepartments('sales'), false);
+  assert.equal(canManageDepartments('front_desk'), false);
+  assert.equal(canManageDepartments('hospital_admin'), false);
+
+  assert.equal(canAccessAdminTab('admin', 'departments'), true);
+  assert.equal(canAccessAdminTab('sales', 'departments'), false);
+
+  const adminRoute = resolveAuthorizedRoute('admin', '/admin/departments');
+  assert.equal(adminRoute.denied, false);
+  assert.equal(adminRoute.adminTab, 'departments');
+  assert.equal(adminRoute.path, '/admin/departments');
+
+  const salesDenied = resolveAuthorizedRoute('sales', '/admin/departments');
+  assert.equal(salesDenied.denied, true);
+  assert.equal(salesDenied.path, '/admin/appointments');
+
+  const frontDeskDenied = resolveAuthorizedRoute('front_desk', '/admin/departments');
+  assert.equal(frontDeskDenied.denied, true);
+  assert.equal(frontDeskDenied.path, '/hospital/appointments');
+
+  const hospitalAdminDenied = resolveAuthorizedRoute('hospital_admin', '/admin/departments');
+  assert.equal(hospitalAdminDenied.denied, true);
+  assert.equal(hospitalAdminDenied.path, '/hospital/overview');
 });

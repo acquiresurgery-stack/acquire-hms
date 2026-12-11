@@ -1,14 +1,13 @@
 import React, { useState } from 'react';
 import { Building2, Phone, MapPin, Stethoscope, Calendar, Search, Sparkles } from 'lucide-react';
-import type { Hospital, Doctor, HospitalTreatment } from '../types/hms';
-import { formatCurrency, getTreatmentSurgeryCost } from '../utils/hmsLogic';
-import { IconButtonWithTooltip } from '../components/IconButtonWithTooltip';
+import type { Hospital, Doctor } from '../types/hms';
+import { formatTreatmentPriceRange, getTreatmentPriceRange } from '../utils/hmsLogic';
 
 interface SalesHospitalDirectoryViewProps {
   role: 'admin' | 'sales' | 'front_desk';
   hospitals: Hospital[];
   doctors: Doctor[];
-  onBookAppointment: (prefill: { hospitalId: string; doctorName: string; department: string; patientMobile?: string }) => void;
+  onBookAppointment?: (prefill: { hospitalId: string; doctorName: string; department: string; patientMobile?: string }) => void;
   onManageHospitalTreatments?: (hospital: Hospital) => void;
   onEditDoctor?: (doctor: Doctor) => void;
   onNotify: (type: 'success' | 'error', title: string, message?: string) => void;
@@ -44,7 +43,9 @@ export const SalesHospitalDirectoryView: React.FC<SalesHospitalDirectoryViewProp
         <div>
           <h2 className="font-display text-lg font-bold text-slate-900">Hospital &amp; Doctor Directory</h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Browse partner hospitals, departments, associated doctors, and quick-book appointments.
+            {role === 'admin'
+              ? 'Browse partner hospitals, departments, associated doctors, and treatment pricing.'
+              : 'Browse partner hospitals, departments, associated doctors, and quick-book appointments.'}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3 w-full sm:w-auto">
@@ -145,20 +146,22 @@ export const SalesHospitalDirectoryView: React.FC<SalesHospitalDirectoryViewProp
                               </div>
                             </div>
                             <div className="flex items-center gap-1.5 shrink-0">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  onBookAppointment({
-                                    hospitalId: hospital.id,
-                                    doctorName: doc.name,
-                                    department: doc.department || 'General Medicine',
-                                  })
-                                }
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-blue-600 text-white font-semibold hover:bg-blue-700 transition-colors cursor-pointer"
-                              >
-                                <Calendar className="w-3.5 h-3.5" />
-                                Book
-                              </button>
+                              {role !== 'admin' && onBookAppointment && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onBookAppointment({
+                                      hospitalId: hospital.id,
+                                      doctorName: doc.name,
+                                      department: doc.department || 'General Medicine',
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-blue-600 text-white font-semibold hover:bg-blue-700 transition-colors cursor-pointer"
+                                >
+                                  <Calendar className="w-3.5 h-3.5" />
+                                  Book
+                                </button>
+                              )}
                               {role === 'admin' && onEditDoctor && (
                                 <button
                                   type="button"
@@ -183,16 +186,16 @@ export const SalesHospitalDirectoryView: React.FC<SalesHospitalDirectoryViewProp
                       </h4>
                       <div className="flex flex-wrap gap-1.5">
                         {hospTreatments.map((t) => {
-                          const cost = getTreatmentSurgeryCost(t);
+                          const range = getTreatmentPriceRange(t);
                           return (
                             <span
                               key={t.id}
                               className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-violet-50 text-violet-800 border border-violet-100 text-[11px] font-medium tabular-nums"
                             >
                               <span>{t.name}</span>
-                              {cost !== null && (
+                              {range && (
                                 <span className="font-semibold text-emerald-700">
-                                  ({formatCurrency(cost)})
+                                  ({formatTreatmentPriceRange(range)})
                                 </span>
                               )}
                             </span>

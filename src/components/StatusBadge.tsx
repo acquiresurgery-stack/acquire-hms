@@ -2,6 +2,7 @@ import React from 'react';
 import {
   Clock,
   UserCheck,
+  UserX,
   Stethoscope,
   Pill,
   RefreshCw,
@@ -23,6 +24,9 @@ export function normalizeClinicalPatientStatus(status: string): string {
   const clean = (status || '').trim();
   if (ALLOWED_CLINICAL_STATUSES.has(clean)) {
     return clean;
+  }
+  if (clean.toLowerCase() === 'no show' || clean.toLowerCase() === 'no-show') {
+    return 'No Show';
   }
   if (clean === 'Follow-Up' || clean.toLowerCase() === 'follow-up') {
     return 'Follow Up';
@@ -76,6 +80,10 @@ const STATUS_STYLE_MAP: Record<
   'Follow Up': {
     classes: 'bg-orange-50 text-orange-800 border-orange-200/90',
     Icon: RefreshCw,
+  },
+  'No Show': {
+    classes: 'bg-stone-100 text-stone-800 border-stone-300',
+    Icon: UserX,
   },
   active: {
     classes: 'bg-emerald-50 text-emerald-800 border-emerald-200/90',

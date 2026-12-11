@@ -180,6 +180,7 @@ export const StatusModal: React.FC<StatusModalProps> = ({
   const isSurgeryScheduled = form.status === 'Surgery Scheduled';
   const isSurgeryCancelled = form.status === 'Surgery Cancelled';
   const isSurgeryCompleted = form.status === 'Surgery Completed';
+  const isNoShow = form.status === 'No Show';
   const isRevisit = form.status === 'Revisit';
   const isOtherCancel =
     form.cancellationReason === 'Other Reason' || form.cancellationReason === 'Other';
@@ -1153,13 +1154,26 @@ export const StatusModal: React.FC<StatusModalProps> = ({
                   htmlFor="status-generic-remarks"
                   className="block text-xs font-medium text-slate-700 mb-1"
                 >
-                  Clinical Remarks &amp; Notes <span className="text-rose-600">*</span>
+                  {isNoShow ? (
+                    <>
+                      Remarks &amp; Notes{' '}
+                      <span className="text-slate-400 font-normal">(Optional)</span>
+                    </>
+                  ) : (
+                    <>
+                      Clinical Remarks &amp; Notes <span className="text-rose-600">*</span>
+                    </>
+                  )}
                 </label>
                 <textarea
                   id="status-generic-remarks"
                   rows={3}
-                  required
-                  placeholder="Enter clinical remarks or status update notes..."
+                  required={!isNoShow}
+                  placeholder={
+                    isNoShow
+                      ? 'Optional notes explaining why the patient did not show up...'
+                      : 'Enter clinical remarks or status update notes...'
+                  }
                   value={form.remarks}
                   onChange={(e) => {
                     setForm((prev) => ({ ...prev, remarks: e.target.value }));

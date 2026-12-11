@@ -21,7 +21,7 @@ interface PatientsDirectoryViewProps {
   appointments: Appointment[];
   loading: boolean;
   onViewHistory: (patient: Patient) => void;
-  onBookForPatient: (mobile: string) => void;
+  onBookForPatient?: (mobile: string) => void;
   onScheduleRevisit?: (patient: Patient) => void;
   onAddPatientNote?: (patient: Patient) => void;
 }
@@ -388,12 +388,14 @@ export const PatientsDirectoryView: React.FC<PatientsDirectoryViewProps> = ({
                             onClick={() => onScheduleRevisit(pat)}
                           />
                         )}
-                        <IconButtonWithTooltip
-                          tooltip="Book Appointment"
-                          icon={CalendarPlus}
-                          variant="teal"
-                          onClick={() => onBookForPatient(pat.mobile)}
-                        />
+                        {onBookForPatient && (
+                          <IconButtonWithTooltip
+                            tooltip="Book Appointment"
+                            icon={CalendarPlus}
+                            variant="teal"
+                            onClick={() => onBookForPatient(pat.mobile)}
+                          />
+                        )}
                         <ActionMenu
                           ariaLabel={`More actions for ${pat.name}`}
                           items={[
@@ -412,7 +414,7 @@ export const PatientsDirectoryView: React.FC<PatientsDirectoryViewProps> = ({
                               icon: RotateCcw,
                               onClick: () => onScheduleRevisit(pat),
                             },
-                            {
+                            onBookForPatient && {
                               label: 'Book Appointment',
                               icon: CalendarPlus,
                               onClick: () => onBookForPatient(pat.mobile),

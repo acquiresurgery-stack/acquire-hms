@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import type {
   Appointment,
+  Department,
   Doctor,
   Hospital,
   Patient,
@@ -21,6 +22,7 @@ import { ReportsView } from './ReportsView';
 interface MasterAdminReportsViewProps {
   currentUser: UserAccount;
   hospitals: Hospital[];
+  departments?: Department[];
   doctors: Doctor[];
   patients: Patient[];
   appointments: Appointment[];
@@ -35,6 +37,7 @@ interface MasterAdminReportsViewProps {
 export const MasterAdminReportsView: React.FC<MasterAdminReportsViewProps> = ({
   currentUser,
   hospitals,
+  departments,
   doctors,
   patients,
   appointments,
@@ -314,6 +317,7 @@ export const MasterAdminReportsView: React.FC<MasterAdminReportsViewProps> = ({
             key={`overview-${selectedHospital.id}`}
             hospital={selectedHospital}
             hospitals={hospitals}
+            departments={departments}
             doctors={hospitalDoctors}
             patients={hospitalPatients}
             appointments={scopedAppointments}
@@ -329,6 +333,7 @@ export const MasterAdminReportsView: React.FC<MasterAdminReportsViewProps> = ({
             key={`analytics-${selectedHospital.id}`}
             appointments={scopedAppointments}
             hospitals={hospitals}
+            departments={departments}
             doctors={hospitalDoctors}
             patients={hospitalPatients}
             isAdmin={false}

@@ -704,45 +704,13 @@ export const PendingFollowUpsTable: React.FC<PendingFollowUpsTableProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Summary Bucket Cards / Tabs */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-        {summaryTabs.map((tab) => {
-          const isActive = activeTab === tab.key;
-          return (
-            <button
-              key={tab.key}
-              type="button"
-              data-testid={`followup-tab-${tab.key}`}
-              onClick={() => setActiveTab(tab.key)}
-              className={`text-left p-3.5 rounded-xl border transition-all cursor-pointer ${
-                isActive
-                  ? tab.activeClass
-                  : 'bg-white border-slate-200/90 hover:border-slate-300 hover:bg-slate-50/70'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-semibold text-slate-600 truncate">
-                  {tab.label}
-                </span>
-                <span
-                  className={`text-lg font-display font-bold tabular-nums ${tab.accentClass}`}
-                >
-                  {tab.count}
-                </span>
-              </div>
-              <div className="text-[11px] text-slate-500 mt-1 truncate">{tab.subtitle}</div>
-            </button>
-          );
-        })}
-      </div>
-
       {/* Main Dashboard Card */}
       <div className="bg-white border border-slate-200/90 rounded-xl shadow-[0_1px_3px_rgba(15,23,42,0.04)] overflow-hidden">
         {/* Toolbar Header */}
         <div className="px-4 sm:px-5 py-4 border-b border-slate-200/80 space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="min-w-0">
-              <div className="flex items-center gap-2.5">
+              <div className="flex items-center gap-2.5 flex-wrap">
                 <h2 className="font-display text-[15px] font-bold text-slate-900">
                   {lockedMeta
                     ? `${lockedMeta.title} · ${summaryTabs.find((t) => t.key === activeTab)?.label || 'Due & Overdue'}`
@@ -754,6 +722,15 @@ export const PendingFollowUpsTable: React.FC<PendingFollowUpsTableProps> = ({
                 >
                   {filteredRecords.length}
                 </span>
+                {activeTab !== 'actionable' && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('actionable')}
+                    className="inline-flex items-center px-2.5 py-1 rounded-md text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 transition-colors cursor-pointer"
+                  >
+                    Back to Pending Follow-ups
+                  </button>
+                )}
               </div>
               <p className="text-xs text-slate-500 mt-0.5">
                 {activeTab === 'upcoming'

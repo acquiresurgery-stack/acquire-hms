@@ -1,5 +1,6 @@
 import {
   DEMO_PRIMARY_COMPLAINTS,
+  DEPARTMENTS,
   DOCTOR_SHIFT_TIMES,
   SOURCE_LIST,
   STATUS_LIST,
@@ -81,6 +82,9 @@ export function getActualAppointmentStatus(apt: Appointment): string {
   const rawStatus = (apt.status || 'Scheduled').trim();
   if (ALLOWED_CLINICAL_STATUS_SET.has(rawStatus)) {
     return rawStatus;
+  }
+  if (rawStatus.toLowerCase() === 'no show' || rawStatus.toLowerCase() === 'no-show') {
+    return 'No Show';
   }
   if (rawStatus === 'Follow-Up' || rawStatus.toLowerCase() === 'follow-up') {
     return 'Follow Up';
@@ -271,7 +275,7 @@ function getLatestActivityTimestamp(apt: Appointment): string {
 function isSupersededByAnotherAppointment(apt: Appointment, group: Appointment[]): boolean {
   for (const other of group) {
     if (other.id === apt.id) continue;
-    if (other.status === 'Cancelled' || other.status === 'Not Arrived') continue;
+    if (other.status === 'Cancelled' || other.status === 'Not Arrived' || other.status === 'No Show') continue;
     if (other.previousAppointmentId && other.previousAppointmentId === apt.id) {
       return true;
     }
@@ -298,8 +302,8 @@ function pickPreferredQueueAppointment(
   b: Appointment,
   group: Appointment[]
 ): Appointment {
-  const aActive = a.status !== 'Cancelled' && a.status !== 'Not Arrived';
-  const bActive = b.status !== 'Cancelled' && b.status !== 'Not Arrived';
+  const aActive = a.status !== 'Cancelled' && a.status !== 'Not Arrived' && a.status !== 'No Show';
+  const bActive = b.status !== 'Cancelled' && b.status !== 'Not Arrived' && b.status !== 'No Show';
   if (aActive !== bActive) {
     return aActive ? a : b;
   }
@@ -583,7 +587,10 @@ export function getTreatmentSurgeryCost(
   return null;
 }
 
-export function validateTreatmentSurgeryCost(raw: unknown): {
+export function validateTreatmentSurgeryCost(
+  raw: unknown,
+  fieldLabel = 'Surgery Cost (₹)'
+): {
   valid: boolean;
   amount: number | null;
   error?: string;
@@ -592,7 +599,7 @@ export function validateTreatmentSurgeryCost(raw: unknown): {
     return {
       valid: false,
       amount: null,
-      error: 'Surgery Cost (₹) is required.',
+      error: `${fieldLabel} is required.`,
     };
   }
   const normalized = String(raw).trim().replace(/[₹,\s]/g, '');
@@ -600,7 +607,7 @@ export function validateTreatmentSurgeryCost(raw: unknown): {
     return {
       valid: false,
       amount: null,
-      error: 'Enter a valid positive numeric Surgery Cost (e.g. 45000 or 45000.50).',
+      error: `Enter a valid positive numeric ${fieldLabel} (e.g. 45000 or 45000.50).`,
     };
   }
   const num = Number(normalized);
@@ -608,19 +615,64 @@ export function validateTreatmentSurgeryCost(raw: unknown): {
     return {
       valid: false,
       amount: null,
-      error: 'Surgery Cost (₹) must be a positive amount greater than 0.',
+      error: `${fieldLabel} must be a positive amount greater than 0.`,
     };
   }
   if (num > 100_000_000) {
     return {
       valid: false,
       amount: null,
-      error: 'Surgery Cost (₹) exceeds the maximum allowed amount.',
+      error: `${fieldLabel} exceeds the maximum allowed amount.`,
     };
   }
   return {
     valid: true,
     amount: Math.round(num * 100) / 100,
+  };
+}
+
+export function validateTreatmentPriceRange(
+  minRaw: unknown,
+  maxRaw: unknown
+): {
+  valid: boolean;
+  minPrice: number | null;
+  maxPrice: number | null;
+  minError?: string;
+  maxError?: string;
+  error?: string;
+} {
+  const minCheck = validateTreatmentSurgeryCost(minRaw, 'Minimum Surgery Cost (₹)');
+  const maxCheck = validateTreatmentSurgeryCost(maxRaw, 'Maximum Surgery Cost (₹)');
+
+  if (!minCheck.valid || !maxCheck.valid) {
+    return {
+      valid: false,
+      minPrice: minCheck.amount,
+      maxPrice: maxCheck.amount,
+      minError: minCheck.valid ? undefined : minCheck.error,
+      maxError: maxCheck.valid ? undefined : maxCheck.error,
+      error: minCheck.error || maxCheck.error,
+    };
+  }
+
+  const minVal = minCheck.amount!;
+  const maxVal = maxCheck.amount!;
+  if (minVal > maxVal) {
+    return {
+      valid: false,
+      minPrice: minVal,
+      maxPrice: maxVal,
+      minError: 'Minimum cost cannot be greater than maximum cost.',
+      maxError: 'Maximum cost cannot be less than minimum cost.',
+      error: 'Minimum surgery cost cannot be greater than maximum surgery cost.',
+    };
+  }
+
+  return {
+    valid: true,
+    minPrice: minVal,
+    maxPrice: maxVal,
   };
 }
 
@@ -690,19 +742,20 @@ export function buildHospitalTreatmentOptions(
   for (const t of scoped) {
     const cleanName = t.name.trim();
     const cleanDept = (t.department || '').trim();
-    const cleanDesc = (t.description || '').trim();
-    const surgeryCost = getTreatmentSurgeryCost(t);
+    const priceRange = getTreatmentPriceRange(t);
+    const surgeryCost = priceRange?.min ?? getTreatmentSurgeryCost(t);
     const isDuplicateName = (nameCounts.get(cleanName.toLowerCase()) || 0) > 1;
     const value = isDuplicateName && cleanDept ? `${cleanName} (${cleanDept})` : cleanName;
     if (seen.has(value.toLowerCase())) continue;
     seen.add(value.toLowerCase());
 
     const subParts: string[] = [];
-    if (surgeryCost !== null) {
+    if (priceRange !== null) {
+      subParts.push(`Surgery Cost: ${formatTreatmentPriceRange(priceRange)}`);
+    } else if (surgeryCost !== null) {
       subParts.push(`Surgery Cost: ${formatCurrency(surgeryCost)}`);
     }
     if (cleanDept) subParts.push(cleanDept);
-    if (cleanDesc) subParts.push(cleanDesc);
 
     options.push({
       value,
@@ -768,16 +821,26 @@ export function buildPrimaryComplaintOptions(
   return merged;
 }
 
+export interface BookingFormValidationOptions {
+  isEditMode?: boolean;
+  originalAppointment?: Pick<
+    Appointment,
+    'hospitalId' | 'doctorName' | 'appointmentDate' | 'appointmentTime' | 'chiefComplaint'
+  > | null;
+}
+
 export function validateBookingForm(
   form: BookingFormValues,
   role: RoleMode,
   existingAppointments: Appointment[] = [],
   scopedHospitalId?: string,
   doctors?: Doctor[],
-  hospitalTreatments?: HospitalTreatment[]
+  hospitalTreatments?: HospitalTreatment[],
+  options?: BookingFormValidationOptions
 ): Record<string, string> {
   const errors: Record<string, string> = {};
   const targetHospitalId = role === 'hospital' ? scopedHospitalId || form.hospitalId || '' : form.hospitalId;
+  const origApt = options?.isEditMode ? options.originalAppointment : null;
 
   if (!targetHospitalId) {
     errors.hospitalId = 'Please select a hospital.';
@@ -794,9 +857,18 @@ export function validateBookingForm(
   const isDemoComplaint = (DEMO_PRIMARY_COMPLAINTS as readonly string[]).some(
     (c) => c.toLowerCase() === cleanComplaint.toLowerCase()
   );
+  const matchesOriginalComplaint =
+    Boolean(origApt) &&
+    cleanComplaint.toLowerCase() === String(origApt?.chiefComplaint || '').trim().toLowerCase() &&
+    targetHospitalId === String(origApt?.hospitalId || '').trim();
   if (!cleanComplaint) {
     errors.chiefComplaint = 'Please select a primary complaint.';
-  } else if (hospitalTreatments !== undefined && targetHospitalId && !isDemoComplaint) {
+  } else if (
+    hospitalTreatments !== undefined &&
+    targetHospitalId &&
+    !isDemoComplaint &&
+    !matchesOriginalComplaint
+  ) {
     const validOptions = buildHospitalTreatmentOptions(hospitalTreatments, targetHospitalId);
     if (validOptions.length === 0 || !validOptions.some((opt) => opt.value === cleanComplaint)) {
       errors.chiefComplaint =
@@ -828,8 +900,16 @@ export function validateBookingForm(
     }
   }
 
-  // Validate selected doctor's availability, long leave, & timings if doctors list is provided
-  if (doctors && doctors.length > 0 && form.doctorName) {
+  // Validate selected doctor's availability, long leave, & timings if doctors list is provided.
+  // When editing an existing appointment without changing doctor/date/time/hospital, preserve historical schedule cleanly.
+  const scheduleChanged =
+    !origApt ||
+    targetHospitalId !== (origApt.hospitalId || '') ||
+    (form.doctorName || '').trim() !== (origApt.doctorName || '').trim() ||
+    (form.appointmentDate || '').trim() !== (origApt.appointmentDate || '').trim() ||
+    (form.appointmentTime || '').trim() !== (origApt.appointmentTime || '').trim();
+
+  if (scheduleChanged && doctors && doctors.length > 0 && form.doctorName) {
     const matchedDoctor = doctors.find(
       (d) =>
         d.name === form.doctorName &&
@@ -1087,7 +1167,7 @@ export function validateStatusUpdateForm(form: {
     if (!notesText.trim()) {
       errors.remarks = 'Follow-Up Notes are required.';
     }
-  } else if (normalizedStatus !== 'Revisit' && !form.remarks.trim()) {
+  } else if (normalizedStatus !== 'Revisit' && normalizedStatus !== 'No Show' && !form.remarks.trim()) {
     errors.remarks = 'Please provide clinical remarks or update notes.';
   }
   return errors;
@@ -1447,6 +1527,7 @@ export function getPatientAvatarClasses(name: string): string {
 export const STAGE_DEFAULT_REVENUE: Record<string, number> = {
   Arrived: 50,
   'Not Arrived': 0,
+  'No Show': 0,
   'Medication Done': 220,
   'Package Proposal': 350,
   'Surgery Recommended': 0,
@@ -1465,7 +1546,8 @@ export function getAppointmentRevenue(apt: Appointment): number {
     apt.status === 'Cancelled' ||
     apt.status === 'Surgery Lost' ||
     apt.status === 'Surgery Cancelled' ||
-    apt.status === 'Not Arrived'
+    apt.status === 'Not Arrived' ||
+    apt.status === 'No Show'
   ) {
     return 0;
   }
@@ -1714,6 +1796,7 @@ export const FRONT_DESK_STAGE_STATUS_OPTIONS = [
   'Follow-Up Surgery',
   'Surgery Completed',
   'Surgery Cancelled',
+  'No Show',
   'Not Arrived',
 ] as const;
 
@@ -2967,6 +3050,7 @@ function resolveCurrentRegistryStatus(
   }
   const raw = String(apt.status || '').trim();
   if (raw === 'Not Arrived') return 'Not Arrived';
+  if (raw === 'No Show') return 'No Show';
   if (raw === 'Cancelled') return 'Surgery Cancelled';
   return getActualAppointmentStatus(apt);
 }
@@ -3432,7 +3516,8 @@ export function getEffectiveSalesFollowUpDate(
   if (
     statusClean === 'Cancelled' ||
     statusClean === 'Surgery Cancelled' ||
-    statusClean === 'Not Arrived'
+    statusClean === 'Not Arrived' ||
+    statusClean === 'No Show'
   ) {
     return '';
   }
@@ -3489,7 +3574,8 @@ export function getFollowUpDueState(
   if (
     statusClean === 'Cancelled' ||
     statusClean === 'Surgery Cancelled' ||
-    statusClean === 'Not Arrived'
+    statusClean === 'Not Arrived' ||
+    statusClean === 'No Show'
   ) {
     return 'none';
   }
@@ -4018,7 +4104,9 @@ export function isNonFollowUpStageStatus(status: string): boolean {
     clean === 'surgery cancelled' ||
     clean === 'medication done' ||
     clean === 'cancelled' ||
-    clean === 'not arrived'
+    clean === 'not arrived' ||
+    clean === 'no show' ||
+    clean === 'no-show'
   );
 }
 
@@ -4357,6 +4445,7 @@ function normalizeReportStageLabel(status: unknown): string {
   if (lower === 'follow-up surgery') return 'Follow-Up Surgery';
   if (lower === 'surgery lost') return 'Surgery Lost';
   if (lower === 'not arrived') return 'Not Arrived';
+  if (lower === 'no show' || lower === 'no-show') return 'No Show';
   if (lower === 'discharged') return 'Discharged';
   if (lower === 'arrived') return 'Arrived';
   if (lower === 'scheduled') return 'Scheduled';
@@ -4393,6 +4482,7 @@ export function hasAppointmentReachedArrived(apt: Appointment): boolean {
   const actualStatus = getActualAppointmentStatus(apt);
   if (
     rawStatus !== 'Not Arrived' &&
+    rawStatus !== 'No Show' &&
     (isArrivedOrPostArrivalStatus(rawStatus) || isArrivedOrPostArrivalStatus(actualStatus))
   ) {
     return true;
@@ -4419,7 +4509,8 @@ export function hasAppointmentReachedStage(apt: Appointment, targetStage: string
   const rawNorm = normalizeReportStageLabel(apt.status).toLowerCase();
   if (rawNorm === targetNorm) return true;
 
-  if (String(apt.status || '').trim() !== 'Not Arrived') {
+  const rawStatusTrimmed = String(apt.status || '').trim();
+  if (rawStatusTrimmed !== 'Not Arrived' && rawStatusTrimmed !== 'No Show') {
     const actualNorm = normalizeReportStageLabel(getActualAppointmentStatus(apt)).toLowerCase();
     if (actualNorm === targetNorm) return true;
   }
@@ -4450,6 +4541,7 @@ export function isStrictScheduledAppointment(apt: Appointment): boolean {
   const rawStatus = String(apt.status || 'Scheduled').trim();
   if (
     rawStatus === 'Not Arrived' ||
+    rawStatus === 'No Show' ||
     rawStatus === 'Cancelled' ||
     rawStatus === 'Surgery Cancelled' ||
     rawStatus === 'Surgery Lost'
@@ -4488,7 +4580,8 @@ export function getCompletedSurgeryRevenueAmount(apt: Appointment): number | nul
   if (
     rawNorm === 'surgery cancelled' ||
     rawNorm === 'surgery lost' ||
-    rawNorm === 'not arrived'
+    rawNorm === 'not arrived' ||
+    rawNorm === 'no show'
   ) {
     return null;
   }
@@ -6462,6 +6555,7 @@ export function getValidNextStageStatuses(
       'Medication Done',
       'Surgery Completed',
       'Surgery Cancelled',
+      'No Show',
     ];
   }
 
@@ -6474,6 +6568,7 @@ export function getValidNextStageStatuses(
       'Medication Done',
       'Surgery Completed',
       'Surgery Cancelled',
+      'No Show',
     ];
   }
 
@@ -6486,6 +6581,7 @@ export function getValidNextStageStatuses(
       'Medication Done',
       'Surgery Completed',
       'Surgery Cancelled',
+      'No Show',
     ];
   }
 
@@ -6718,6 +6814,73 @@ export function resolvePatientNoteTarget(input: ResolvePatientNoteTargetInput): 
     ...(resolvedHospitalId ? { hospitalId: resolvedHospitalId } : {}),
   };
 }
+
+export function normalizeDepartmentName(raw: unknown): string {
+  return String(raw ?? '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function validateDepartmentName(
+  raw: unknown,
+  existingDepartments: Array<{ id?: string; name: string }> = [],
+  ignoreId?: string
+): { valid: boolean; normalized: string; error?: string } {
+  const normalized = normalizeDepartmentName(raw);
+  if (!normalized) {
+    return { valid: false, normalized: '', error: 'Department name is required.' };
+  }
+  if (normalized.length < 2) {
+    return {
+      valid: false,
+      normalized,
+      error: 'Department name must be at least 2 characters.',
+    };
+  }
+  if (normalized.length > 80) {
+    return {
+      valid: false,
+      normalized,
+      error: 'Department name must be 80 characters or fewer.',
+    };
+  }
+  const lower = normalized.toLowerCase();
+  const duplicate = existingDepartments.find(
+    (d) =>
+      (!ignoreId || d.id !== ignoreId) &&
+      normalizeDepartmentName(d.name).toLowerCase() === lower
+  );
+  if (duplicate) {
+    return {
+      valid: false,
+      normalized,
+      error: `Department "${duplicate.name}" already exists.`,
+    };
+  }
+  return { valid: true, normalized };
+}
+
+export function resolveDepartmentOptions(
+  departments?: Array<{ name?: string } | string> | null,
+  fallbackDefaults: readonly string[] = DEPARTMENTS
+): string[] {
+  const source: Array<{ name?: string } | string> =
+    Array.isArray(departments) ? departments : [...fallbackDefaults];
+
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of source) {
+    const rawName = typeof item === 'string' ? item : item?.name;
+    const clean = normalizeDepartmentName(rawName);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(clean);
+  }
+  return result;
+}
+
 
 
 

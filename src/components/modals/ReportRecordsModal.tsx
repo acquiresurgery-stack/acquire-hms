@@ -10,8 +10,8 @@ import {
   Eye,
   X,
 } from 'lucide-react';
-import type { Appointment, Hospital, Patient, UserRole } from '../../types/hms';
-import { DEPARTMENTS, SOURCE_LIST, STATUS_LIST } from '../../types/hms';
+import type { Appointment, Department, Hospital, Patient, UserRole } from '../../types/hms';
+import { SOURCE_LIST, STATUS_LIST } from '../../types/hms';
 import {
   applyReportPopupFilters,
   formatBookedByDisplay,
@@ -22,6 +22,7 @@ import {
   getPatientInitials,
   HOSPITAL_REPORT_CARDS,
   paginateItems,
+  resolveDepartmentOptions,
   resolveRecordSource,
   type ReportCardKey,
 } from '../../utils/hmsLogic';
@@ -46,6 +47,7 @@ interface ReportRecordsModalProps {
   appointments: Appointment[];
   patients: Patient[];
   hospitals: Hospital[];
+  departments?: Department[];
   isAdmin: boolean;
   scopedHospitalId?: string;
   currentUserRole?: UserRole;
@@ -62,6 +64,7 @@ export const ReportRecordsModal: React.FC<ReportRecordsModalProps> = ({
   appointments,
   patients,
   hospitals,
+  departments,
   isAdmin,
   scopedHospitalId,
   currentUserRole,
@@ -196,15 +199,10 @@ export const ReportRecordsModal: React.FC<ReportRecordsModalProps> = ({
 
   const effectiveAppointments = liveAppointments ?? appointments;
 
-  const departmentOptions = useMemo(() => {
-    const set = new Set<string>(DEPARTMENTS);
-    for (const apt of effectiveAppointments) {
-      if (apt.department?.trim()) {
-        set.add(apt.department.trim());
-      }
-    }
-    return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [effectiveAppointments]);
+  const departmentOptions = useMemo(
+    () => resolveDepartmentOptions(departments),
+    [departments]
+  );
 
   const statusOptions = useMemo(() => {
     const list: string[] = [...STATUS_LIST];
