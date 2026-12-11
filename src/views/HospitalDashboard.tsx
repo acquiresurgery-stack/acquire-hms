@@ -195,6 +195,7 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
         onAddPatientNote={
           onAddPatientNote ? (rec) => onAddPatientNote({ followUp: rec }) : undefined
         }
+        onUpdatePatientStage={onOpenStatusModal}
         onSuccess={onRefreshData}
         onNotify={onNotify}
       />

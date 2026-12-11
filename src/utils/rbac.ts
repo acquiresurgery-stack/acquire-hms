@@ -332,6 +332,9 @@ export function isAppointmentOwnedBySalesUser(
   ) {
     return true;
   }
+  if (ownerUserId || originalOwnerUserId) {
+    return false;
+  }
   const userNameNorm = String(user.name || '').trim().toLowerCase();
   const candidates = [
     apt.salespersonName,

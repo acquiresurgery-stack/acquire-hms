@@ -165,6 +165,9 @@ function isAppointmentOwnedBySalesUser(
   ) {
     return true;
   }
+  if (ownerUserId || originalOwnerUserId) {
+    return false;
+  }
   const userNameNorm = String(user.name || '').trim().toLowerCase();
   const userEmailNorm = String(user.email || '').trim().toLowerCase();
   const candidates = [
@@ -2668,6 +2671,102 @@ async function loadMergedUsers(reqHeaders?: any): Promise<StoredUser[]> {
   }
 }
 
+function parsePositiveSurgeryCost(raw: unknown): {
+  valid: boolean;
+  value: number | null;
+  error?: string;
+} {
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    return { valid: false, value: null, error: 'Surgery Cost (₹) is required.' };
+  }
+  const cleaned = String(raw).trim().replace(/[₹,\s]/g, '');
+  if (!/^\d+(\.\d{1,2})?$/.test(cleaned)) {
+    return {
+      valid: false,
+      value: null,
+      error: 'Surgery Cost (₹) must be a valid positive numeric amount.',
+    };
+  }
+  const num = Number(cleaned);
+  if (!Number.isFinite(num) || num <= 0) {
+    return {
+      valid: false,
+      value: null,
+      error: 'Surgery Cost (₹) must be a positive amount greater than 0.',
+    };
+  }
+  if (num > 100_000_000) {
+    return {
+      valid: false,
+      value: null,
+      error: 'Surgery Cost (₹) exceeds the maximum allowed amount.',
+    };
+  }
+  return { valid: true, value: Math.round(num * 100) / 100 };
+}
+
+function getServerTreatmentSurgeryCost(treatment: any): number | null {
+  if (!treatment || typeof treatment !== 'object') return null;
+  const candidates = [
+    treatment.surgeryCost,
+    treatment.surgery_cost,
+    treatment.price,
+    treatment.minPrice,
+    treatment.min_price,
+    treatment.maxPrice,
+    treatment.max_price,
+  ];
+  for (const candidate of candidates) {
+    if (candidate !== undefined && candidate !== null && String(candidate).trim() !== '') {
+      const n = Number(candidate);
+      if (Number.isFinite(n) && n > 0) {
+        return Math.round(n * 100) / 100;
+      }
+    }
+  }
+  return null;
+}
+
+function resolveServerHospitalTreatmentMatch(
+  hospital: any,
+  selectedTreatmentValue: string
+): { treatment: any; surgeryCost: number | null } | null {
+  const cleanVal = String(selectedTreatmentValue || '').trim().toLowerCase();
+  if (!hospital || !cleanVal || !Array.isArray(hospital.treatments)) return null;
+  const scoped = hospital.treatments.filter(
+    (t: any) =>
+      Boolean(t && String(t.name || '').trim()) &&
+      (!t.hospitalId || t.hospitalId === hospital.id)
+  );
+  if (scoped.length === 0) return null;
+
+  const nameCounts = new Map<string, number>();
+  for (const t of scoped) {
+    const key = String(t.name || '').trim().toLowerCase();
+    nameCounts.set(key, (nameCounts.get(key) || 0) + 1);
+  }
+
+  let matched = scoped.find((t: any) => {
+    const cleanName = String(t.name || '').trim();
+    const cleanDept = String(t.department || '').trim();
+    const isDup = (nameCounts.get(cleanName.toLowerCase()) || 0) > 1;
+    const optionVal = isDup && cleanDept ? `${cleanName} (${cleanDept})` : cleanName;
+    return optionVal.toLowerCase() === cleanVal;
+  });
+
+  if (!matched) {
+    matched = scoped.find(
+      (t: any) => String(t.name || '').trim().toLowerCase() === cleanVal
+    );
+  }
+
+  if (!matched) return null;
+  return {
+    treatment: matched,
+    surgeryCost: getServerTreatmentSurgeryCost(matched),
+  };
+}
+
 function encodeTreatmentDescriptionWithRange(
   cleanDescription: string,
   minPrice?: number,
@@ -2688,25 +2787,39 @@ function decodeTreatmentDescriptionAndRange(
   rawDescription: unknown,
   rawPrice: unknown,
   rawMinPrice?: unknown,
-  rawMaxPrice?: unknown
-): { description: string; price: number; minPrice: number; maxPrice: number } {
+  rawMaxPrice?: unknown,
+  rawSurgeryCost?: unknown
+): { description: string; surgeryCost: number; price: number; minPrice: number; maxPrice: number } {
   const rawDescStr = String(rawDescription || '').trim();
   const tagMatch = rawDescStr.match(/\[HMS_RANGE:(\d+(?:\.\d+)?):(\d+(?:\.\d+)?)\]\s*$/i);
   const cleanDescription = rawDescStr.replace(/\s*\[HMS_RANGE:\d+(?:\.\d+)?:\d+(?:\.\d+)?\]\s*$/i, '').trim();
 
-  const basePrice = rawPrice != null && Number.isFinite(Number(rawPrice)) && Number(rawPrice) >= 0 ? Number(rawPrice) : 0;
+  const explicitSurgeryCost =
+    rawSurgeryCost != null && String(rawSurgeryCost).trim() !== '' && Number.isFinite(Number(rawSurgeryCost)) && Number(rawSurgeryCost) > 0
+      ? Math.round(Number(rawSurgeryCost) * 100) / 100
+      : 0;
+  const basePrice =
+    rawPrice != null && String(rawPrice).trim() !== '' && Number.isFinite(Number(rawPrice)) && Number(rawPrice) >= 0
+      ? Math.round(Number(rawPrice) * 100) / 100
+      : 0;
+  const primaryCost = explicitSurgeryCost > 0 ? explicitSurgeryCost : basePrice;
+
   let minPrice =
-    rawMinPrice != null && Number.isFinite(Number(rawMinPrice)) && Number(rawMinPrice) >= 0
+    rawMinPrice != null && Number.isFinite(Number(rawMinPrice)) && Number(rawMinPrice) > 0
       ? Number(rawMinPrice)
-      : tagMatch
-      ? Number(tagMatch[1])
-      : basePrice;
+      : explicitSurgeryCost > 0
+        ? explicitSurgeryCost
+        : tagMatch
+          ? Number(tagMatch[1])
+          : primaryCost;
   let maxPrice =
-    rawMaxPrice != null && Number.isFinite(Number(rawMaxPrice)) && Number(rawMaxPrice) >= 0
+    rawMaxPrice != null && Number.isFinite(Number(rawMaxPrice)) && Number(rawMaxPrice) > 0
       ? Number(rawMaxPrice)
-      : tagMatch
-      ? Number(tagMatch[2])
-      : minPrice || basePrice;
+      : explicitSurgeryCost > 0
+        ? explicitSurgeryCost
+        : tagMatch
+          ? Number(tagMatch[2])
+          : minPrice || primaryCost;
 
   if (minPrice > maxPrice && maxPrice > 0) {
     const tmp = minPrice;
@@ -2715,13 +2828,14 @@ function decodeTreatmentDescriptionAndRange(
   } else if (maxPrice < minPrice) {
     maxPrice = minPrice;
   }
-  const effectivePrice = minPrice > 0 ? minPrice : basePrice;
+  const effectivePrice = primaryCost > 0 ? primaryCost : minPrice;
 
   return {
     description: cleanDescription,
+    surgeryCost: effectivePrice,
     price: effectivePrice,
-    minPrice,
-    maxPrice,
+    minPrice: minPrice || effectivePrice,
+    maxPrice: maxPrice || effectivePrice,
   };
 }
 
@@ -2757,7 +2871,8 @@ async function loadMergedHospitals(reqHeaders?: any): Promise<any[]> {
             tr.description,
             tr.price,
             tr.min_price ?? tr.minPrice,
-            tr.max_price ?? tr.maxPrice
+            tr.max_price ?? tr.maxPrice,
+            tr.surgery_cost ?? tr.surgeryCost
           );
           list.push({
             id: String(tr.id || ''),
@@ -2765,6 +2880,7 @@ async function loadMergedHospitals(reqHeaders?: any): Promise<any[]> {
             name: String(tr.name || '').trim(),
             department: String(tr.department || 'General Surgery').trim(),
             description: decoded.description,
+            surgeryCost: decoded.surgeryCost,
             price: decoded.price,
             minPrice: decoded.minPrice,
             maxPrice: decoded.maxPrice,
@@ -2796,11 +2912,15 @@ async function loadMergedHospitals(reqHeaders?: any): Promise<any[]> {
               (String(lt.name || '').toLowerCase() === String(rt.name || '').toLowerCase() &&
                 String(lt.department || '').toLowerCase() === String(rt.department || '').toLowerCase())
           );
-          if (localMatch && rt.minPrice === rt.price && rt.maxPrice === rt.price && (localMatch.minPrice || localMatch.maxPrice)) {
+          const remoteCost = getServerTreatmentSurgeryCost(rt);
+          const localCost = getServerTreatmentSurgeryCost(localMatch);
+          if (remoteCost === null && localCost !== null) {
             return {
               ...rt,
-              minPrice: localMatch.minPrice ?? rt.minPrice,
-              maxPrice: localMatch.maxPrice ?? rt.maxPrice,
+              surgeryCost: localCost,
+              price: localCost,
+              minPrice: localCost,
+              maxPrice: localCost,
             };
           }
           return rt;
@@ -2850,42 +2970,117 @@ async function loadMergedHospitals(reqHeaders?: any): Promise<any[]> {
   }
 }
 
-async function syncTreatmentToSupabase(treatment: any, reqHeaders?: any): Promise<void> {
+async function syncTreatmentToSupabase(
+  treatment: any,
+  reqHeaders?: any
+): Promise<{ error: any | null }> {
+  await ensureAuthenticatedSupabaseServerClient(reqHeaders);
   const { dataClient, adminClient } = resolveSupabaseTargetClients(reqHeaders);
   const client = adminClient || dataClient;
-  if (!client || !treatment?.hospitalId) return;
+  if (!client || !treatment?.hospitalId) return { error: null };
+
   try {
     const hospId = String(treatment.hospitalId).trim();
-    if (!isValidUuid(hospId)) return;
+    if (!isValidUuid(hospId)) return { error: null };
+
     const rawId = String(treatment.id || '').trim();
     const trtId = isValidUuid(rawId) ? rawId : crypto.randomUUID();
     treatment.id = trtId;
+
+    const costVal =
+      getServerTreatmentSurgeryCost(treatment) ??
+      (treatment.price != null && Number.isFinite(Number(treatment.price))
+        ? Math.round(Number(treatment.price) * 100) / 100
+        : 0);
+
     const encodedDescription = encodeTreatmentDescriptionWithRange(
       String(treatment.description || '').trim(),
-      treatment.minPrice,
-      treatment.maxPrice
+      costVal,
+      costVal
     );
-    await client.schema('public').from('hms_hospital_treatments').upsert({
+
+    const payload: Record<string, unknown> = {
       id: trtId,
       hospital_id: hospId,
       name: String(treatment.name || '').trim(),
       department: String(treatment.department || 'General Surgery').trim(),
       description: encodedDescription,
-      price: treatment.price != null ? Number(treatment.price) : 0,
-    }, { onConflict: 'id' });
-  } catch {
-    // Non-blocking fallback
+      price: costVal,
+      surgery_cost: costVal,
+      updated_at: new Date().toISOString(),
+    };
+
+    let hospitalSyncedForFk = false;
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const { error } = await client
+        .schema('public')
+        .from('hms_hospital_treatments')
+        .upsert(payload, { onConflict: 'id' });
+
+      if (!error) {
+        return { error: null };
+      }
+
+      const code = String(error.code || '');
+      const msg = String(error.message || '');
+
+      // Foreign key missing hospital in Supabase: sync parent hospital first and retry once
+      if (code === '23503' && !hospitalSyncedForFk) {
+        hospitalSyncedForFk = true;
+        const localHosp = (db.hospitals || []).find((h: any) => h && h.id === hospId);
+        if (localHosp) {
+          await syncHospitalToSupabase(localHosp, reqHeaders);
+          continue;
+        }
+      }
+
+      // Column not yet migrated in Supabase (e.g. surgery_cost or updated_at): strip missing column & retry
+      const missingColMatch =
+        msg.match(/Could not find the ['"]([^'"]+)['"] column/i) ||
+        msg.match(/column ['"]([^'"]+)['"] of relation/i) ||
+        msg.match(/column (?:[a-z0-9_]+\.)?([a-z0-9_]+) does not exist/i);
+      if (
+        (code === '42703' || code === 'PGRST204' || missingColMatch) &&
+        missingColMatch?.[1] &&
+        missingColMatch[1] in payload &&
+        missingColMatch[1] !== 'price' &&
+        missingColMatch[1] !== 'name'
+      ) {
+        delete payload[missingColMatch[1]];
+        continue;
+      }
+
+      return { error };
+    }
+
+    return { error: null };
+  } catch (err: any) {
+    return { error: err };
   }
 }
 
-async function deleteTreatmentFromSupabase(treatmentId: string, reqHeaders?: any): Promise<void> {
+async function deleteTreatmentFromSupabase(
+  treatmentId: string,
+  hospitalId: string,
+  reqHeaders?: any
+): Promise<{ error: any | null }> {
+  await ensureAuthenticatedSupabaseServerClient(reqHeaders);
   const { dataClient, adminClient } = resolveSupabaseTargetClients(reqHeaders);
   const client = adminClient || dataClient;
-  if (!client || !isValidUuid(treatmentId)) return;
+  if (!client || !isValidUuid(treatmentId)) return { error: null };
   try {
-    await client.schema('public').from('hms_hospital_treatments').delete().eq('id', treatmentId);
-  } catch {
-    // Non-blocking fallback
+    let query = client
+      .schema('public')
+      .from('hms_hospital_treatments')
+      .delete()
+      .eq('id', treatmentId);
+    if (isValidUuid(hospitalId)) {
+      query = query.eq('hospital_id', hospitalId);
+    }
+    const { error } = await query;
+    return { error: error || null };
+  } catch (err: any) {
+    return { error: err };
   }
 }
 
@@ -3250,16 +3445,21 @@ function resolveMergedAppointmentStatus(hmsRow: any, himasRow: any): string {
   const hmsStatus = hmsRow?.status ? normalizeAppointmentStatus(hmsRow.status) : '';
   const himasStatus = himasRow?.booking_status ? normalizeAppointmentStatus(himasRow.booking_status) : '';
   const historyArr = Array.isArray(himasRow?.status_history) ? himasRow.status_history : [];
-  const latestHistoryStatus =
-    historyArr.length > 0 && historyArr[historyArr.length - 1]?.status
-      ? normalizeAppointmentStatus(historyArr[historyArr.length - 1].status)
-      : '';
+  const latestHistoryEntry = historyArr.length > 0 ? historyArr[historyArr.length - 1] : null;
+  const latestHistoryStatus = latestHistoryEntry?.status
+    ? normalizeAppointmentStatus(latestHistoryEntry.status)
+    : '';
 
-  // 1. Surgery Recommended is fallback-mapped to Follow-Up in himas_appointments.booking_status due to trigger P0001
-  if (latestHistoryStatus === 'Surgery Recommended' || hmsStatus === 'Surgery Recommended') {
-    if (!latestHistoryStatus || latestHistoryStatus === 'Surgery Recommended') {
-      return 'Surgery Recommended';
-    }
+  // 1. Surgery Recommended is fallback-mapped to Follow-Up in himas_appointments.booking_status due to trigger P0001.
+  //    Only preserve Surgery Recommended from himas status_history when hms_appointments hasn't moved to a different stage.
+  if (hmsStatus === 'Surgery Recommended') {
+    return 'Surgery Recommended';
+  }
+  if (
+    latestHistoryStatus === 'Surgery Recommended' &&
+    (!hmsStatus || hmsStatus === 'Follow Up' || hmsStatus === 'Scheduled')
+  ) {
+    return 'Surgery Recommended';
   }
 
   // 2. If hms_appointments has a post-scheduled clinical stage while himas_appointments is still on initial Scheduled
@@ -3267,11 +3467,12 @@ function resolveMergedAppointmentStatus(hmsRow: any, himasRow: any): string {
     return hmsStatus;
   }
 
-  // 3. Prefer latest status recorded in status_history when himas booking_status was fallback-mapped
+  // 3. Prefer latest status recorded in status_history ONLY when hmsStatus is missing or matches the fallback-mapped value
   if (
     latestHistoryStatus &&
     latestHistoryStatus !== himasStatus &&
-    (himasStatus === 'Follow Up' || himasStatus === 'Arrived')
+    (himasStatus === 'Follow Up' || himasStatus === 'Arrived') &&
+    (!hmsStatus || hmsStatus === himasStatus)
   ) {
     return latestHistoryStatus;
   }
@@ -3290,9 +3491,12 @@ function mapSupabaseAppointmentRow(row: any): any {
     historyArr.length > 0 && historyArr[historyArr.length - 1]?.status
       ? normalizeAppointmentStatus(historyArr[historyArr.length - 1].status)
       : '';
+  const rawRowStatus = row.status ? normalizeAppointmentStatus(row.status) : '';
   const normalizedStatus = normalizeAppointmentStatus(
     row.resolved_status ||
-      (latestHistoryStatus === 'Surgery Recommended' ? 'Surgery Recommended' : '') ||
+      (latestHistoryStatus === 'Surgery Recommended' && (!rawRowStatus || rawRowStatus === 'Follow Up')
+        ? 'Surgery Recommended'
+        : '') ||
       row.status ||
       latestHistoryStatus ||
       row.booking_status ||
@@ -3486,6 +3690,7 @@ async function syncPatientToSupabase(patient: any, reqHeaders?: any): Promise<{ 
       case_number: patient.caseNumber || patient.patientId || null,
       name: String(patient.name || 'Patient').trim(),
       mobile: cleanMobile,
+      mobile_normalized: digitsOnly.length >= 10 ? `+91${digitsOnly.slice(-10)}` : cleanMobile,
       age: ageNum,
       gender: String(patient.gender || '').trim(),
       address: String(patient.address || '').trim(),
@@ -3507,7 +3712,10 @@ async function syncPatientToSupabase(patient: any, reqHeaders?: any): Promise<{ 
       lead_closed_by: patient.leadClosedBy || null,
       package_amount: toFiniteNumberOrNull(patient.packageAmount),
       package_remarks: patient.packageRemarks || null,
+      package_updated_at: toIsoTimestampOrNull(patient.packageUpdatedAt),
       cancellation_reason: patient.cancellationReason || null,
+      surgery_cancelled_at: toIsoTimestampOrNull(patient.surgeryCancelledAt),
+      surgery_cancelled_by: patient.surgeryCancelledBy || null,
       booked_by: patient.bookedBy || null,
       booked_by_role: patient.bookedByRole || null,
       original_booked_by: patient.originalBookedBy || null,
@@ -3676,7 +3884,10 @@ async function loadMergedPatients(reqHeaders?: any): Promise<any[]> {
         leadClosedBy: row.lead_closed_by || undefined,
         packageAmount: row.package_amount != null ? Number(row.package_amount) : null,
         packageRemarks: row.package_remarks || undefined,
+        packageUpdatedAt: row.package_updated_at || undefined,
         cancellationReason: row.cancellation_reason || undefined,
+        surgeryCancelledAt: row.surgery_cancelled_at || undefined,
+        surgeryCancelledBy: row.surgery_cancelled_by || undefined,
         bookedBy: row.booked_by || undefined,
         bookedByUserId: row.booked_by_user_id || undefined,
         bookedByRole: row.booked_by_role || undefined,
@@ -3994,7 +4205,8 @@ async function syncAppointmentToSupabase(apt: any, reqHeaders?: any): Promise<{ 
       }
     };
 
-    // 1. Sync to public.hms_appointments
+    // 1. Sync to public.hms_appointments (with full clinical, follow-up, and ownership columns)
+    const isClinicalStageForHms = isPostScheduledClinicalStatus(apt.status);
     const hmsPayload: any = {
       id: aptId,
       hospital_id: hospId,
@@ -4003,10 +4215,28 @@ async function syncAppointmentToSupabase(apt: any, reqHeaders?: any): Promise<{ 
       phone: apt.patientMobile || apt.phone || '',
       age: apt.age != null && String(apt.age).trim() !== '' ? String(apt.age) : null,
       gender: apt.gender || '',
+      department: apt.department || null,
+      doctor_name: apt.doctorName || null,
+      chief_complaint: apt.chiefComplaint || null,
+      booking_source: apt.bookingSource || null,
+      source_details: apt.sourceDetails || null,
+      visit_type: apt.visitType || (apt.isRevisit ? 'Revisit' : 'New'),
+      is_revisit: Boolean(apt.isRevisit),
       appointment_date: appointmentDate,
       appointment_time: apt.appointmentTime || null,
       status: apt.status || 'Scheduled',
       clinical_stage: apt.clinicalStage || apt.status || 'OPD',
+      confirmation_status: apt.confirmationStatus || 'Pending Confirmation',
+      confirmation_timestamp: toIsoTimestampOrNull(apt.confirmationTimestamp),
+      confirmed_by: apt.confirmedBy || null,
+      confirmation_notes: apt.confirmationNotes || null,
+      not_arrived_reason: apt.notArrivedReason || null,
+      not_arrived_updated_by: apt.notArrivedUpdatedBy || null,
+      not_arrived_at: toIsoTimestampOrNull(apt.notArrivedAt),
+      rescheduled_from: apt.rescheduledFrom || null,
+      reschedule_history: Array.isArray(apt.rescheduleHistory) ? apt.rescheduleHistory : [],
+      status_history: Array.isArray(apt.statusHistory) ? apt.statusHistory : [],
+      remarks: apt.remarks || '',
       follow_up_date: followUpDate,
       follow_up_time: apt.followUpTime || null,
       next_follow_up_date: nextFollowUpDate,
@@ -4017,6 +4247,7 @@ async function syncAppointmentToSupabase(apt: any, reqHeaders?: any): Promise<{ 
       follow_up_notes: apt.followUpNotes || null,
       follow_up_conversation_notes: apt.followUpConversationNotes || null,
       follow_up_status: apt.followUpStatus || null,
+      follow_up_type: apt.followUpType || null,
       follow_up_completed_at: toIsoTimestampOrNull(apt.followUpCompletedAt),
       follow_up_completed_by: apt.followUpCompletedBy || null,
       follow_up_history: Array.isArray(apt.followUpHistory) ? apt.followUpHistory : [],
@@ -4029,10 +4260,41 @@ async function syncAppointmentToSupabase(apt: any, reqHeaders?: any): Promise<{ 
       package_updated_at: toIsoTimestampOrNull(apt.packageUpdatedAt),
       final_surgery_amount: toFiniteNumberOrNull(apt.finalSurgeryAmount),
       surgery_completed_date: surgeryCompletedDate,
+      revenue: toFiniteNumberOrNull(apt.revenue),
+      cancellation_reason: apt.cancellationReason || null,
+      surgery_cancelled_at: toIsoTimestampOrNull(apt.surgeryCancelledAt),
+      surgery_cancelled_by: apt.surgeryCancelledBy || null,
       lead_status: apt.leadStatus || 'Open',
       lead_closed_at: toIsoTimestampOrNull(apt.leadClosedAt),
       lead_closed_by: apt.leadClosedBy || null,
+      occupation: apt.occupation || null,
+      has_insurance: apt.hasInsurance ? String(apt.hasInsurance) : 'No',
+      insurance_company: apt.insuranceCompany || null,
+      registration_completed: Boolean(apt.registrationCompleted || isClinicalStageForHms),
+      registered_at: toIsoTimestampOrNull(apt.registeredAt),
+      registered_by: apt.registeredBy || null,
+      arrival_date: toIsoDateOrNull(apt.arrivalDate),
+      arrived_at: toIsoTimestampOrNull(apt.arrivedAt),
+      booked_by: apt.bookedBy || null,
+      booked_by_role: apt.bookedByRole || null,
+      original_booked_by: apt.originalBookedBy || null,
+      salesperson_name: apt.salespersonName || apt.salesPersonName || null,
+      acquire_opd_member_name: apt.acquireOpdMemberName || null,
+      booking_date: toIsoDateOrNull(apt.bookingDate),
     };
+
+    if (isValidUuid(apt.previousAppointmentId)) {
+      hmsPayload.previous_appointment_id = apt.previousAppointmentId;
+    }
+    if (isValidUuid(apt.bookedByUserId)) {
+      hmsPayload.booked_by_user_id = apt.bookedByUserId;
+    }
+    if (isValidUuid(apt.originalBookedByUserId)) {
+      hmsPayload.original_booked_by_user_id = apt.originalBookedByUserId;
+    }
+    if (isValidUuid(apt.registeredByUserId)) {
+      hmsPayload.registered_by_user_id = apt.registeredByUserId;
+    }
 
     const hmsSyncRes = await upsertAppointmentWithAdaptiveFallback(
       client,
@@ -4087,6 +4349,16 @@ async function syncAppointmentToSupabase(apt: any, reqHeaders?: any): Promise<{ 
       status_history: Array.isArray(apt.statusHistory) ? apt.statusHistory : [],
       remarks: apt.remarks || '',
       follow_up_date: followUpDate,
+      follow_up_time: apt.followUpTime || null,
+      next_follow_up_date: nextFollowUpDate,
+      next_follow_up_time: apt.nextFollowUpTime || null,
+      last_follow_up_date: lastFollowUpDate,
+      last_follow_up_time: apt.lastFollowUpTime || null,
+      follow_up_notes: apt.followUpNotes || null,
+      follow_up_status: apt.followUpStatus || null,
+      follow_up_completed_at: toIsoTimestampOrNull(apt.followUpCompletedAt),
+      follow_up_completed_by: apt.followUpCompletedBy || null,
+      follow_up_type: apt.followUpType || null,
       surgery_date: surgeryDate,
       surgery_name: apt.surgeryName || null,
       surgeon_name: apt.surgeonName || null,
@@ -4141,6 +4413,16 @@ async function syncAppointmentToSupabase(apt: any, reqHeaders?: any): Promise<{ 
         {
           syncHospitalFn: syncMatchedHospital,
           fallbackStripColumns: [
+            'follow_up_time',
+            'next_follow_up_date',
+            'next_follow_up_time',
+            'last_follow_up_date',
+            'last_follow_up_time',
+            'follow_up_notes',
+            'follow_up_status',
+            'follow_up_completed_at',
+            'follow_up_completed_by',
+            'follow_up_type',
             'surgery_completed_date',
             'lead_status',
             'lead_closed_at',
@@ -4254,7 +4536,19 @@ async function loadMergedAppointments(reqHeaders?: any): Promise<any[]> {
               status: resolvedStatus,
               resolved_status: resolvedStatus,
               follow_up_date: pickNonEmpty(row.follow_up_date, himasRow.follow_up_date),
-              next_follow_up_date: pickNonEmpty(row.next_follow_up_date, himasRow.follow_up_date),
+              follow_up_time: pickNonEmpty(row.follow_up_time, himasRow.follow_up_time),
+              next_follow_up_date: pickNonEmpty(row.next_follow_up_date, himasRow.next_follow_up_date || himasRow.follow_up_date),
+              next_follow_up_time: pickNonEmpty(row.next_follow_up_time, himasRow.next_follow_up_time),
+              last_follow_up_date: pickNonEmpty(row.last_follow_up_date, himasRow.last_follow_up_date),
+              last_follow_up_time: pickNonEmpty(row.last_follow_up_time, himasRow.last_follow_up_time),
+              follow_up_remarks: pickNonEmpty(row.follow_up_remarks, himasRow.follow_up_remarks),
+              follow_up_notes: pickNonEmpty(row.follow_up_notes, himasRow.follow_up_notes),
+              follow_up_conversation_notes: pickNonEmpty(row.follow_up_conversation_notes, himasRow.follow_up_conversation_notes),
+              follow_up_status: pickNonEmpty(row.follow_up_status, himasRow.follow_up_status),
+              follow_up_type: pickNonEmpty(row.follow_up_type, himasRow.follow_up_type),
+              follow_up_completed_at: pickNonEmpty(row.follow_up_completed_at, himasRow.follow_up_completed_at),
+              follow_up_completed_by: pickNonEmpty(row.follow_up_completed_by, himasRow.follow_up_completed_by),
+              follow_up_history: Array.isArray(row.follow_up_history) && row.follow_up_history.length > 0 ? row.follow_up_history : himasRow.follow_up_history,
               surgery_date: pickNonEmpty(himasRow.surgery_date, row.surgery_date),
               surgery_name: pickNonEmpty(himasRow.surgery_name, row.surgery_name),
               surgeon_name: pickNonEmpty(himasRow.surgeon_name, row.surgeon_name),
@@ -4341,6 +4635,7 @@ function mapSupabaseFollowUpRow(row: any): any {
 }
 
 async function syncFollowUpRecordToSupabase(record: any, reqHeaders?: any): Promise<{ error: any | null }> {
+  await ensureAuthenticatedSupabaseServerClient(reqHeaders);
   const { dataClient, adminClient } = resolveSupabaseTargetClients(reqHeaders);
   const client = adminClient || dataClient;
   if (!client || !record) return { error: null };
@@ -4348,7 +4643,7 @@ async function syncFollowUpRecordToSupabase(record: any, reqHeaders?: any): Prom
   try {
     const rawId = String(record.id || '').trim();
     const cleanId = rawId.startsWith('fu-') ? rawId.slice(3) : rawId;
-    const validId = isValidUuid(cleanId) ? cleanId : (isValidUuid(rawId) ? rawId : crypto.randomUUID());
+    let validId = isValidUuid(cleanId) ? cleanId : (isValidUuid(rawId) ? rawId : crypto.randomUUID());
 
     const rawHospId = String(record.hospitalId || '').trim();
     const cleanHospId = rawHospId.startsWith('hosp-') ? rawHospId.slice(5) : rawHospId;
@@ -4357,6 +4652,28 @@ async function syncFollowUpRecordToSupabase(record: any, reqHeaders?: any): Prom
     const rawAptId = String(record.appointmentId || '').trim();
     const cleanAptId = rawAptId.startsWith('apt-') ? rawAptId.slice(4) : rawAptId;
     const validAptId = isValidUuid(cleanAptId) ? cleanAptId : (isValidUuid(rawAptId) ? rawAptId : null);
+
+    // If linked to an appointment, reuse the existing Supabase row ID so we update in-place instead of duplicating
+    if (validAptId) {
+      try {
+        const existingLookup = await client
+          .schema('public')
+          .from('hms_patient_followups')
+          .select('id')
+          .eq('appointment_id', validAptId)
+          .maybeSingle();
+        if (!existingLookup.error && existingLookup.data?.id && isValidUuid(String(existingLookup.data.id))) {
+          validId = String(existingLookup.data.id);
+        }
+      } catch {
+        // proceed with validId
+      }
+    }
+
+    // Stabilize record.id in memory so repeated updates always target the exact same row
+    if (record.id !== validId) {
+      record.id = validId;
+    }
 
     const payload: any = {
       id: validId,
@@ -4390,14 +4707,36 @@ async function syncFollowUpRecordToSupabase(record: any, reqHeaders?: any): Prom
     let res = await client
       .schema('public')
       .from('hms_patient_followups')
-      .upsert(payload, { onConflict: 'id' });
+      .upsert(payload, { onConflict: 'id' })
+      .select('id, created_at, updated_at')
+      .maybeSingle();
 
-    if (res.error && String(res.error.code || '') === '23503') {
-      const stripped = { ...payload, hospital_id: null, appointment_id: null };
+    if (res.error && String(res.error.code || '') === '23505' && validAptId) {
+      // Unique constraint collision on appointment_id — update directly by appointment_id
+      const updatePayload = { ...payload };
+      delete updatePayload.id;
       res = await client
         .schema('public')
         .from('hms_patient_followups')
-        .upsert(stripped, { onConflict: 'id' });
+        .update(updatePayload)
+        .eq('appointment_id', validAptId)
+        .select('id, created_at, updated_at')
+        .maybeSingle();
+    }
+
+    if (res.error && String(res.error.code || '') === '23503') {
+      const errMsg = String(res.error.message || '').toLowerCase();
+      const stripped = errMsg.includes('hospital')
+        ? { ...payload, hospital_id: null }
+        : errMsg.includes('appointment')
+          ? { ...payload, appointment_id: null }
+          : { ...payload, hospital_id: null };
+      res = await client
+        .schema('public')
+        .from('hms_patient_followups')
+        .upsert(stripped, { onConflict: 'id' })
+        .select('id, created_at, updated_at')
+        .maybeSingle();
     }
 
     if (res.error) {
@@ -4408,20 +4747,54 @@ async function syncFollowUpRecordToSupabase(record: any, reqHeaders?: any): Prom
       }
       return { error: res.error };
     }
+    if (res.data) {
+      if (res.data.id) record.id = String(res.data.id);
+      if (res.data.created_at) record.createdAt = String(res.data.created_at);
+      if (res.data.updated_at) record.updatedAt = String(res.data.updated_at);
+    }
     return { error: null };
   } catch (err: any) {
     return { error: err };
   }
 }
 
+function isStageFollowUpStatus(status: unknown): boolean {
+  const clean = String(status || '').trim().toLowerCase();
+  return (
+    clean === 'package proposal' ||
+    clean === 'surgery recommended' ||
+    clean === 'follow-up surgery' ||
+    clean === 'follow up' ||
+    clean === 'follow-up'
+  );
+}
+
+function isClosedOrNonFollowUpStage(status: unknown): boolean {
+  const clean = String(status || '').trim().toLowerCase();
+  return (
+    clean === 'surgery scheduled' ||
+    clean === 'surgery completed' ||
+    clean === 'surgery cancelled' ||
+    clean === 'medication done' ||
+    clean === 'cancelled' ||
+    clean === 'not arrived'
+  );
+}
+
 function buildFollowUpRecordFromAppointment(apt: any): any | null {
   if (!apt || !apt.id) return null;
   const statusClean = String(apt.status || '').trim();
   const isCompleted = apt.followUpStatus === 'completed';
+  const isLeadClosed = String(apt.leadStatus || '').trim() === 'Closed' || statusClean === 'Surgery Completed';
+  const inFollowUpStage = isStageFollowUpStatus(statusClean);
   const rawDate = String(
     apt.nextFollowUpDate ||
       apt.followUpDate ||
-      (statusClean === 'Follow Up' || statusClean === 'Follow-Up' ? apt.appointmentDate : '') ||
+      (inFollowUpStage && !isLeadClosed
+        ? (apt.packageUpdatedAt ? String(apt.packageUpdatedAt).slice(0, 10) : '') ||
+          apt.appointmentDate ||
+          getLocalIsoDate()
+        : '') ||
       (isCompleted ? apt.lastFollowUpDate || (apt.followUpCompletedAt ? String(apt.followUpCompletedAt).slice(0, 10) : '') : '')
   )
     .trim()
@@ -4528,6 +4901,7 @@ function buildFollowUpRecordFromAppointment(apt: any): any | null {
 }
 
 async function loadMergedFollowUps(reqHeaders?: any): Promise<any[]> {
+  await ensureAuthenticatedSupabaseServerClient(reqHeaders);
   if (!Array.isArray((db as any).followUps)) {
     (db as any).followUps = [];
   }
@@ -4601,12 +4975,44 @@ async function loadMergedFollowUps(reqHeaders?: any): Promise<any[]> {
 
   // Ensure existing appointment-linked follow-ups are represented without creating duplicates
   const allApts = Array.isArray(db.appointments) ? (db.appointments as any[]) : [];
+  const aptById = new Map<string, any>();
   for (const apt of allApts) {
     if (!apt?.id) continue;
-    if (byAptId.has(String(apt.id).trim())) continue;
+    const aptIdStr = String(apt.id).trim();
+    aptById.set(aptIdStr, apt);
+    if (byAptId.has(aptIdStr)) continue;
     const derived = buildFollowUpRecordFromAppointment(apt);
     if (derived) {
       registerRecord(derived, false);
+    }
+  }
+
+  // Reconcile appointment-linked follow-ups with live appointment stages so outdated sections never appear
+  for (let i = 0; i < merged.length; i++) {
+    const rec = merged[i];
+    const aptKey = rec.appointmentId ? String(rec.appointmentId).trim() : '';
+    if (!aptKey) continue;
+    const linkedApt = aptById.get(aptKey);
+    if (!linkedApt) continue;
+
+    const stageStatus = String(linkedApt.status || '').trim();
+    const isLeadClosed = String(linkedApt.leadStatus || '').trim() === 'Closed' || stageStatus === 'Surgery Completed';
+    const isAptFollowUpCompleted = linkedApt.followUpStatus === 'completed';
+
+    if ((isClosedOrNonFollowUpStage(stageStatus) || isLeadClosed || isAptFollowUpCompleted) && rec.status !== 'Follow-up Done') {
+      merged[i] = {
+        ...rec,
+        ...(isStageFollowUpStatus(stageStatus) ? { followUpType: normalizeFollowUpTypeValue(undefined, stageStatus) } : {}),
+        status: 'Follow-up Done',
+        completedAt: rec.completedAt || linkedApt.followUpCompletedAt || linkedApt.leadClosedAt || rec.updatedAt || new Date().toISOString(),
+        completedDate: rec.completedDate || String(linkedApt.followUpCompletedAt || linkedApt.leadClosedAt || rec.updatedAt || getLocalIsoDate()).slice(0, 10),
+        completedBy: rec.completedBy || linkedApt.followUpCompletedBy || linkedApt.leadClosedBy || rec.updatedBy || 'Staff',
+      };
+    } else if (isStageFollowUpStatus(stageStatus) && !isLeadClosed) {
+      const expectedType = normalizeFollowUpTypeValue(undefined, stageStatus);
+      if (rec.followUpType !== expectedType) {
+        merged[i] = { ...rec, followUpType: expectedType };
+      }
     }
   }
 
@@ -4646,8 +5052,13 @@ function normalizeServerPatientNoteMobile(val: unknown): string {
 
 function matchesServerPatientNoteTarget(
   note: any,
-  target: { patientId?: string; caseNumber?: string; patientRecordId?: string; patientMobile?: string }
+  target: { patientId?: string; caseNumber?: string; patientRecordId?: string; patientMobile?: string; appointmentId?: string }
 ): boolean {
+  const tApt = normalizeServerPatientNoteKey(target.appointmentId);
+  const nApt = normalizeServerPatientNoteKey(note.appointmentId);
+  if (tApt && nApt && tApt === nApt) {
+    return true;
+  }
   const targetIds = new Set(
     [normalizeServerPatientNoteKey(target.patientId), normalizeServerPatientNoteKey(target.caseNumber)].filter(Boolean)
   );
@@ -4685,6 +5096,7 @@ function mapSupabasePatientNoteRow(row: any) {
     patientId: String(row.patient_id ?? row.patientId ?? ''),
     caseNumber: String(row.case_number ?? row.caseNumber ?? ''),
     patientRecordId: String(row.patient_record_id ?? row.patientRecordId ?? ''),
+    appointmentId: String(row.appointment_id ?? row.appointmentId ?? ''),
     patientName: String(row.patient_name ?? row.patientName ?? ''),
     patientMobile: String(row.patient_mobile ?? row.patientMobile ?? ''),
     hospitalId: String(row.hospital_id ?? row.hospitalId ?? ''),
@@ -4696,7 +5108,11 @@ function mapSupabasePatientNoteRow(row: any) {
   };
 }
 
-async function syncPatientNoteToSupabase(record: any, reqHeaders?: any): Promise<{ error: any | null }> {
+async function syncPatientNoteToSupabase(
+  record: any,
+  reqHeaders?: any
+): Promise<{ error: any | null; savedRow?: any }> {
+  await ensureAuthenticatedSupabaseServerClient(reqHeaders);
   const { dataClient, adminClient } = resolveSupabaseTargetClients(reqHeaders);
   const client = adminClient || dataClient;
   if (!client || !record) return { error: null };
@@ -4708,7 +5124,12 @@ async function syncPatientNoteToSupabase(record: any, reqHeaders?: any): Promise
     const cleanHospId = rawHospId.startsWith('hosp-') ? rawHospId.slice(5) : rawHospId;
     const validHospId = isValidUuid(cleanHospId) ? cleanHospId : (isValidUuid(rawHospId) ? rawHospId : null);
 
-    const payload: any = {
+    const rawAptId = String(record.appointmentId || '').trim();
+    const cleanAptId = rawAptId.startsWith('apt-') ? rawAptId.slice(4) : rawAptId;
+    const validAptId = isValidUuid(cleanAptId) ? cleanAptId : (isValidUuid(rawAptId) ? rawAptId : null);
+
+    // Omit created_at so PostgreSQL DEFAULT now() assigns the authoritative database timestamp
+    const basePayload: any = {
       id: validId,
       patient_id: String(record.patientId || record.caseNumber || record.patientRecordId || ''),
       case_number: String(record.caseNumber || ''),
@@ -4717,22 +5138,46 @@ async function syncPatientNoteToSupabase(record: any, reqHeaders?: any): Promise
       patient_mobile: String(record.patientMobile || ''),
       hospital_id: validHospId,
       note: String(record.note || ''),
-      created_at: record.createdAt || new Date().toISOString(),
       created_by_user_id: String(record.createdByUserId || ''),
       created_by_name: String(record.createdByName || 'Staff'),
       created_by_role: String(record.createdByRole || ''),
     };
+    const payload = validAptId ? { ...basePayload, appointment_id: validAptId } : basePayload;
 
     let res = await client
       .schema('public')
       .from('hms_patient_notes')
-      .insert(payload);
+      .insert(payload)
+      .select('*')
+      .maybeSingle();
 
-    if (res.error && String(res.error.code || '') === '23503') {
+    // Graceful fallback if appointment_id column has not been migrated yet
+    if (
+      res.error &&
+      validAptId &&
+      (String(res.error.code || '') === '42703' ||
+        String(res.error.code || '') === 'PGRST204' ||
+        /appointment_id/i.test(String(res.error.message || '')))
+    ) {
       res = await client
         .schema('public')
         .from('hms_patient_notes')
-        .insert({ ...payload, hospital_id: null });
+        .insert(basePayload)
+        .select('*')
+        .maybeSingle();
+    }
+
+    if (res.error && String(res.error.code || '') === '23503') {
+      const errMsg = String(res.error.message || '').toLowerCase();
+      const retryPayload = errMsg.includes('appointment')
+        ? { ...basePayload }
+        : { ...basePayload, hospital_id: null };
+      res = await client
+        .schema('public')
+        .from('hms_patient_notes')
+        .insert(retryPayload)
+        .select('*')
+        .maybeSingle();
     }
 
     if (res.error) {
@@ -4743,13 +5188,22 @@ async function syncPatientNoteToSupabase(record: any, reqHeaders?: any): Promise
       }
       return { error: res.error };
     }
-    return { error: null };
+
+    const mapped = res.data ? mapSupabasePatientNoteRow(res.data) : undefined;
+    if (mapped) {
+      record.id = mapped.id || validId;
+      if (mapped.createdAt) {
+        record.createdAt = mapped.createdAt;
+      }
+    }
+    return { error: null, savedRow: mapped };
   } catch (err: any) {
     return { error: err };
   }
 }
 
 async function loadMergedPatientNotes(reqHeaders?: any): Promise<any[]> {
+  await ensureAuthenticatedSupabaseServerClient(reqHeaders);
   if (!Array.isArray((db as any).patientNotes)) {
     (db as any).patientNotes = [];
   }
@@ -4773,7 +5227,12 @@ async function loadMergedPatientNotes(reqHeaders?: any): Promise<any[]> {
         for (const row of res.data) {
           const mapped = mapSupabasePatientNoteRow(row);
           if (mapped.id) {
-            byId.set(mapped.id, mapped);
+            const existing = byId.get(mapped.id);
+            byId.set(mapped.id, {
+              ...(existing || {}),
+              ...mapped,
+              appointmentId: mapped.appointmentId || existing?.appointmentId || '',
+            });
           }
         }
       }
@@ -4787,18 +5246,97 @@ async function loadMergedPatientNotes(reqHeaders?: any): Promise<any[]> {
   return merged;
 }
 
+async function createAndSyncPatientNoteRecord(params: {
+  user: StoredUser;
+  noteText: string;
+  patientId: string;
+  caseNumber?: string;
+  patientRecordId?: string;
+  appointmentId?: string;
+  patientName: string;
+  patientMobile?: string;
+  hospitalId?: string;
+  reqHeaders?: any;
+}): Promise<{ note: any; deduplicated: boolean; error: any | null }> {
+  const cleanNote = String(params.noteText || '').trim();
+  const notesList = Array.isArray((db as any).patientNotes)
+    ? ((db as any).patientNotes as any[])
+    : ((db as any).patientNotes = []);
+
+  const targetMatch = {
+    patientId: params.patientId,
+    caseNumber: params.caseNumber || '',
+    patientRecordId: params.patientRecordId || '',
+    patientMobile: params.patientMobile || '',
+    appointmentId: params.appointmentId || '',
+  };
+
+  // Prevent accidental duplicate note rows from rapid double-submits (same user, same patient, identical text within 5s)
+  const nowMs = Date.now();
+  const recentDuplicate = notesList.find((existing) => {
+    if (!existing) return false;
+    if (String(existing.createdByUserId || '') !== String(params.user.id || '')) return false;
+    if (String(existing.note || '').trim() !== cleanNote) return false;
+    if (!matchesServerPatientNoteTarget(existing, targetMatch)) return false;
+    const existingMs = existing.createdAt ? new Date(existing.createdAt).getTime() : 0;
+    return !Number.isNaN(existingMs) && Math.abs(nowMs - existingMs) <= 5000;
+  });
+
+  if (recentDuplicate) {
+    return { note: recentDuplicate, deduplicated: true, error: null };
+  }
+
+  const createdNote: any = {
+    id: crypto.randomUUID(),
+    patientId: String(params.patientId || params.caseNumber || params.patientRecordId || '').trim(),
+    caseNumber: String(params.caseNumber || '').trim(),
+    patientRecordId: String(params.patientRecordId || '').trim(),
+    appointmentId: String(params.appointmentId || '').trim(),
+    patientName: String(params.patientName || 'Patient').trim(),
+    patientMobile: String(params.patientMobile || '').trim(),
+    hospitalId: String(params.hospitalId || '').trim(),
+    note: cleanNote,
+    createdAt: new Date().toISOString(),
+    createdByUserId: params.user.id,
+    createdByName: params.user.name,
+    createdByRole: params.user.role,
+  };
+
+  const syncRes = await syncPatientNoteToSupabase(createdNote, params.reqHeaders);
+  if (syncRes.error) {
+    return { note: null, deduplicated: false, error: syncRes.error };
+  }
+
+  // Ensure DB-returned timestamp is retained
+  if (syncRes.savedRow?.createdAt) {
+    createdNote.createdAt = syncRes.savedRow.createdAt;
+  }
+
+  notesList.unshift(createdNote);
+  return { note: createdNote, deduplicated: false, error: null };
+}
+
 function canUserAccessPatientNoteTarget(
   user: StoredUser,
-  target: { patientId?: string; caseNumber?: string; patientRecordId?: string; patientMobile?: string }
+  target: { patientId?: string; caseNumber?: string; patientRecordId?: string; patientMobile?: string; appointmentId?: string }
 ): { allowed: boolean; exists: boolean; matchedPat: any | null; matchedApts: any[] } {
   const allPats = Array.isArray(db.patients) ? (db.patients as any[]) : [];
   const allApts = Array.isArray(db.appointments) ? (db.appointments as any[]) : [];
 
+  const targetAptId = String(target.appointmentId || '').trim();
+  const directApt = targetAptId
+    ? allApts.find((a) => String(a.id || '').trim() === targetAptId) || null
+    : null;
+
   const targetIds = new Set(
-    [normalizeServerPatientNoteKey(target.patientId), normalizeServerPatientNoteKey(target.caseNumber)].filter(Boolean)
+    [
+      normalizeServerPatientNoteKey(target.patientId),
+      normalizeServerPatientNoteKey(target.caseNumber),
+      normalizeServerPatientNoteKey(directApt?.patientId),
+    ].filter(Boolean)
   );
   const tRec = normalizeServerPatientNoteKey(target.patientRecordId);
-  const tMob = normalizeServerPatientNoteMobile(target.patientMobile);
+  const tMob = normalizeServerPatientNoteMobile(target.patientMobile || directApt?.patientMobile);
 
   const matchedPats = allPats.filter((p) => {
     if (tRec && normalizeServerPatientNoteKey(p.id) === tRec) return true;
@@ -4819,9 +5357,10 @@ function canUserAccessPatientNoteTarget(
     if (matchedPat.patientId) patIds.add(normalizeServerPatientNoteKey(matchedPat.patientId));
     if (matchedPat.caseNumber) patIds.add(normalizeServerPatientNoteKey(matchedPat.caseNumber));
   }
-  const patMob = normalizeServerPatientNoteMobile(matchedPat?.mobile || target.patientMobile);
+  const patMob = normalizeServerPatientNoteMobile(matchedPat?.mobile || target.patientMobile || directApt?.patientMobile);
 
   const matchedApts = allApts.filter((a) => {
+    if (targetAptId && String(a.id || '').trim() === targetAptId) return true;
     if (patIds.has(normalizeServerPatientNoteKey(a.patientId))) return true;
     const aMob = normalizeServerPatientNoteMobile(a.patientMobile);
     return Boolean(patMob && aMob && patMob.length >= 10 && patMob === aMob);
@@ -4854,7 +5393,15 @@ async function upsertAppointmentDerivedFollowUp(
   const aptId = String(apt?.id || '').trim();
   if (!aptId) return null;
 
-  const existingIdx = list.findIndex((f) => String(f.appointmentId || '').trim() === aptId);
+  const matchingIndices: number[] = [];
+  for (let i = 0; i < list.length; i++) {
+    if (String(list[i]?.appointmentId || '').trim() === aptId) {
+      matchingIndices.push(i);
+    }
+  }
+  const existingIdx =
+    matchingIndices.find((i) => list[i]?.status !== 'Follow-up Done') ??
+    (matchingIndices.length > 0 ? matchingIndices[0] : -1);
   const now = new Date().toISOString();
   const actorName = String(actor?.name || 'Staff').trim();
   const derived = buildFollowUpRecordFromAppointment(apt);
@@ -4888,15 +5435,19 @@ async function upsertAppointmentDerivedFollowUp(
       });
     }
 
+    const resolvedTypeForApt = isStageFollowUpStatus(apt.status)
+      ? normalizeFollowUpTypeValue(undefined, apt.status)
+      : apt.followUpType
+        ? normalizeFollowUpTypeValue(apt.followUpType, apt.status)
+        : existing.followUpType || normalizeFollowUpTypeValue(undefined, apt.status);
+
     const updated = {
       ...existing,
       patientId: String(apt.patientId || existing.patientId),
       patientName: String(apt.patientName || existing.patientName),
       patientMobile: String(apt.patientMobile || existing.patientMobile),
       hospitalId: String(apt.hospitalId || existing.hospitalId),
-      followUpType: apt.followUpType
-        ? normalizeFollowUpTypeValue(apt.followUpType, apt.status)
-        : existing.followUpType || normalizeFollowUpTypeValue(undefined, apt.status),
+      followUpType: resolvedTypeForApt,
       scheduledDate: nextDate,
       scheduledTime: nextTime,
       status: nextStatus,
@@ -4925,6 +5476,22 @@ async function upsertAppointmentDerivedFollowUp(
 
     list[existingIdx] = updated;
     await syncFollowUpRecordToSupabase(updated, reqHeaders);
+
+    // Close any stray duplicate active rows for the same appointmentId so a patient never appears in two stages
+    for (const otherIdx of matchingIndices) {
+      if (otherIdx === existingIdx) continue;
+      const other = list[otherIdx];
+      if (other && other.status !== 'Follow-up Done') {
+        other.status = 'Follow-up Done';
+        other.completedAt = now;
+        other.completedDate = getLocalIsoDate();
+        other.completedTime = formatLocalTimeHHMM();
+        other.completedBy = actorName;
+        other.updatedAt = now;
+        other.updatedBy = actorName;
+        await syncFollowUpRecordToSupabase(other, reqHeaders);
+      }
+    }
     return updated;
   }
 
@@ -4944,13 +5511,21 @@ function canUserAccessFollowUpRecord(user: StoredUser, record: any): boolean {
     return Boolean(user.hospitalId && record.hospitalId === user.hospitalId);
   }
   if (user.role === 'sales') {
-    if (record.createdByUserId && record.createdByUserId === user.id) return true;
-    if (record.assignedStaffId && record.assignedStaffId === user.id) return true;
     if (record.appointmentId) {
       const linkedApt = (db.appointments as any[]).find((a) => a.id === record.appointmentId);
-      if (linkedApt && isAppointmentOwnedBySalesUser(linkedApt, user)) return true;
+      if (linkedApt) {
+        return isAppointmentOwnedBySalesUser(linkedApt, user);
+      }
     }
-    return false;
+    if (record.createdByUserId && record.createdByUserId === user.id) return true;
+    if (record.assignedStaffId && record.assignedStaffId === user.id) return true;
+    const normMob = String(record.patientMobile || '').replace(/\D/g, '').slice(-10);
+    return (db.appointments as any[]).some(
+      (a) =>
+        isAppointmentOwnedBySalesUser(a, user) &&
+        ((record.patientId && a.patientId === record.patientId) ||
+          (normMob && String(a.patientMobile || '').replace(/\D/g, '').slice(-10) === normMob))
+    );
   }
   return false;
 }
@@ -5693,7 +6268,17 @@ app.get('/api/hospitals/:id/treatments', requireAuth, async (req: AuthenticatedR
   const treatments = Array.isArray(hospital.treatments)
     ? hospital.treatments
         .filter((t: any) => Boolean(t && String(t.name || '').trim()) && (!t.hospitalId || t.hospitalId === id))
-        .map((t: any) => ({ ...t, hospitalId: id }))
+        .map((t: any) => {
+          const surgeryCost = getServerTreatmentSurgeryCost(t) ?? 0;
+          return {
+            ...t,
+            hospitalId: id,
+            surgeryCost,
+            price: surgeryCost,
+            minPrice: t.minPrice && t.minPrice > 0 ? t.minPrice : surgeryCost,
+            maxPrice: t.maxPrice && t.maxPrice > 0 ? t.maxPrice : surgeryCost,
+          };
+        })
     : [];
   res.setHeader('Cache-Control', 'no-store');
   res.json(treatments);
@@ -5710,39 +6295,37 @@ app.post('/api/hospitals/:id/treatments', requireAuth, requireRoles(['admin', 'h
   if (hospIndex === -1) return res.status(404).json({ error: 'Hospital not found' });
 
   const name = String(req.body.name || '').trim();
-  const department = String(req.body.department || '').trim();
+  const department = String(req.body.department || 'General Surgery').trim() || 'General Surgery';
   const description = String(req.body.description || '').trim();
-  const priceRaw = req.body.price;
-  const minPriceRaw = req.body.minPrice;
-  const maxPriceRaw = req.body.maxPrice;
+  const rawCostInput =
+    req.body.surgeryCost !== undefined
+      ? req.body.surgeryCost
+      : req.body.surgery_cost !== undefined
+        ? req.body.surgery_cost
+        : req.body.price !== undefined
+          ? req.body.price
+          : req.body.minPrice;
 
   if (!name) return res.status(400).json({ error: 'Treatment name is required.' });
-  if (!department) return res.status(400).json({ error: 'Department is required.' });
+
+  const parsedCost = parsePositiveSurgeryCost(rawCostInput);
+  if (!parsedCost.valid || parsedCost.value === null) {
+    return res.status(400).json({ error: parsedCost.error || 'Surgery Cost (₹) must be a valid positive numeric amount.' });
+  }
+  const surgeryCost = parsedCost.value;
 
   const treatments = Array.isArray(db.hospitals[hospIndex].treatments)
     ? db.hospitals[hospIndex].treatments!
     : [];
 
   const duplicate = treatments.some(
-    t => t.name.toLowerCase() === name.toLowerCase() && t.department.toLowerCase() === department.toLowerCase()
+    t =>
+      t.name.toLowerCase() === name.toLowerCase() &&
+      String(t.department || 'General Surgery').toLowerCase() === department.toLowerCase()
   );
   if (duplicate) {
     return res.status(409).json({ error: `Treatment "${name}" under department "${department}" already exists for this hospital.` });
   }
-
-  const parsedPrice = parseCurrencyField(priceRaw);
-  const parsedMin = minPriceRaw !== undefined && minPriceRaw !== '' ? parseCurrencyField(minPriceRaw) : { valid: true, value: null };
-  const parsedMax = maxPriceRaw !== undefined && maxPriceRaw !== '' ? parseCurrencyField(maxPriceRaw) : { valid: true, value: null };
-  if (!parsedPrice.valid || !parsedMin.valid || !parsedMax.valid) {
-    return res.status(400).json({ error: 'Treatment surgery price values must be valid non-negative numbers.' });
-  }
-
-  const resolvedMin = parsedMin.value ?? parsedPrice.value ?? 0;
-  const resolvedMax = parsedMax.value ?? (resolvedMin > 0 ? resolvedMin : parsedPrice.value ?? 0);
-  if (resolvedMax > 0 && resolvedMin > resolvedMax) {
-    return res.status(400).json({ error: 'Maximum surgery price cannot be less than minimum surgery price.' });
-  }
-  const resolvedBasePrice = resolvedMin > 0 ? resolvedMin : (parsedPrice.value ?? resolvedMax ?? 0);
 
   const newTreatment = {
     id: crypto.randomUUID(),
@@ -5750,14 +6333,21 @@ app.post('/api/hospitals/:id/treatments', requireAuth, requireRoles(['admin', 'h
     name,
     department,
     description,
-    price: resolvedBasePrice,
-    minPrice: resolvedMin,
-    maxPrice: resolvedMax,
+    surgeryCost,
+    price: surgeryCost,
+    minPrice: surgeryCost,
+    maxPrice: surgeryCost,
   };
+
+  const syncRes = await syncTreatmentToSupabase(newTreatment, req.headers);
+  if (syncRes.error) {
+    const errMsg = String(syncRes.error.message || syncRes.error);
+    console.error('Failed to save treatment to Supabase:', errMsg);
+    return res.status(500).json({ error: `Unable to save treatment to database: ${errMsg}` });
+  }
 
   treatments.push(newTreatment);
   db.hospitals[hospIndex].treatments = treatments;
-  await syncTreatmentToSupabase(newTreatment, req.headers);
   saveDb();
   res.json(newTreatment);
 });
@@ -5779,50 +6369,63 @@ app.put('/api/hospitals/:hospitalId/treatments/:treatmentId', requireAuth, requi
   if (trtIndex === -1) return res.status(404).json({ error: 'Treatment not found' });
 
   const existingTrt: any = treatments[trtIndex];
-  const name = req.body.name !== undefined ? String(req.body.name).trim() : existingTrt.name;
-  const department = req.body.department !== undefined ? String(req.body.department).trim() : existingTrt.department;
-  const description = req.body.description !== undefined ? String(req.body.description).trim() : existingTrt.description;
-  const priceRaw = req.body.price !== undefined ? req.body.price : existingTrt.price;
-  const minPriceRaw = req.body.minPrice !== undefined ? req.body.minPrice : existingTrt.minPrice;
-  const maxPriceRaw = req.body.maxPrice !== undefined ? req.body.maxPrice : existingTrt.maxPrice;
+  const name = req.body.name !== undefined ? String(req.body.name).trim() : String(existingTrt.name || '').trim();
+  const department =
+    req.body.department !== undefined
+      ? String(req.body.department).trim() || 'General Surgery'
+      : String(existingTrt.department || 'General Surgery').trim() || 'General Surgery';
+  const description = req.body.description !== undefined ? String(req.body.description).trim() : String(existingTrt.description || '').trim();
+  const rawCostInput =
+    req.body.surgeryCost !== undefined
+      ? req.body.surgeryCost
+      : req.body.surgery_cost !== undefined
+        ? req.body.surgery_cost
+        : req.body.price !== undefined
+          ? req.body.price
+          : req.body.minPrice !== undefined
+            ? req.body.minPrice
+            : getServerTreatmentSurgeryCost(existingTrt);
 
   if (!name) return res.status(400).json({ error: 'Treatment name is required.' });
-  if (!department) return res.status(400).json({ error: 'Department is required.' });
+
+  const parsedCost = parsePositiveSurgeryCost(rawCostInput);
+  if (!parsedCost.valid || parsedCost.value === null) {
+    return res.status(400).json({ error: parsedCost.error || 'Surgery Cost (₹) must be a valid positive numeric amount.' });
+  }
+  const surgeryCost = parsedCost.value;
 
   const duplicate = treatments.some(
-    t => t.id !== treatmentId && t.name.toLowerCase() === name.toLowerCase() && t.department.toLowerCase() === department.toLowerCase()
+    t =>
+      t.id !== treatmentId &&
+      t.name.toLowerCase() === name.toLowerCase() &&
+      String(t.department || 'General Surgery').toLowerCase() === department.toLowerCase()
   );
   if (duplicate) {
     return res.status(409).json({ error: `Treatment "${name}" under department "${department}" already exists for this hospital.` });
   }
 
-  const parsedPrice = parseCurrencyField(priceRaw);
-  const parsedMin = minPriceRaw !== undefined && minPriceRaw !== '' ? parseCurrencyField(minPriceRaw) : { valid: true, value: null };
-  const parsedMax = maxPriceRaw !== undefined && maxPriceRaw !== '' ? parseCurrencyField(maxPriceRaw) : { valid: true, value: null };
-  if (!parsedPrice.valid || !parsedMin.valid || !parsedMax.valid) {
-    return res.status(400).json({ error: 'Treatment surgery price values must be valid non-negative numbers.' });
-  }
-
-  const resolvedMin = parsedMin.value ?? parsedPrice.value ?? 0;
-  const resolvedMax = parsedMax.value ?? (resolvedMin > 0 ? resolvedMin : parsedPrice.value ?? 0);
-  if (resolvedMax > 0 && resolvedMin > resolvedMax) {
-    return res.status(400).json({ error: 'Maximum surgery price cannot be less than minimum surgery price.' });
-  }
-  const resolvedBasePrice = resolvedMin > 0 ? resolvedMin : (parsedPrice.value ?? resolvedMax ?? 0);
-
   const updatedTreatment = {
     ...existingTrt,
+    id: existingTrt.id,
+    hospitalId,
     name,
     department,
     description,
-    price: resolvedBasePrice,
-    minPrice: resolvedMin,
-    maxPrice: resolvedMax,
+    surgeryCost,
+    price: surgeryCost,
+    minPrice: surgeryCost,
+    maxPrice: surgeryCost,
   };
+
+  const syncRes = await syncTreatmentToSupabase(updatedTreatment, req.headers);
+  if (syncRes.error) {
+    const errMsg = String(syncRes.error.message || syncRes.error);
+    console.error('Failed to update treatment in Supabase:', errMsg);
+    return res.status(500).json({ error: `Unable to update treatment in database: ${errMsg}` });
+  }
 
   treatments[trtIndex] = updatedTreatment;
   db.hospitals[hospIndex].treatments = treatments;
-  await syncTreatmentToSupabase(updatedTreatment, req.headers);
   saveDb();
   res.json(updatedTreatment);
 });
@@ -5837,11 +6440,17 @@ app.delete('/api/hospitals/:hospitalId/treatments/:treatmentId', requireAuth, re
   const hospIndex = db.hospitals.findIndex(h => h.id === hospitalId);
   if (hospIndex === -1) return res.status(404).json({ error: 'Hospital not found' });
 
+  const delRes = await deleteTreatmentFromSupabase(treatmentId, hospitalId, req.headers);
+  if (delRes.error) {
+    const errMsg = String(delRes.error.message || delRes.error);
+    console.error('Failed to delete treatment from Supabase:', errMsg);
+    return res.status(500).json({ error: `Unable to remove treatment from database: ${errMsg}` });
+  }
+
   const treatments = Array.isArray(db.hospitals[hospIndex].treatments)
     ? db.hospitals[hospIndex].treatments!
     : [];
   db.hospitals[hospIndex].treatments = treatments.filter(t => t.id !== treatmentId);
-  await deleteTreatmentFromSupabase(treatmentId, req.headers);
   saveDb();
   res.json({ success: true });
 });
@@ -6478,7 +7087,10 @@ app.post('/api/patients/direct-register', requireAuth, requireRoles(['admin', 'h
   const matchedDoc = db.doctors.find(
     d => d.name === cleanDoctor && (!hospitalId || d.hospitalId === hospitalId)
   );
-  const nextDepartment = matchedDoc ? matchedDoc.department : (existingApt?.department || cleanCondition || 'General OPD');
+  const targetHospitalForReg = db.hospitals.find(h => h.id === hospitalId);
+  const matchedTreatmentForReg = resolveServerHospitalTreatmentMatch(targetHospitalForReg, cleanCondition);
+  const resolvedTreatmentSurgeryCost = matchedTreatmentForReg?.surgeryCost ?? null;
+  const nextDepartment = matchedDoc ? matchedDoc.department : (existingApt?.department || matchedTreatmentForReg?.treatment?.department || cleanCondition || 'General OPD');
 
   let patient: any;
   if (existingPatient) {
@@ -6496,6 +7108,7 @@ app.post('/api/patients/direct-register', requireAuth, requireRoles(['admin', 'h
       age: cleanAge,
       gender: cleanGender,
       condition: cleanCondition || existingPatient.condition,
+      ...(resolvedTreatmentSurgeryCost !== null ? { treatmentSurgeryCost: resolvedTreatmentSurgeryCost } : {}),
       medicalHistory: existingPatient.medicalHistory || cleanCondition,
       occupation: cleanOccupation || existingPatient.occupation,
       assignedDoctor: cleanDoctor,
@@ -6524,6 +7137,7 @@ app.post('/api/patients/direct-register', requireAuth, requireRoles(['admin', 'h
       bloodGroup: 'O+',
       medicalHistory: cleanCondition,
       condition: cleanCondition,
+      ...(resolvedTreatmentSurgeryCost !== null ? { treatmentSurgeryCost: resolvedTreatmentSurgeryCost } : {}),
       occupation: cleanOccupation,
       assignedDoctor: cleanDoctor,
       howDidYouHearAboutUs: cleanSource,
@@ -6598,6 +7212,12 @@ app.post('/api/patients/direct-register', requireAuth, requireRoles(['admin', 'h
         resolveServerBookingDate(existingApt, patient) ||
         todayIso,
       chiefComplaint: cleanCondition,
+      ...(resolvedTreatmentSurgeryCost !== null
+        ? {
+            treatmentSurgeryCost: resolvedTreatmentSurgeryCost,
+            surgeryBudget: existingApt.surgeryBudget ?? resolvedTreatmentSurgeryCost,
+          }
+        : {}),
       occupation: cleanOccupation,
       hasInsurance: cleanInsurance,
       insuranceCompany: cleanInsuranceCompany,
@@ -6630,6 +7250,12 @@ app.post('/api/patients/direct-register', requireAuth, requireRoles(['admin', 'h
       originalBookedBy: creatorName,
       bookingDate: todayIso,
       chiefComplaint: cleanCondition,
+      ...(resolvedTreatmentSurgeryCost !== null
+        ? {
+            treatmentSurgeryCost: resolvedTreatmentSurgeryCost,
+            surgeryBudget: resolvedTreatmentSurgeryCost,
+          }
+        : {}),
       occupation: cleanOccupation,
       hasInsurance: cleanInsurance,
       insuranceCompany: cleanInsuranceCompany,
@@ -6900,6 +7526,9 @@ app.post('/api/appointments', requireAuth, async (req: AuthenticatedRequest, res
         ? 'Acquire OPD Team'
         : getBookedByRoleLabelForUserRole(user.role);
 
+  const matchedBookingTreatment = resolveServerHospitalTreatmentMatch(targetHospital, cleanComplaint);
+  const resolvedBookingTreatmentCost = matchedBookingTreatment?.surgeryCost ?? null;
+
   const newApt = {
     id: crypto.randomUUID(),
     hospitalId: cleanHospitalId,
@@ -6939,7 +7568,8 @@ app.post('/api/appointments', requireAuth, async (req: AuthenticatedRequest, res
     surgeryDate: req.body.surgeryDate || '',
     surgeryName: req.body.surgeryName || '',
     surgeonName: req.body.surgeonName || '',
-    surgeryBudget: parsedBudget.value ?? null,
+    surgeryBudget: parsedBudget.value ?? resolvedBookingTreatmentCost ?? null,
+    ...(resolvedBookingTreatmentCost !== null ? { treatmentSurgeryCost: resolvedBookingTreatmentCost } : {}),
     finalSurgeryAmount: parsedFinal.value ?? null,
     bookedBy: bookingCreator,
     bookedByUserId: user.id,
@@ -7309,10 +7939,13 @@ app.put('/api/appointments/:id/register-arrival', requireAuth, requireRoles(['ad
       ? String(sourceDetails).trim()
       : String(current.sourceDetails || '').trim();
 
-  // Sync department if assigned doctor was updated
+  // Sync department & hospital-specific surgery cost for selected treatment
   const matchedDoc = db.doctors.find(
     d => d.name === cleanDoctor && (!current.hospitalId || d.hospitalId === current.hospitalId)
   );
+  const targetHospitalForArrival = db.hospitals.find(h => h.id === current.hospitalId);
+  const matchedArrivalTreatment = resolveServerHospitalTreatmentMatch(targetHospitalForArrival, cleanCondition);
+  const resolvedArrivalTreatmentCost = matchedArrivalTreatment?.surgeryCost ?? null;
   const nextDepartment = matchedDoc ? matchedDoc.department : current.department;
 
   const cleanName = String(
@@ -7380,6 +8013,7 @@ app.put('/api/appointments/:id/register-arrival', requireAuth, requireRoles(['ad
       gender: cleanGender,
       mobile: cleanMobile || existingPat.mobile,
       condition: cleanCondition,
+      ...(resolvedArrivalTreatmentCost !== null ? { treatmentSurgeryCost: resolvedArrivalTreatmentCost } : {}),
       medicalHistory: existingPat.medicalHistory || cleanCondition,
       occupation: cleanOccupation,
       assignedDoctor: cleanDoctor,
@@ -7408,6 +8042,7 @@ app.put('/api/appointments/:id/register-arrival', requireAuth, requireRoles(['ad
       bloodGroup: '',
       medicalHistory: cleanCondition,
       condition: cleanCondition,
+      ...(resolvedArrivalTreatmentCost !== null ? { treatmentSurgeryCost: resolvedArrivalTreatmentCost } : {}),
       occupation: cleanOccupation,
       assignedDoctor: cleanDoctor,
       howDidYouHearAboutUs: cleanSource,
@@ -7473,6 +8108,12 @@ app.put('/api/appointments/:id/register-arrival', requireAuth, requireRoles(['ad
     gender: cleanGender,
     department: nextDepartment,
     chiefComplaint: cleanCondition,
+    ...(resolvedArrivalTreatmentCost !== null
+      ? {
+          treatmentSurgeryCost: resolvedArrivalTreatmentCost,
+          surgeryBudget: current.surgeryBudget ?? resolvedArrivalTreatmentCost,
+        }
+      : {}),
     doctorName: cleanDoctor,
     bookingSource: cleanSource,
     sourceDetails: cleanSourceDetails,
@@ -8598,52 +9239,87 @@ app.put('/api/appointments/:id', requireAuth, async (req: AuthenticatedRequest, 
   if (latestFollowUpEntry) {
     await syncSalesFollowUpToSupabase(db.appointments[aptIndex], latestFollowUpEntry, req.headers);
   }
-  if (newStatus === 'Follow Up' || followUpHistoryPatch.followUpDate) {
+  if (isStageFollowUpStatus(newStatus) || followUpHistoryPatch.followUpDate) {
+    const stageAction =
+      newStatus !== current.status || newStatus === 'Follow Up' || Boolean(followUpHistoryPatch.followUpDate)
+        ? 'created'
+        : 'note_updated';
+    const stageNote =
+      cleanFollowUpNotes ||
+      effectivePackageRemarks ||
+      effectiveRemarks ||
+      `Stage updated to ${newStatus}`;
     await upsertAppointmentDerivedFollowUp(
       db.appointments[aptIndex],
       { id: user.id, name: updatedBy },
-      'created',
-      cleanFollowUpNotes || effectiveRemarks,
+      stageAction,
+      stageNote,
       req.headers
     );
   } else if (shouldCloseDerivedFollowUp) {
-    const existingFollowUp = ((db as any).followUps || []).find(
-      (f: any) => String(f.appointmentId || '') === String(current.id)
+    const closingNote = effectiveRemarks || `Appointment updated to ${newStatus}`;
+    const closingDate = getLocalIsoDate();
+    const closingTime = formatLocalTimeHHMM();
+    const matchingFollowUps = ((db as any).followUps || []).filter(
+      (f: any) => String(f.appointmentId || '') === String(current.id) && f.status !== 'Follow-up Done'
     );
-    if (existingFollowUp) {
-      await upsertAppointmentDerivedFollowUp(
-        db.appointments[aptIndex],
-        { id: user.id, name: updatedBy },
-        'completed',
-        effectiveRemarks || `Appointment updated to ${newStatus}`,
-        req.headers
-      );
+    for (const fu of matchingFollowUps) {
+      const prevNotes = normalizeNotesHistoryArray(fu.notesHistory);
+      prevNotes.push({
+        id: `fnh-${crypto.randomUUID()}`,
+        note: closingNote,
+        createdAt: now,
+        createdBy: updatedBy,
+        createdByUserId: user.id,
+        action: 'completed',
+        scheduledDate: fu.scheduledDate || closingDate,
+        status: 'Follow-up Done',
+      });
+      fu.status = 'Follow-up Done';
+      fu.latestNote = closingNote;
+      fu.notesHistory = prevNotes;
+      fu.completedAt = now;
+      fu.completedDate = closingDate;
+      fu.completedTime = closingTime;
+      fu.completedBy = updatedBy;
+      fu.completedByUserId = user.id;
+      fu.completedNotes = closingNote;
+      fu.updatedAt = now;
+      fu.updatedBy = updatedBy;
+      await syncFollowUpRecordToSupabase(fu, req.headers);
     }
-  } else if (
-    (newStatus === 'Package Proposal' || newStatus === 'Surgery Recommended') &&
-    newStatus !== current.status
-  ) {
-    const existingFollowUp = ((db as any).followUps || []).find(
-      (f: any) => String(f.appointmentId || '') === String(current.id)
-    );
-    if (existingFollowUp) {
-      existingFollowUp.followUpType = resolvedFollowUpType;
-      existingFollowUp.status = 'Pending';
-      existingFollowUp.scheduledDate = String(
-        (db.appointments[aptIndex] as any).nextFollowUpDate ||
-          (db.appointments[aptIndex] as any).followUpDate ||
-          existingFollowUp.scheduledDate ||
-          getLocalIsoDate()
-      );
-      existingFollowUp.completedAt = '';
-      existingFollowUp.completedDate = '';
-      existingFollowUp.completedTime = '';
-      existingFollowUp.completedBy = '';
-      existingFollowUp.completedByUserId = '';
-      existingFollowUp.completedNotes = '';
-      existingFollowUp.updatedAt = now;
-      existingFollowUp.updatedBy = updatedBy;
-      await syncFollowUpRecordToSupabase(existingFollowUp, req.headers);
+
+    // Safety net: directly close any remaining active Supabase rows for this appointment_id
+    const rawAptId = String(current.id || '').trim();
+    const cleanAptId = rawAptId.startsWith('apt-') ? rawAptId.slice(4) : rawAptId;
+    const validAptId = isValidUuid(cleanAptId) ? cleanAptId : (isValidUuid(rawAptId) ? rawAptId : null);
+    if (validAptId) {
+      await ensureAuthenticatedSupabaseServerClient(req.headers);
+      const { dataClient, adminClient } = resolveSupabaseTargetClients(req.headers);
+      const client = adminClient || dataClient;
+      if (client) {
+        try {
+          await client
+            .schema('public')
+            .from('hms_patient_followups')
+            .update({
+              status: 'Follow-up Done',
+              latest_note: closingNote,
+              completed_at: now,
+              completed_date: closingDate,
+              completed_time: closingTime,
+              completed_by: updatedBy,
+              completed_by_user_id: user.id,
+              completed_notes: closingNote,
+              updated_at: now,
+              updated_by: updatedBy,
+            })
+            .eq('appointment_id', validAptId)
+            .neq('status', 'Follow-up Done');
+        } catch {
+          // ignore if table does not exist yet
+        }
+      }
     }
   }
 
@@ -8848,6 +9524,9 @@ app.post('/api/patients/:patientId/revisit', requireAuth, async (req: Authentica
     : priorOriginApt?.bookedByUserId || user.id;
   const revisitBookedByRole = isSalesActor ? 'Sales Team' : preservedCreatorRole;
 
+  const matchedRevisitTreatment = resolveServerHospitalTreatmentMatch(targetHospital, cleanComplaint);
+  const resolvedRevisitTreatmentCost = matchedRevisitTreatment?.surgeryCost ?? null;
+
   const newRevisitApt: any = {
     id: crypto.randomUUID(),
     hospitalId: cleanHospitalId,
@@ -8880,7 +9559,8 @@ app.post('/api/patients/:patientId/revisit', requireAuth, async (req: Authentica
     surgeryDate: '',
     surgeryName: '',
     surgeonName: '',
-    surgeryBudget: null,
+    surgeryBudget: resolvedRevisitTreatmentCost ?? null,
+    ...(resolvedRevisitTreatmentCost !== null ? { treatmentSurgeryCost: resolvedRevisitTreatmentCost } : {}),
     packageAmount: null,
     packageRemarks: '',
     finalSurgeryAmount: null,
@@ -9420,6 +10100,13 @@ app.post('/api/follow-ups', requireAuth, async (req: AuthenticatedRequest, res) 
     return res.status(404).json({ error: 'Selected patient record was not found.' });
   }
 
+  if (matchedApt && !canUserAccessAppointment(user, matchedApt)) {
+    return res.status(403).json({ error: 'Access denied: you can only create follow-ups for your permitted leads.' });
+  }
+  if (!matchedApt && matchedPat && !canUserAccessPatientRecord(user, matchedPat)) {
+    return res.status(403).json({ error: 'Access denied: you can only create follow-ups for your permitted patients.' });
+  }
+
   const resolvedHospitalId = String(
     req.body?.hospitalId || matchedApt?.hospitalId || matchedPat?.hospitalId || user.hospitalId || ''
   ).trim();
@@ -9464,12 +10151,36 @@ app.post('/api/follow-ups', requireAuth, async (req: AuthenticatedRequest, res) 
     if (!canUserAccessFollowUpRecord(user, existingDuplicate)) {
       return res.status(403).json({ error: 'Access denied to update existing follow-up record.' });
     }
+    let noteCreatedAt = now;
+    if (initialNote) {
+      await loadMergedPatientNotes(req.headers);
+      const savedNoteRes = await createAndSyncPatientNoteRecord({
+        user,
+        noteText: initialNote,
+        patientId: resolvedPatientId,
+        caseNumber: matchedPat?.caseNumber || '',
+        patientRecordId: resolvedPatientRecordId,
+        appointmentId: rawAppointmentId || existingDuplicate.appointmentId || '',
+        patientName: resolvedPatientName,
+        patientMobile: resolvedPatientMobile,
+        hospitalId: resolvedHospitalId,
+        reqHeaders: req.headers,
+      });
+      if (savedNoteRes.error) {
+        return res.status(500).json({
+          error: `Could not save note in database: ${String(savedNoteRes.error.message || savedNoteRes.error)}`,
+        });
+      }
+      if (savedNoteRes.note?.createdAt) {
+        noteCreatedAt = savedNoteRes.note.createdAt;
+      }
+    }
     const prevNotes = normalizeNotesHistoryArray(existingDuplicate.notesHistory);
     if (initialNote) {
       prevNotes.push({
         id: `fnh-${crypto.randomUUID()}`,
         note: initialNote,
-        createdAt: now,
+        createdAt: noteCreatedAt,
         createdBy: user.name,
         createdByUserId: user.id,
         action: 'note_updated',
@@ -9479,7 +10190,10 @@ app.post('/api/follow-ups', requireAuth, async (req: AuthenticatedRequest, res) 
     }
     const updatedExisting = {
       ...existingDuplicate,
-      followUpType,
+      followUpType:
+        matchedApt && isStageFollowUpStatus(matchedApt.status)
+          ? normalizeFollowUpTypeValue(undefined, matchedApt.status)
+          : followUpType,
       scheduledDate,
       scheduledTime: scheduledTime || existingDuplicate.scheduledTime || '',
       latestNote: initialNote || existingDuplicate.latestNote || '',
@@ -9499,16 +10213,64 @@ app.post('/api/follow-ups', requireAuth, async (req: AuthenticatedRequest, res) 
     if (syncRes.error) {
       return res.status(500).json({ error: `Could not update follow-up: ${String(syncRes.error.message || syncRes.error)}` });
     }
+    if (matchedApt) {
+      const aptIdx = (db.appointments as any[]).findIndex((a) => a.id === matchedApt.id);
+      if (aptIdx !== -1) {
+        const updatedApt = {
+          ...(db.appointments as any[])[aptIdx],
+          followUpType: updatedExisting.followUpType,
+          followUpDate: scheduledDate,
+          nextFollowUpDate: scheduledDate,
+          ...(scheduledTime ? { followUpTime: scheduledTime, nextFollowUpTime: scheduledTime } : {}),
+          ...(initialNote ? { followUpNotes: initialNote, followUpRemarks: initialNote } : {}),
+          followUpStatus: 'pending' as const,
+          followUpCompletedAt: '',
+          followUpCompletedBy: '',
+        };
+        (db.appointments as any[])[aptIdx] = updatedApt;
+        await syncAppointmentToSupabase(updatedApt, req.headers);
+      }
+    }
     saveDb();
     return res.json(updatedExisting);
   }
+
+  let initialNoteCreatedAt = now;
+  if (initialNote) {
+    await loadMergedPatientNotes(req.headers);
+    const savedNoteRes = await createAndSyncPatientNoteRecord({
+      user,
+      noteText: initialNote,
+      patientId: resolvedPatientId,
+      caseNumber: matchedPat?.caseNumber || '',
+      patientRecordId: resolvedPatientRecordId,
+      appointmentId: rawAppointmentId,
+      patientName: resolvedPatientName,
+      patientMobile: resolvedPatientMobile,
+      hospitalId: resolvedHospitalId,
+      reqHeaders: req.headers,
+    });
+    if (savedNoteRes.error) {
+      return res.status(500).json({
+        error: `Could not save note in database: ${String(savedNoteRes.error.message || savedNoteRes.error)}`,
+      });
+    }
+    if (savedNoteRes.note?.createdAt) {
+      initialNoteCreatedAt = savedNoteRes.note.createdAt;
+    }
+  }
+
+  const effectiveCreateFollowUpType =
+    matchedApt && isStageFollowUpStatus(matchedApt.status)
+      ? normalizeFollowUpTypeValue(undefined, matchedApt.status)
+      : followUpType;
 
   const notesHistory = initialNote
     ? [
         {
           id: `fnh-${crypto.randomUUID()}`,
           note: initialNote,
-          createdAt: now,
+          createdAt: initialNoteCreatedAt,
           createdBy: user.name,
           createdByUserId: user.id,
           action: 'created' as const,
@@ -9526,7 +10288,7 @@ app.post('/api/follow-ups', requireAuth, async (req: AuthenticatedRequest, res) 
     patientMobile: resolvedPatientMobile,
     hospitalId: resolvedHospitalId,
     ...(rawAppointmentId ? { appointmentId: rawAppointmentId } : {}),
-    followUpType,
+    followUpType: effectiveCreateFollowUpType,
     scheduledDate,
     scheduledTime,
     status: 'Pending' as const,
@@ -9560,7 +10322,7 @@ app.post('/api/follow-ups', requireAuth, async (req: AuthenticatedRequest, res) 
     if (aptIdx !== -1) {
       const updatedApt = {
         ...(db.appointments as any[])[aptIdx],
-        followUpType,
+        followUpType: effectiveCreateFollowUpType,
         followUpDate: scheduledDate,
         nextFollowUpDate: scheduledDate,
         ...(scheduledTime ? { followUpTime: scheduledTime, nextFollowUpTime: scheduledTime } : {}),
@@ -9590,7 +10352,7 @@ app.put('/api/follow-ups/:id', requireAuth, async (req: AuthenticatedRequest, re
   await loadMergedFollowUps(req.headers);
 
   const list = (db as any).followUps as any[];
-  const idx = list.findIndex((f) => f.id === id);
+  const idx = list.findIndex((f) => f.id === id || (f.appointmentId && String(f.appointmentId) === id));
   if (idx === -1) {
     return res.status(404).json({ error: 'Follow-up record not found.' });
   }
@@ -9669,9 +10431,39 @@ app.put('/api/follow-ups/:id', requireAuth, async (req: AuthenticatedRequest, re
     assignedStaffName = String(req.body.assignedStaffName || '').trim();
   }
 
-  // Always preserve previous notes as history instead of overwriting
+  // Always preserve previous notes as history instead of overwriting, and save every explicit note as a separate record in hms_patient_notes
+  let savedPatientNote: any = null;
+  if (incomingNote) {
+    await loadMergedPatientNotes(req.headers);
+    const linkedPatForNote = (db.patients as any[]).find(
+      (p) =>
+        (current.patientRecordId && p.id === current.patientRecordId) ||
+        (current.patientId && (p.patientId === current.patientId || p.caseNumber === current.patientId))
+    );
+    const noteSaveRes = await createAndSyncPatientNoteRecord({
+      user,
+      noteText: incomingNote,
+      patientId: String(linkedPatForNote?.patientId || current.patientId || ''),
+      caseNumber: String(linkedPatForNote?.caseNumber || ''),
+      patientRecordId: String(linkedPatForNote?.id || current.patientRecordId || ''),
+      appointmentId: String(current.appointmentId || ''),
+      patientName: String(linkedPatForNote?.name || current.patientName || 'Patient'),
+      patientMobile: String(linkedPatForNote?.mobile || current.patientMobile || ''),
+      hospitalId: String(current.hospitalId || linkedPatForNote?.hospitalId || ''),
+      reqHeaders: req.headers,
+    });
+    if (noteSaveRes.error) {
+      return res.status(500).json({
+        error: `Could not save note in database: ${String(noteSaveRes.error.message || noteSaveRes.error)}`,
+      });
+    }
+    savedPatientNote = noteSaveRes.note;
+  }
+
+  const entryTimestamp = savedPatientNote?.createdAt || nowIso;
   const nextNotesHistory = normalizeNotesHistoryArray(current.notesHistory);
   const statusChanged = requestedStatus !== current.status;
+  const typeChanged = req.body?.followUpType !== undefined && nextType !== current.followUpType;
   const actionKind: 'note_updated' | 'rescheduled' | 'completed' =
     requestedStatus === 'Follow-up Done' && statusChanged
       ? 'completed'
@@ -9686,9 +10478,9 @@ app.put('/api/follow-ups/:id', requireAuth, async (req: AuthenticatedRequest, re
         ? current.latestNote || 'Follow-up marked as Follow-up Done.'
         : `Status updated to ${requestedStatus}`);
     nextNotesHistory.push({
-      id: `fnh-${crypto.randomUUID()}`,
+      id: savedPatientNote?.id ? `fnh-${savedPatientNote.id}` : `fnh-${crypto.randomUUID()}`,
       note: historyNoteText,
-      createdAt: nowIso,
+      createdAt: entryTimestamp,
       createdBy: user.name,
       createdByUserId: user.id,
       action: actionKind,
@@ -9701,7 +10493,7 @@ app.put('/api/follow-ups/:id', requireAuth, async (req: AuthenticatedRequest, re
   const completionFields =
     requestedStatus === 'Follow-up Done'
       ? {
-          completedAt: current.status === 'Follow-up Done' && current.completedAt ? current.completedAt : nowIso,
+          completedAt: current.status === 'Follow-up Done' && current.completedAt ? current.completedAt : entryTimestamp,
           completedDate: current.status === 'Follow-up Done' && current.completedDate ? current.completedDate : todayDate,
           completedTime: current.status === 'Follow-up Done' && current.completedTime ? current.completedTime : currentTimeStr,
           completedBy: current.status === 'Follow-up Done' && current.completedBy ? current.completedBy : user.name,
@@ -9728,7 +10520,7 @@ app.put('/api/follow-ups/:id', requireAuth, async (req: AuthenticatedRequest, re
     assignedStaffId,
     assignedStaffName,
     ...completionFields,
-    updatedAt: nowIso,
+    updatedAt: entryTimestamp,
     updatedBy: user.name,
   };
 
@@ -9739,7 +10531,7 @@ app.put('/api/follow-ups/:id', requireAuth, async (req: AuthenticatedRequest, re
 
   list[idx] = updatedRecord;
 
-  // Keep linked appointment synchronized cleanly without altering clinical stage or creating duplicates
+  // Keep linked appointment synchronized cleanly (including syncing treatment stage when follow-up type is moved)
   if (updatedRecord.appointmentId) {
     const aptIdx = (db.appointments as any[]).findIndex((a) => a.id === updatedRecord.appointmentId);
     if (aptIdx !== -1) {
@@ -9751,9 +10543,18 @@ app.put('/api/follow-ups/:id', requireAuth, async (req: AuthenticatedRequest, re
         ? [...aptCurrent.statusHistory]
         : [];
 
+      const mappedStageFromType =
+        typeChanged && isStageFollowUpStatus(aptCurrent.status) && !isClosedOrNonFollowUpStage(aptCurrent.status)
+          ? nextType === 'Package Follow-up'
+            ? 'Package Proposal'
+            : nextType === 'Surgery Recommended Follow-up'
+              ? 'Surgery Recommended'
+              : 'Follow Up'
+          : aptCurrent.status;
+
       let updatedApt: any;
       if (requestedStatus === 'Follow-up Done') {
-        const closedHist = closeOpenFollowUpHistoryEntries(prevAptFollowHistory, nowIso, user.name);
+        const closedHist = closeOpenFollowUpHistoryEntries(prevAptFollowHistory, entryTimestamp, user.name);
         if (incomingNote || closedHist.length === 0) {
           closedHist.push({
             id: `sfu-${crypto.randomUUID()}`,
@@ -9765,23 +10566,24 @@ app.put('/api/follow-ups/:id', requireAuth, async (req: AuthenticatedRequest, re
             nextFollowUpDate: '',
             nextFollowUpTime: '',
             status: 'completed',
-            completedAt: nowIso,
+            completedAt: entryTimestamp,
             completedBy: user.name,
-            createdAt: nowIso,
+            createdAt: entryTimestamp,
             createdBy: user.name,
             createdByUserId: user.id,
           });
         }
         prevAptStatusHistory.push({
-          status: aptCurrent.status,
+          status: mappedStageFromType,
           confirmationStatus: aptCurrent.confirmationStatus || 'Pending Confirmation',
           actionType: 'followup_complete',
-          timestamp: nowIso,
+          timestamp: entryTimestamp,
           updatedBy: user.name,
           remarks: `Follow-up Done (${nextType})${incomingNote ? `: ${incomingNote}` : ''}`,
         });
         updatedApt = {
           ...aptCurrent,
+          status: mappedStageFromType,
           followUpType: nextType,
           lastFollowUpDate: todayDate,
           lastFollowUpTime: currentTimeStr,
@@ -9792,14 +10594,14 @@ app.put('/api/follow-ups/:id', requireAuth, async (req: AuthenticatedRequest, re
           followUpDate: '',
           followUpTime: '',
           followUpStatus: 'completed' as const,
-          followUpCompletedAt: nowIso,
+          followUpCompletedAt: entryTimestamp,
           followUpCompletedBy: user.name,
           followUpHistory: closedHist,
           statusHistory: prevAptStatusHistory,
         };
       } else {
         const closedHist = statusChanged
-          ? closeOpenFollowUpHistoryEntries(prevAptFollowHistory, nowIso, user.name)
+          ? closeOpenFollowUpHistoryEntries(prevAptFollowHistory, entryTimestamp, user.name)
           : prevAptFollowHistory;
         if (incomingNote || statusChanged) {
           closedHist.push({
@@ -9812,24 +10614,31 @@ app.put('/api/follow-ups/:id', requireAuth, async (req: AuthenticatedRequest, re
             nextFollowUpDate: nextScheduledDate,
             nextFollowUpTime: nextScheduledTime,
             status: 'pending',
-            createdAt: nowIso,
+            createdAt: entryTimestamp,
             createdBy: user.name,
             createdByUserId: user.id,
           });
         }
-        if (statusChanged || requestedStatus === 'Rescheduled') {
+        if (statusChanged || requestedStatus === 'Rescheduled' || mappedStageFromType !== aptCurrent.status) {
           prevAptStatusHistory.push({
-            status: aptCurrent.status,
+            status: mappedStageFromType,
             confirmationStatus: aptCurrent.confirmationStatus || 'Pending Confirmation',
             actionType: requestedStatus === 'Rescheduled' ? 'followup_reschedule' : 'followup_update',
-            timestamp: nowIso,
+            timestamp: entryTimestamp,
             updatedBy: user.name,
             remarks: `Follow-up ${requestedStatus} (${nextType}) for ${nextScheduledDate}: ${nextLatestNote}`,
           });
         }
         updatedApt = {
           ...aptCurrent,
+          status: mappedStageFromType,
           followUpType: nextType,
+          ...(incomingNote
+            ? {
+                lastFollowUpDate: todayDate,
+                lastFollowUpTime: currentTimeStr,
+              }
+            : {}),
           followUpNotes: nextLatestNote,
           followUpRemarks: nextLatestNote,
           followUpDate: nextScheduledDate,
@@ -9850,8 +10659,81 @@ app.put('/api/follow-ups/:id', requireAuth, async (req: AuthenticatedRequest, re
   }
 
   saveDb();
-  res.json(updatedRecord);
+  res.json({ ...updatedRecord, savedNote: savedPatientNote || undefined });
 });
+
+function collectUnifiedPatientNotes(
+  allNotes: any[],
+  expandedTarget: {
+    patientId?: string;
+    caseNumber?: string;
+    patientRecordId?: string;
+    patientMobile?: string;
+    appointmentId?: string;
+  },
+  fallbackPatientName?: string
+): any[] {
+  const matchedNotes = allNotes.filter((n) => matchesServerPatientNoteTarget(n, expandedTarget));
+
+  // Include any legacy follow-up notesHistory entries not yet stored in hms_patient_notes (deduplicated)
+  const seenKeys = new Set(
+    matchedNotes.map((n) => {
+      const tsMin = n.createdAt ? String(n.createdAt).slice(0, 16) : '';
+      return `${String(n.note || '').trim().toLowerCase()}::${tsMin}`;
+    })
+  );
+  const seenIds = new Set(matchedNotes.map((n) => String(n.id || '')));
+
+  const allFollowUps = Array.isArray((db as any).followUps) ? ((db as any).followUps as any[]) : [];
+  const allUsers = Array.isArray(db.users) ? (db.users as StoredUser[]) : [];
+  for (const fu of allFollowUps) {
+    if (!fu) continue;
+    if (
+      !matchesServerPatientNoteTarget(
+        {
+          patientId: fu.patientId,
+          patientRecordId: fu.patientRecordId,
+          patientMobile: fu.patientMobile,
+          appointmentId: fu.appointmentId,
+        },
+        expandedTarget
+      )
+    ) {
+      continue;
+    }
+    const hist = normalizeNotesHistoryArray(fu.notesHistory);
+    for (const item of hist) {
+      const cleanNote = String(item.note || '').trim();
+      if (!cleanNote) continue;
+      const rawRefId = String(item.id || '').replace(/^fnh-/, '');
+      if (rawRefId && seenIds.has(rawRefId)) continue;
+      const tsMin = item.createdAt ? String(item.createdAt).slice(0, 16) : '';
+      const dedupeKey = `${cleanNote.toLowerCase()}::${tsMin}`;
+      if (seenKeys.has(dedupeKey)) continue;
+      seenKeys.add(dedupeKey);
+      const authorUser = item.createdByUserId
+        ? allUsers.find((u) => u.id === item.createdByUserId)
+        : allUsers.find((u) => u.name.toLowerCase() === String(item.createdBy || '').toLowerCase());
+      matchedNotes.push({
+        id: String(item.id || `legacy-${fu.id}-${tsMin}`),
+        patientId: expandedTarget.patientId || String(fu.patientId || ''),
+        caseNumber: expandedTarget.caseNumber || '',
+        patientRecordId: expandedTarget.patientRecordId || String(fu.patientRecordId || ''),
+        appointmentId: String(fu.appointmentId || ''),
+        patientName: String(fu.patientName || fallbackPatientName || 'Patient'),
+        patientMobile: String(fu.patientMobile || expandedTarget.patientMobile || ''),
+        hospitalId: String(fu.hospitalId || ''),
+        note: cleanNote,
+        createdAt: String(item.createdAt || fu.updatedAt || fu.createdAt || ''),
+        createdByUserId: String(item.createdByUserId || ''),
+        createdByName: String(item.createdBy || 'Staff'),
+        createdByRole: String(authorUser?.role || ''),
+      });
+    }
+  }
+
+  return sortServerPatientNotesNewestFirst(matchedNotes);
+}
 
 // Centralized Patient Notes API (shared across all dashboards, append-only history)
 app.get('/api/patient-notes', requireAuth, async (req: AuthenticatedRequest, res) => {
@@ -9860,18 +10742,20 @@ app.get('/api/patient-notes', requireAuth, async (req: AuthenticatedRequest, res
   const caseNumber = String(req.query.caseNumber || '').trim();
   const patientRecordId = String(req.query.patientRecordId || '').trim();
   const patientMobile = String(req.query.patientMobile || '').trim();
+  const appointmentId = String(req.query.appointmentId || '').trim();
 
-  if (!patientId && !caseNumber && !patientRecordId && !patientMobile) {
+  if (!patientId && !caseNumber && !patientRecordId && !patientMobile && !appointmentId) {
     return res.status(400).json({ error: 'Patient identifier is required.' });
   }
 
   await Promise.all([
     loadMergedPatients(req.headers),
     loadMergedAppointments(req.headers),
+    loadMergedFollowUps(req.headers),
   ]);
   const allNotes = await loadMergedPatientNotes(req.headers);
 
-  const target = { patientId, caseNumber, patientRecordId, patientMobile };
+  const target = { patientId, caseNumber, patientRecordId, patientMobile, appointmentId };
   const access = canUserAccessPatientNoteTarget(user, target);
   if (!access.allowed) {
     return res.status(access.exists ? 403 : 404).json({
@@ -9880,16 +10764,14 @@ app.get('/api/patient-notes', requireAuth, async (req: AuthenticatedRequest, res
   }
 
   const expandedTarget = {
-    patientId: patientId || access.matchedPat?.patientId || '',
+    patientId: patientId || access.matchedPat?.patientId || access.matchedApts[0]?.patientId || '',
     caseNumber: caseNumber || access.matchedPat?.caseNumber || '',
     patientRecordId: patientRecordId || access.matchedPat?.id || '',
     patientMobile: patientMobile || access.matchedPat?.mobile || access.matchedApts[0]?.patientMobile || '',
+    appointmentId: appointmentId || access.matchedApts[0]?.id || '',
   };
 
-  const notes = sortServerPatientNotesNewestFirst(
-    allNotes.filter((n) => matchesServerPatientNoteTarget(n, expandedTarget))
-  );
-
+  const notes = collectUnifiedPatientNotes(allNotes, expandedTarget, access.matchedPat?.name);
   res.json({ notes });
 });
 
@@ -9907,16 +10789,18 @@ app.post('/api/patient-notes', requireAuth, async (req: AuthenticatedRequest, re
   const rawCaseNumber = String(req.body?.caseNumber || '').trim();
   const rawPatientRecordId = String(req.body?.patientRecordId || '').trim();
   const rawPatientMobile = String(req.body?.patientMobile || '').trim();
+  const rawAppointmentId = String(req.body?.appointmentId || '').trim();
   const rawPatientName = String(req.body?.patientName || '').trim();
   const rawHospitalId = String(req.body?.hospitalId || '').trim();
 
-  if (!rawPatientId && !rawCaseNumber && !rawPatientRecordId && !rawPatientMobile) {
+  if (!rawPatientId && !rawCaseNumber && !rawPatientRecordId && !rawPatientMobile && !rawAppointmentId) {
     return res.status(400).json({ error: 'Patient identifier is required.' });
   }
 
   await Promise.all([
     loadMergedPatients(req.headers),
     loadMergedAppointments(req.headers),
+    loadMergedFollowUps(req.headers),
   ]);
   await loadMergedPatientNotes(req.headers);
 
@@ -9925,6 +10809,7 @@ app.post('/api/patient-notes', requireAuth, async (req: AuthenticatedRequest, re
     caseNumber: rawCaseNumber,
     patientRecordId: rawPatientRecordId,
     patientMobile: rawPatientMobile,
+    appointmentId: rawAppointmentId,
   };
   const access = canUserAccessPatientNoteTarget(user, target);
   if (!access.allowed) {
@@ -9934,7 +10819,10 @@ app.post('/api/patient-notes', requireAuth, async (req: AuthenticatedRequest, re
   }
 
   const matchedPat = access.matchedPat;
-  const matchedApt = access.matchedApts[0] || null;
+  const matchedApt =
+    (rawAppointmentId && access.matchedApts.find((a) => String(a.id) === rawAppointmentId)) ||
+    access.matchedApts[0] ||
+    null;
   const resolvedHospitalId = String(
     rawHospitalId || matchedApt?.hospitalId || matchedPat?.hospitalId || user.hospitalId || ''
   ).trim();
@@ -9955,6 +10843,7 @@ app.post('/api/patient-notes', requireAuth, async (req: AuthenticatedRequest, re
     rawPatientId || resolvedCaseNumber || matchedPat?.patientId || matchedApt?.patientId || matchedPat?.id || ''
   ).trim();
   const resolvedRecordId = String(rawPatientRecordId || matchedPat?.id || '').trim();
+  const resolvedAppointmentId = String(rawAppointmentId || matchedApt?.id || '').trim();
   const resolvedPatientName = String(
     matchedPat?.name || matchedApt?.patientName || rawPatientName || 'Patient'
   ).trim();
@@ -9962,30 +10851,70 @@ app.post('/api/patient-notes', requireAuth, async (req: AuthenticatedRequest, re
     matchedPat?.mobile || matchedApt?.patientMobile || rawPatientMobile || ''
   ).trim();
 
-  const createdNote = {
-    id: crypto.randomUUID(),
+  const saveRes = await createAndSyncPatientNoteRecord({
+    user,
+    noteText,
     patientId: resolvedPatientId,
     caseNumber: resolvedCaseNumber,
     patientRecordId: resolvedRecordId,
+    appointmentId: resolvedAppointmentId,
     patientName: resolvedPatientName,
     patientMobile: resolvedPatientMobile,
     hospitalId: resolvedHospitalId,
-    note: noteText,
-    createdAt: new Date().toISOString(),
-    createdByUserId: user.id,
-    createdByName: user.name,
-    createdByRole: user.role,
-  };
-
-  const syncRes = await syncPatientNoteToSupabase(createdNote, req.headers);
-  if (syncRes.error) {
+    reqHeaders: req.headers,
+  });
+  if (saveRes.error) {
     return res.status(500).json({
-      error: `Could not save patient note in database: ${String(syncRes.error.message || syncRes.error)}`,
+      error: `Could not save patient note in database: ${String(saveRes.error.message || saveRes.error)}`,
     });
   }
 
-  const notesList = (db as any).patientNotes as any[];
-  notesList.unshift(createdNote);
+  const createdNote = saveRes.note;
+
+  // Also reflect the latest note on matching active follow-up records without overwriting any history
+  if (!saveRes.deduplicated && createdNote) {
+    const followUpsList = Array.isArray((db as any).followUps) ? ((db as any).followUps as any[]) : [];
+    const matchingFu = followUpsList.find(
+      (f) =>
+        f &&
+        f.status !== 'Follow-up Done' &&
+        ((resolvedAppointmentId && String(f.appointmentId || '') === resolvedAppointmentId) ||
+          matchesServerPatientNoteTarget(
+            {
+              patientId: f.patientId,
+              patientRecordId: f.patientRecordId,
+              patientMobile: f.patientMobile,
+              appointmentId: f.appointmentId,
+            },
+            {
+              patientId: resolvedPatientId,
+              caseNumber: resolvedCaseNumber,
+              patientRecordId: resolvedRecordId,
+              patientMobile: resolvedPatientMobile,
+              appointmentId: resolvedAppointmentId,
+            }
+          ))
+    );
+    if (matchingFu) {
+      const prevHist = normalizeNotesHistoryArray(matchingFu.notesHistory);
+      prevHist.push({
+        id: `fnh-${createdNote.id}`,
+        note: noteText,
+        createdAt: createdNote.createdAt,
+        createdBy: user.name,
+        createdByUserId: user.id,
+        action: 'note_updated',
+        scheduledDate: matchingFu.scheduledDate,
+        status: matchingFu.status,
+      });
+      matchingFu.latestNote = noteText;
+      matchingFu.notesHistory = prevHist;
+      matchingFu.updatedAt = createdNote.createdAt;
+      matchingFu.updatedBy = user.name;
+      await syncFollowUpRecordToSupabase(matchingFu, req.headers);
+    }
+  }
+
   saveDb();
 
   const expandedTarget = {
@@ -9993,12 +10922,12 @@ app.post('/api/patient-notes', requireAuth, async (req: AuthenticatedRequest, re
     caseNumber: resolvedCaseNumber,
     patientRecordId: resolvedRecordId,
     patientMobile: resolvedPatientMobile,
+    appointmentId: resolvedAppointmentId,
   };
-  const notes = sortServerPatientNotesNewestFirst(
-    notesList.filter((n) => matchesServerPatientNoteTarget(n, expandedTarget))
-  );
+  const notesList = (db as any).patientNotes as any[];
+  const notes = collectUnifiedPatientNotes(notesList, expandedTarget, resolvedPatientName);
 
-  res.status(201).json({ note: createdNote, notes });
+  res.status(saveRes.deduplicated ? 200 : 201).json({ note: createdNote, notes });
 });
 
 // Unified Role-Scoped Pending Follow-Ups API (Front Desk, Hospital Admin, Sales, Master Admin)
@@ -10624,6 +11553,26 @@ app.post('/api/sales/stage-followups/:appointmentId/note', requireAuth, async (r
     return res.status(500).json({ error: `Could not save follow-up note in database: ${String(syncRes.error.message || syncRes.error)}` });
   }
   (db.appointments as any[])[aptIndex] = updated;
+  const matchedPat = (db.patients as any[]).find(
+    (p) =>
+      (updated.patientId && (p.patientId === updated.patientId || p.id === updated.patientId)) ||
+      (updated.patientMobile &&
+        normalizeServerPatientNoteMobile(p.mobile) &&
+        normalizeServerPatientNoteMobile(p.mobile) ===
+          normalizeServerPatientNoteMobile(updated.patientMobile))
+  );
+  await createAndSyncPatientNoteRecord({
+    user,
+    noteText: note,
+    patientId: String(updated.patientId || matchedPat?.patientId || '').trim(),
+    caseNumber: String(matchedPat?.caseNumber || '').trim(),
+    patientRecordId: String(matchedPat?.id || '').trim(),
+    appointmentId: String(updated.id || '').trim(),
+    patientName: String(updated.patientName || matchedPat?.name || 'Patient').trim(),
+    patientMobile: String(updated.patientMobile || matchedPat?.mobile || '').trim(),
+    hospitalId: String(updated.hospitalId || matchedPat?.hospitalId || '').trim(),
+    reqHeaders: req.headers,
+  });
   await upsertAppointmentDerivedFollowUp(
     updated,
     user,

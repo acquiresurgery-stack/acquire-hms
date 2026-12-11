@@ -47,6 +47,9 @@ import {
   getActiveLongLeaveForDate,
   validateLongLeaveEntry,
   buildHospitalTreatmentOptions,
+  getTreatmentSurgeryCost,
+  validateTreatmentSurgeryCost,
+  findHospitalTreatmentBySelection,
   buildRegistrationFormFromAppointment,
   validatePatientRegistrationForm,
   getActualAppointmentStatus,
@@ -110,6 +113,8 @@ import {
   organizeFollowUpsDashboard,
   filterFollowUpRecords,
   getPatientFollowUpHistory,
+  resolveSynchronizedFollowUpRecords,
+  getSynchronizedStageFollowUpCounts,
   getSalesStageFollowUpBucket,
   getSalesStageFollowUpAppointments,
   getSalesStageFollowUpCounts,
@@ -5129,6 +5134,484 @@ test('Centralized patient notes helpers support cross-dashboard target resolutio
   assert.ok(formatPatientNoteDateTime('2026-12-10T15:15:00.000Z').includes('Dec 2026'));
 });
 
+test('Hospital-wise treatment surgery cost validation enforces positive numeric amounts and resolves hospital-specific costs', () => {
+  // 1. Validation: rejects empty, zero, negative, non-numeric, and excessive amounts
+  assert.equal(validateTreatmentSurgeryCost('').valid, false);
+  assert.equal(validateTreatmentSurgeryCost('   ').valid, false);
+  assert.equal(validateTreatmentSurgeryCost(null).valid, false);
+  assert.equal(validateTreatmentSurgeryCost('0').valid, false);
+  assert.equal(validateTreatmentSurgeryCost(0).valid, false);
+  assert.equal(validateTreatmentSurgeryCost('-25000').valid, false);
+  assert.equal(validateTreatmentSurgeryCost('abc').valid, false);
+  assert.equal(validateTreatmentSurgeryCost('45000.123').valid, false);
 
+  // Accepts valid positive numeric amounts (integer, decimals, formatted)
+  const validInt = validateTreatmentSurgeryCost('45000');
+  assert.equal(validInt.valid, true);
+  assert.equal(validInt.amount, 45000);
 
+  const validDecimal = validateTreatmentSurgeryCost('52500.75');
+  assert.equal(validDecimal.valid, true);
+  assert.equal(validDecimal.amount, 52500.75);
+
+  const validFormatted = validateTreatmentSurgeryCost('₹ 1,25,000');
+  assert.equal(validFormatted.valid, true);
+  assert.equal(validFormatted.amount, 125000);
+
+  // 2. Different hospitals can set different surgery costs for the exact same treatment
+  const allTreatments: HospitalTreatment[] = [
+    {
+      id: 'trt-a1',
+      hospitalId: 'hosp-a',
+      name: 'Laparoscopic Hernia',
+      department: 'General Surgery',
+      surgeryCost: 45000,
+      price: 45000,
+    },
+    {
+      id: 'trt-b1',
+      hospitalId: 'hosp-b',
+      name: 'Laparoscopic Hernia',
+      department: 'General Surgery',
+      surgeryCost: 62000,
+      price: 62000,
+    },
+    {
+      id: 'trt-a2',
+      hospitalId: 'hosp-a',
+      name: 'Laser Piles',
+      department: 'General Surgery',
+      price: 38000, // legacy record without explicit surgeryCost
+    },
+  ];
+
+  const matchA = findHospitalTreatmentBySelection(allTreatments, 'hosp-a', 'Laparoscopic Hernia');
+  const matchB = findHospitalTreatmentBySelection(allTreatments, 'hosp-b', 'Laparoscopic Hernia');
+  assert.ok(matchA && matchB);
+  assert.equal(getTreatmentSurgeryCost(matchA), 45000);
+  assert.equal(getTreatmentSurgeryCost(matchB), 62000);
+
+  // Legacy price fallback still resolves cleanly
+  const legacyMatch = findHospitalTreatmentBySelection(allTreatments, 'hosp-a', 'Laser Piles');
+  assert.equal(getTreatmentSurgeryCost(legacyMatch), 38000);
+
+  // Hospital B cannot retrieve Hospital A's exclusive treatment
+  assert.equal(findHospitalTreatmentBySelection(allTreatments, 'hosp-b', 'Laser Piles'), null);
+
+  // Dropdown options include hospital-specific surgery cost
+  const optionsA = buildHospitalTreatmentOptions(allTreatments, 'hosp-a');
+  const herniaOptA = optionsA.find((o) => o.value === 'Laparoscopic Hernia');
+  assert.equal(herniaOptA?.surgeryCost, 45000);
+  assert.ok(herniaOptA?.sublabel?.includes('₹45,000'));
+
+  const optionsB = buildHospitalTreatmentOptions(allTreatments, 'hosp-b');
+  const herniaOptB = optionsB.find((o) => o.value === 'Laparoscopic Hernia');
+  assert.equal(herniaOptB?.surgeryCost, 62000);
+  assert.ok(herniaOptB?.sublabel?.includes('₹62,000'));
+});
+
+test('Synchronized Sales & Front Desk follow-up resolution routes by live stage, moves on stage change, closes on terminal stages, and preserves hospital scope', () => {
+  const today = '2026-07-15';
+
+  const makeApt = (overrides: Partial<Appointment>): Appointment => ({
+    id: overrides.id || 'apt-1',
+    patientId: overrides.patientId || 'PAT-101',
+    patientName: overrides.patientName || 'Patient One',
+    patientMobile: overrides.patientMobile || '9999900001',
+    age: 42,
+    gender: 'Male',
+    hospitalId: overrides.hospitalId || 'hosp-1',
+    doctorName: 'Dr. Rao',
+    department: 'Orthopedics',
+    chiefComplaint: 'Knee Pain',
+    appointmentDate: overrides.appointmentDate || '2026-07-14',
+    appointmentTime: '10:00',
+    status: overrides.status || 'Package Proposal',
+    bookingSource: 'Direct',
+    remarks: '',
+    followUpDate: '',
+    surgeryDate: '',
+    surgeryName: '',
+    surgeonName: '',
+    statusHistory: [],
+    createdAt: '2026-07-14T08:00:00.000Z',
+    ...overrides,
+  });
+
+  const makeFu = (overrides: Partial<FollowUpRecord>): FollowUpRecord => ({
+    id: overrides.id || 'fup-1',
+    appointmentId: overrides.appointmentId,
+    patientId: overrides.patientId || 'PAT-101',
+    patientName: overrides.patientName || 'Patient One',
+    patientMobile: overrides.patientMobile || '9999900001',
+    hospitalId: overrides.hospitalId || 'hosp-1',
+    followUpType: overrides.followUpType || 'Package Follow-up',
+    scheduledDate: overrides.scheduledDate || today,
+    status: overrides.status || 'Pending',
+    latestNote: overrides.latestNote || 'Initial follow-up note',
+    notesHistory: overrides.notesHistory || [],
+    assignedStaffName: overrides.assignedStaffName || 'Staff',
+    createdAt: '2026-07-14T09:00:00.000Z',
+    createdBy: overrides.createdBy || 'Staff',
+    updatedAt: '2026-07-14T09:00:00.000Z',
+    updatedBy: overrides.updatedBy || 'Staff',
+    ...overrides,
+  });
+
+  // 1. Initial stage distribution:
+  // - apt-pkg: Package Proposal (no explicit follow-up record yet -> synthesized automatically)
+  // - apt-surg: Surgery Recommended (has stale 'Package Follow-up' record -> auto-reconciled to 'Surgery Recommended Follow-up')
+  // - apt-fu: Follow Up (has 'General Follow-up' record scheduled today in hosp-2)
+  // - apt-done: Surgery Scheduled (still has stale Pending follow-up record -> auto-closed to 'Follow-up Done')
+  const appointments: Appointment[] = [
+    makeApt({
+      id: 'apt-pkg',
+      patientId: 'PAT-201',
+      patientName: 'Aarav Package',
+      patientMobile: '9999900201',
+      hospitalId: 'hosp-1',
+      status: 'Package Proposal',
+      appointmentDate: '2026-07-15',
+    }),
+    makeApt({
+      id: 'apt-surg',
+      patientId: 'PAT-202',
+      patientName: 'Meera Surgery',
+      patientMobile: '9999900202',
+      hospitalId: 'hosp-1',
+      status: 'Surgery Recommended',
+      appointmentDate: '2026-07-12',
+    }),
+    makeApt({
+      id: 'apt-fu',
+      patientId: 'PAT-203',
+      patientName: 'Kabir Followup',
+      patientMobile: '9999900203',
+      hospitalId: 'hosp-2',
+      status: 'Follow Up',
+      appointmentDate: '2026-07-15',
+    }),
+    makeApt({
+      id: 'apt-done',
+      patientId: 'PAT-204',
+      patientName: 'Sanya Scheduled',
+      patientMobile: '9999900204',
+      hospitalId: 'hosp-1',
+      status: 'Surgery Scheduled',
+      appointmentDate: '2026-07-16',
+    }),
+  ];
+
+  const followUps: FollowUpRecord[] = [
+    makeFu({
+      id: 'fup-surg-stale',
+      appointmentId: 'apt-surg',
+      patientId: 'PAT-202',
+      patientName: 'Meera Surgery',
+      patientMobile: '9999900202',
+      hospitalId: 'hosp-1',
+      followUpType: 'Package Follow-up', // outdated type from previous stage
+      scheduledDate: '2026-07-14', // overdue
+      status: 'Pending',
+    }),
+    makeFu({
+      id: 'fup-general',
+      appointmentId: 'apt-fu',
+      patientId: 'PAT-203',
+      patientName: 'Kabir Followup',
+      patientMobile: '9999900203',
+      hospitalId: 'hosp-2',
+      followUpType: 'General Follow-up',
+      scheduledDate: today,
+      status: 'Pending',
+    }),
+    makeFu({
+      id: 'fup-stale-closed',
+      appointmentId: 'apt-done',
+      patientId: 'PAT-204',
+      patientName: 'Sanya Scheduled',
+      patientMobile: '9999900204',
+      hospitalId: 'hosp-1',
+      followUpType: 'Surgery Recommended Follow-up',
+      scheduledDate: today,
+      status: 'Pending',
+    }),
+  ];
+
+  // Package Follow-up tab contains ONLY Aarav Package (NOT Meera Surgery whose stage moved, NOT Sanya)
+  const pkgRecords = resolveSynchronizedFollowUpRecords(followUps, appointments, {
+    stageTab: 'package-followup',
+    todayDate: today,
+  });
+  assert.deepEqual(
+    pkgRecords.map((r) => r.patientName),
+    ['Aarav Package']
+  );
+  assert.equal(pkgRecords[0].followUpType, 'Package Follow-up');
+
+  // Surgery Recommended Follow-up tab contains Meera Surgery (auto-reconciled) and archived Sanya (status='Follow-up Done')
+  const surgRecords = resolveSynchronizedFollowUpRecords(followUps, appointments, {
+    stageTab: 'surgery-recommended-followup',
+    todayDate: today,
+  });
+  const activeSurg = surgRecords.filter((r) => r.status !== 'Follow-up Done');
+  assert.deepEqual(
+    activeSurg.map((r) => r.patientName),
+    ['Meera Surgery']
+  );
+  assert.equal(activeSurg[0].followUpType, 'Surgery Recommended Follow-up');
+  const closedDone = surgRecords.find((r) => r.appointmentId === 'apt-done');
+  assert.equal(closedDone?.status, 'Follow-up Done');
+
+  // Follow-up tab contains ONLY Kabir Followup
+  const fuRecords = resolveSynchronizedFollowUpRecords(followUps, appointments, {
+    stageTab: 'followup',
+    todayDate: today,
+  });
+  assert.deepEqual(
+    fuRecords.map((r) => r.patientName),
+    ['Kabir Followup']
+  );
+
+  // Sidebar actionable counts match exactly: 1 package, 1 surgery recommended, 1 follow-up = 3 total
+  const counts = getSynchronizedStageFollowUpCounts(followUps, appointments, today);
+  assert.deepEqual(counts, {
+    'package-followup': 1,
+    'surgery-recommended-followup': 1,
+    followup: 1,
+    total: 3,
+  });
+
+  // 2. Stage transition: Aarav moves from Package Proposal -> Follow Up
+  const transitionedAppointments = appointments.map((a) =>
+    a.id === 'apt-pkg' ? { ...a, status: 'Follow Up' as const } : a
+  );
+  const countsAfterMove = getSynchronizedStageFollowUpCounts(
+    followUps,
+    transitionedAppointments,
+    today
+  );
+  assert.deepEqual(countsAfterMove, {
+    'package-followup': 0,
+    'surgery-recommended-followup': 1,
+    followup: 2,
+    total: 3,
+  });
+
+  // 3. Hospital-scoped Front Desk view (hosp-1 only) sees Aarav + Meera active, excludes hosp-2 Kabir
+  const hosp1All = resolveSynchronizedFollowUpRecords(followUps, appointments, {
+    scopedHospitalId: 'hosp-1',
+    todayDate: today,
+  });
+  const hosp1ActiveNames = hosp1All
+    .filter((r) => r.status !== 'Follow-up Done')
+    .map((r) => r.patientName)
+    .sort();
+  assert.deepEqual(hosp1ActiveNames, ['Aarav Package', 'Meera Surgery']);
+});
+
+test('formatPatientNoteDateTime formats database UTC timestamps strictly in IST (Asia/Kolkata) as DD MMM YYYY · HH:MM AM/PM IST', () => {
+  // 15:15 UTC = 20:45 IST (08:45 PM) same day
+  assert.equal(
+    formatPatientNoteDateTime('2026-12-10T15:15:00.000Z'),
+    '10 Dec 2026 · 08:45 PM IST'
+  );
+  // 19:00 UTC = 00:30 IST next day (rollover across midnight in Asia/Kolkata)
+  assert.equal(
+    formatPatientNoteDateTime('2026-12-10T19:00:00.000Z'),
+    '11 Dec 2026 · 12:30 AM IST'
+  );
+  // 04:05 UTC = 09:35 AM IST
+  assert.equal(
+    formatPatientNoteDateTime('2026-07-05T04:05:00.000Z'),
+    '05 Jul 2026 · 09:35 AM IST'
+  );
+  assert.equal(formatPatientNoteDateTime(''), '—');
+  assert.equal(formatPatientNoteDateTime(undefined), '—');
+});
+
+test('Follow-up status updates immediately remove patients from previous section, deduplicate duplicate appointment rows, and honor completed/cancelled states', () => {
+  const today = '2026-08-10';
+  const baseApt: Appointment = {
+    id: 'apt-move-1',
+    patientId: 'PAT-900',
+    patientName: 'Rohan Kulkarni',
+    patientMobile: '9876500900',
+    age: 38,
+    gender: 'Male',
+    hospitalId: 'hosp-1',
+    doctorName: 'Dr. Mehta',
+    department: 'General Surgery',
+    chiefComplaint: 'Hernia',
+    appointmentDate: today,
+    appointmentTime: '11:00',
+    status: 'Package Proposal',
+    bookingSource: 'Sales',
+    remarks: '',
+    followUpDate: today,
+    surgeryDate: '',
+    surgeryName: 'Laparoscopic Hernia',
+    surgeonName: '',
+    statusHistory: [],
+    createdAt: '2026-08-10T05:00:00.000Z',
+  };
+
+  // Duplicate stale + newer follow-up rows pointing to the exact same appointmentId
+  const duplicateFollowUps: FollowUpRecord[] = [
+    {
+      id: 'fup-old-stale',
+      appointmentId: 'apt-move-1',
+      patientId: 'PAT-900',
+      patientName: 'Rohan Kulkarni',
+      patientMobile: '9876500900',
+      hospitalId: 'hosp-1',
+      followUpType: 'Package Follow-up',
+      scheduledDate: today,
+      status: 'Pending',
+      latestNote: 'Old stale row',
+      notesHistory: [],
+      assignedStaffName: 'Sales Rep',
+      createdAt: '2026-08-10T05:00:00.000Z',
+      createdBy: 'Sales Rep',
+      updatedAt: '2026-08-10T05:30:00.000Z',
+      updatedBy: 'Sales Rep',
+    },
+    {
+      id: 'fup-new-active',
+      appointmentId: 'apt-move-1',
+      patientId: 'PAT-900',
+      patientName: 'Rohan Kulkarni',
+      patientMobile: '9876500900',
+      hospitalId: 'hosp-1',
+      followUpType: 'Surgery Recommended Follow-up',
+      scheduledDate: today,
+      status: 'Pending',
+      latestNote: 'Moved to Surgery Recommended',
+      notesHistory: [],
+      assignedStaffName: 'Front Desk',
+      createdAt: '2026-08-10T06:00:00.000Z',
+      createdBy: 'Front Desk',
+      updatedAt: '2026-08-10T06:15:00.000Z',
+      updatedBy: 'Front Desk',
+    },
+  ];
+
+  // Scenario 1: Patient moves Package Follow-up -> Surgery Recommended Follow-up
+  const movedToSurgeryRec: Appointment[] = [{ ...baseApt, status: 'Surgery Recommended' }];
+  const pkgAfterMove = resolveSynchronizedFollowUpRecords(duplicateFollowUps, movedToSurgeryRec, {
+    stageTab: 'package-followup',
+    todayDate: today,
+  });
+  const surgRecAfterMove = resolveSynchronizedFollowUpRecords(duplicateFollowUps, movedToSurgeryRec, {
+    stageTab: 'surgery-recommended-followup',
+    todayDate: today,
+  });
+  // Disappeared completely from Package Follow-up, appears ONCE (deduplicated) in Surgery Recommended Follow-up
+  assert.equal(pkgAfterMove.filter((r) => r.status !== 'Follow-up Done').length, 0);
+  assert.equal(surgRecAfterMove.filter((r) => r.status !== 'Follow-up Done').length, 1);
+  assert.equal(surgRecAfterMove[0].id, 'fup-new-active');
+
+  // Scenario 2: Patient moves Surgery Recommended Follow-up -> Surgery Cancelled (or Follow-up Done)
+  const cancelledApt: Appointment[] = [{ ...baseApt, status: 'Surgery Cancelled' }];
+  const surgRecAfterCancel = resolveSynchronizedFollowUpRecords(duplicateFollowUps, cancelledApt, {
+    stageTab: 'surgery-recommended-followup',
+    todayDate: today,
+  });
+  assert.equal(surgRecAfterCancel.filter((r) => r.status !== 'Follow-up Done').length, 0);
+
+  // Scenario 3: Appointment marked followUpStatus = 'completed' immediately removes from active lists
+  const completedFollowUpApt: Appointment[] = [
+    { ...baseApt, status: 'Surgery Recommended', followUpStatus: 'completed' },
+  ];
+  const surgRecAfterComplete = resolveSynchronizedFollowUpRecords(
+    duplicateFollowUps,
+    completedFollowUpApt,
+    { stageTab: 'surgery-recommended-followup', todayDate: today }
+  );
+  assert.equal(surgRecAfterComplete.filter((r) => r.status !== 'Follow-up Done').length, 0);
+});
+
+test('Multi-note Sales & Front Desk history preserves appointmentId, keeps every note append-only, and orders newest-first with role labels', () => {
+  const apt: Appointment = {
+    id: 'apt-shared-55',
+    patientId: 'PAT-550',
+    patientName: 'Priya Nair',
+    patientMobile: '9820011223',
+    age: 34,
+    gender: 'Female',
+    hospitalId: 'hosp-1',
+    doctorName: 'Dr. Shah',
+    department: 'Gynecology',
+    chiefComplaint: 'Consult',
+    appointmentDate: '2026-08-10',
+    appointmentTime: '12:00',
+    status: 'Package Proposal',
+    bookingSource: 'Sales',
+    remarks: '',
+    followUpDate: '2026-08-10',
+    surgeryDate: '',
+    surgeryName: '',
+    surgeonName: '',
+    statusHistory: [],
+    createdAt: '2026-08-10T04:00:00.000Z',
+  };
+
+  const target = resolvePatientNoteTarget({ appointment: apt });
+  assert.ok(target);
+  assert.equal(target.appointmentId, 'apt-shared-55');
+  assert.equal(target.patientId, 'PAT-550');
+
+  const sharedNotes: PatientNote[] = [
+    {
+      id: 'note-sales-1',
+      patientId: 'PAT-550',
+      appointmentId: 'apt-shared-55',
+      patientName: 'Priya Nair',
+      patientMobile: '9820011223',
+      hospitalId: 'hosp-1',
+      note: 'Sales call #1: shared package details.',
+      createdAt: '2026-08-10T05:00:00.000Z',
+      createdByUserId: 'u-sales',
+      createdByName: 'Rahul Sales',
+      createdByRole: 'sales',
+    },
+    {
+      id: 'note-fd-1',
+      patientId: 'PAT-550',
+      appointmentId: 'apt-shared-55',
+      patientName: 'Priya Nair',
+      patientMobile: '9820011223',
+      hospitalId: 'hosp-1',
+      note: 'Front Desk #1: patient confirmed callback at 5 PM.',
+      createdAt: '2026-08-10T07:30:00.000Z',
+      createdByUserId: 'u-fd',
+      createdByName: 'Ananya Desk',
+      createdByRole: 'front_desk',
+    },
+    {
+      id: 'note-sales-2',
+      patientId: 'PAT-550',
+      appointmentId: 'apt-shared-55',
+      patientName: 'Priya Nair',
+      patientMobile: '9820011223',
+      hospitalId: 'hosp-1',
+      note: 'Sales call #2: patient agreed to proceed with surgery.',
+      createdAt: '2026-08-10T09:15:00.000Z',
+      createdByUserId: 'u-sales',
+      createdByName: 'Rahul Sales',
+      createdByRole: 'sales',
+    },
+  ];
+
+  const ordered = sortPatientNotesNewestFirst(
+    sharedNotes.filter((n) => matchesPatientNoteRecord(n, target))
+  );
+  assert.deepEqual(
+    ordered.map((n) => n.id),
+    ['note-sales-2', 'note-fd-1', 'note-sales-1']
+  );
+  assert.equal(formatPatientNoteRoleLabel(ordered[0].createdByRole), 'Sales');
+  assert.equal(formatPatientNoteRoleLabel(ordered[1].createdByRole), 'Front Desk');
+  assert.equal(formatPatientNoteDateTime(ordered[0].createdAt), '10 Aug 2026 · 02:45 PM IST');
+});
 

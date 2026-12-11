@@ -31,6 +31,7 @@ interface PendingFollowUpViewProps {
   onViewDetails?: (apt: Appointment) => void;
   onViewPatientHistory?: (patient: Patient | null) => void;
   onAddPatientNote?: (rec: FollowUpRecord) => void;
+  onUpdatePatientStage?: (apt: Appointment) => void;
   onSuccess: () => Promise<void> | void;
   onNotify: (type: 'success' | 'error' | 'info', title: string, message?: string) => void;
 }
@@ -49,6 +50,7 @@ export const PendingFollowUpView: React.FC<PendingFollowUpViewProps> = ({
   onViewDetails,
   onViewPatientHistory,
   onAddPatientNote,
+  onUpdatePatientStage,
   onSuccess,
   onNotify,
 }) => {
@@ -70,6 +72,7 @@ export const PendingFollowUpView: React.FC<PendingFollowUpViewProps> = ({
       onViewDetails={onViewDetails}
       onViewPatientHistory={onViewPatientHistory}
       onAddPatientNote={onAddPatientNote}
+      onUpdatePatientStage={onUpdatePatientStage}
       onSuccess={onSuccess}
       onNotify={onNotify}
     />

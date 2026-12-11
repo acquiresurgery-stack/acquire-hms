@@ -4,6 +4,7 @@ import type {
   Appointment,
   Doctor,
   Hospital,
+  HospitalTreatment,
   Patient,
   PatientRegistrationFormValues,
   RoleMode,
@@ -12,7 +13,10 @@ import { SOURCE_LIST } from '../../types/hms';
 import {
   buildPrimaryComplaintOptions,
   buildRegistrationFormFromAppointment,
+  findHospitalTreatmentBySelection,
+  formatCurrency,
   getLocalIsoDate,
+  getTreatmentSurgeryCost,
   isSourceDetailsRequired,
   validatePatientRegistrationForm,
 } from '../../utils/hmsLogic';
@@ -76,6 +80,7 @@ export const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> =
   const [serverError, setServerError] = useState('');
   const [hydrating, setHydrating] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [hospitalTreatments, setHospitalTreatments] = useState<HospitalTreatment[]>([]);
   const touchedFieldsRef = useRef<Set<string>>(new Set());
 
   const initializedKeyRef = useRef<string>('');
@@ -89,6 +94,33 @@ export const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> =
     }
     return selectedHospital || hospitals[0] || null;
   }, [appointment?.hospitalId, hospitals, selectedHospital]);
+
+  useEffect(() => {
+    if (!open || !targetHospital?.id) {
+      setHospitalTreatments([]);
+      return;
+    }
+    let cancelled = false;
+    const cached = targetHospital.treatments || [];
+    setHospitalTreatments(cached);
+    apiFetch(`/api/hospitals/${encodeURIComponent(targetHospital.id)}/treatments`, {
+      cache: 'no-store',
+    })
+      .then(async (res) => (res.ok ? ((await res.json()) as HospitalTreatment[]) : cached))
+      .then((list) => {
+        if (!cancelled && Array.isArray(list)) {
+          setHospitalTreatments(
+            list.filter((t) => !t.hospitalId || t.hospitalId === targetHospital.id)
+          );
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setHospitalTreatments(cached);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, targetHospital?.id, targetHospital?.treatments]);
 
   const generateUniqueCaseNumber = (): string => {
     const usedIds = new Set<string>();
@@ -298,14 +330,25 @@ export const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> =
 
   const treatmentOptions = useMemo(() => {
     const base = targetHospital
-      ? buildPrimaryComplaintOptions(targetHospital.treatments || [], targetHospital.id)
+      ? buildPrimaryComplaintOptions(hospitalTreatments, targetHospital.id)
       : buildPrimaryComplaintOptions([], '');
     const currentCond = form.condition.trim();
     if (currentCond && !base.some((opt) => opt.value === currentCond)) {
       return [{ value: currentCond, label: currentCond, sublabel: 'Booked Complaint' }, ...base];
     }
     return base;
-  }, [targetHospital, form.condition]);
+  }, [targetHospital, hospitalTreatments, form.condition]);
+
+  const selectedTreatmentObj = useMemo(
+    () =>
+      findHospitalTreatmentBySelection(
+        hospitalTreatments,
+        targetHospital?.id || '',
+        form.condition
+      ),
+    [hospitalTreatments, targetHospital?.id, form.condition]
+  );
+  const selectedTreatmentCost = getTreatmentSurgeryCost(selectedTreatmentObj);
 
   const sourceOptions = useMemo(() => {
     const base: Array<{ value: string; label: string }> = SOURCE_LIST.map((src) => ({
@@ -455,6 +498,9 @@ export const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> =
           gender: form.gender,
           mobile: form.mobile.trim(),
           condition: form.condition.trim(),
+          ...(selectedTreatmentCost !== null
+            ? { treatmentSurgeryCost: selectedTreatmentCost }
+            : {}),
           occupation: form.occupation.trim(),
           assignedDoctor: form.assignedDoctor.trim(),
           howDidYouHearAboutUs: form.howDidYouHearAboutUs.trim(),
@@ -704,6 +750,20 @@ export const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> =
                     }`}
                   />
                 )}
+                {selectedTreatmentObj && selectedTreatmentCost !== null && (
+                  <div
+                    data-testid="registration-selected-treatment-cost"
+                    className="mt-2 flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-emerald-50/80 border border-emerald-200/80 text-xs"
+                  >
+                    <span className="text-emerald-900 font-medium truncate">
+                      Surgery Cost
+                      {targetHospital?.name ? ` (${targetHospital.name})` : ''}
+                    </span>
+                    <span className="font-bold text-emerald-800 tabular-nums shrink-0">
+                      {formatCurrency(selectedTreatmentCost)}
+                    </span>
+                  </div>
+                )}
                 {errors.condition && (
                   <p className="text-xs text-rose-600 mt-1">{errors.condition}</p>
                 )}
@@ -905,6 +965,11 @@ export const PatientRegistrationModal: React.FC<PatientRegistrationModalProps> =
                 <div className="text-xs text-slate-600">
                   Condition: {form.condition} · Assigned Doctor: {form.assignedDoctor}
                 </div>
+                {selectedTreatmentObj && selectedTreatmentCost !== null && (
+                  <div className="text-xs font-semibold text-emerald-800 tabular-nums">
+                    Hospital Surgery Cost: {formatCurrency(selectedTreatmentCost)}
+                  </div>
+                )}
               </div>
 
               <div>

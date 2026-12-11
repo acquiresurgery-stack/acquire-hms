@@ -38,10 +38,11 @@ import {
   formatAppointmentsCSV,
   getActualAppointmentStatus,
   getLocalIsoDate,
-  getSalesStageFollowUpCounts,
+  getSynchronizedStageFollowUpCounts,
   getValidNextStageStatuses,
   organizeFollowUpsDashboard,
   resolvePatientNoteTarget,
+  resolveSynchronizedFollowUpRecords,
   type BookingFormValues,
   type MasterAdminPatientRow,
 } from './utils/hmsLogic';
@@ -1030,13 +1031,30 @@ export default function App() {
   const todayIsoDate = getLocalIsoDate(nowTick);
 
   const pendingBadgeCount = useMemo(() => {
-    return organizeFollowUpsDashboard(scopedHospitalFollowUps, todayIsoDate).counts.actionableTotal;
-  }, [scopedHospitalFollowUps, todayIsoDate]);
+    const synced = resolveSynchronizedFollowUpRecords(
+      scopedHospitalFollowUps,
+      scopedHospitalAppointments,
+      {
+        scopedHospitalId: portalMode === 'hospital' ? selectedHospital?.id : undefined,
+        todayDate: todayIsoDate,
+      }
+    );
+    return organizeFollowUpsDashboard(synced, todayIsoDate).counts.actionableTotal;
+  }, [
+    scopedHospitalFollowUps,
+    scopedHospitalAppointments,
+    portalMode,
+    selectedHospital?.id,
+    todayIsoDate,
+  ]);
 
   const adminPendingFollowUpCount = useMemo(() => {
     if (currentUser?.role !== 'admin') return 0;
-    return organizeFollowUpsDashboard(followUps, todayIsoDate).counts.actionableTotal;
-  }, [currentUser?.role, followUps, todayIsoDate]);
+    const synced = resolveSynchronizedFollowUpRecords(followUps, appointments, {
+      todayDate: todayIsoDate,
+    });
+    return organizeFollowUpsDashboard(synced, todayIsoDate).counts.actionableTotal;
+  }, [currentUser?.role, followUps, appointments, todayIsoDate]);
 
   const salesStageFollowUpCounts = useMemo(() => {
     if (currentUser?.role !== 'sales') {
@@ -1047,8 +1065,8 @@ export default function App() {
         total: 0,
       };
     }
-    return getSalesStageFollowUpCounts(appointments, followUps);
-  }, [currentUser?.role, appointments, followUps]);
+    return getSynchronizedStageFollowUpCounts(followUps, appointments, todayIsoDate);
+  }, [currentUser?.role, followUps, appointments, todayIsoDate]);
 
   const totalPendingFollowUps = useMemo(() => {
     if (!currentUser) return 0;
@@ -1293,8 +1311,8 @@ export default function App() {
               title={
                 isPendingFollowUpActive
                   ? sidebarCollapsed
-                    ? 'Pending Follow-Up active · Click to expand sidebar'
-                    : 'Pending Follow-Up active · Menu'
+                    ? `${currentUser.role === 'sales' ? currentPageTitle : 'Pending Follow-Up'} active · Click to expand sidebar`
+                    : `${currentUser.role === 'sales' ? currentPageTitle : 'Pending Follow-Up'} active · Menu`
                   : sidebarCollapsed
                     ? 'Expand sidebar'
                     : 'Menu'
@@ -1309,7 +1327,7 @@ export default function App() {
               {isPendingFollowUpActive && (
                 <span
                   data-testid="hamburger-followup-active-indicator"
-                  aria-label="Pending Follow-Up active page"
+                  aria-label={`${currentUser.role === 'sales' ? currentPageTitle : 'Pending Follow-Up'} active page`}
                   className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 ring-2 ring-white"
                 />
               )}
@@ -1903,7 +1921,12 @@ export default function App() {
       {(currentUser.role === 'admin' || currentUser.role === 'hospital_admin') && (
         <HospitalTreatmentsModal
           open={treatmentsModalOpen}
-          hospital={treatmentsTargetHospital}
+          hospital={
+            treatmentsTargetHospital
+              ? hospitals.find((h) => h.id === treatmentsTargetHospital.id) ||
+                treatmentsTargetHospital
+              : null
+          }
           onClose={() => {
             setTreatmentsModalOpen(false);
             setTreatmentsTargetHospital(null);
@@ -2016,6 +2039,9 @@ export default function App() {
         onClose={() => {
           setPatientNotesModalOpen(false);
           setPatientNotesTarget(null);
+        }}
+        onNoteSaved={() => {
+          void fetchAllData(true);
         }}
         onNotify={(type, msg) =>
           notify(

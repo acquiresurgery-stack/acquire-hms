@@ -788,7 +788,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           onRescheduleAppointment={onRescheduleAppointment}
           onUpdateStatus={onOpenStatusModal}
           onCancelAppointment={onCancelAppointment}
-          onAddFollowUp={onAddFollowUp}
           onAddPatientNote={
             onAddPatientNote
               ? (apt) => onAddPatientNote({ appointment: apt })
@@ -846,7 +845,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     );
   }
 
-  if (activeTab === 'pending-followups') {
+  if (activeTab === 'pending-followups' && currentUser.role !== 'sales') {
     return (
       <SalesPendingFollowUpsView
         followUps={followUps}
@@ -869,6 +868,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             ? (rec) => onAddPatientNote({ followUp: rec })
             : undefined
         }
+        onUpdatePatientStage={onOpenStatusModal}
         onSuccess={() => onRefreshData?.()}
         onNotify={onNotify}
       />
@@ -885,11 +885,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         stageTab={activeTab}
         appointments={appointments}
         followUps={followUps}
+        followUpStaff={followUpStaff}
         hospitals={hospitals}
+        patients={patients}
+        currentUser={currentUser}
+        currentUserRole={currentUser.role}
         loading={loading}
-        onAddFollowUpNote={(apt, linkedFollowUp) =>
-          onAddStageFollowUpNote?.(apt, linkedFollowUp)
-        }
+        onViewDetails={onViewAppointmentDetails}
+        onViewPatientHistory={onViewPatientHistory}
         onUpdateStatus={(apt) =>
           onOpenNextStageStatusModal
             ? onOpenNextStageStatusModal(apt)
@@ -897,9 +900,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         }
         onAddPatientNote={
           onAddPatientNote
-            ? (apt) => onAddPatientNote({ appointment: apt })
+            ? (rec) => onAddPatientNote({ followUp: rec })
             : undefined
         }
+        onSuccess={() => onRefreshData?.()}
+        onNotify={onNotify}
       />
     );
   }

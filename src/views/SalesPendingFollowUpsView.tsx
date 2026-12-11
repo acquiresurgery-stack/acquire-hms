@@ -29,6 +29,7 @@ interface SalesPendingFollowUpsViewProps {
   onEditFollowUp?: (apt: Appointment) => void;
   onCompleteFollowUp?: (apt: Appointment) => void;
   onAddPatientNote?: (rec: FollowUpRecord) => void;
+  onUpdatePatientStage?: (apt: Appointment) => void;
   onSuccess: () => Promise<void> | void;
   onNotify: (type: 'success' | 'error' | 'info', title: string, message?: string) => void;
 }
@@ -46,6 +47,7 @@ export const SalesPendingFollowUpsView: React.FC<SalesPendingFollowUpsViewProps>
   onViewDetails,
   onViewPatientHistory,
   onAddPatientNote,
+  onUpdatePatientStage,
   onSuccess,
   onNotify,
 }) => {
@@ -64,6 +66,7 @@ export const SalesPendingFollowUpsView: React.FC<SalesPendingFollowUpsViewProps>
       onViewDetails={onViewDetails}
       onViewPatientHistory={onViewPatientHistory}
       onAddPatientNote={onAddPatientNote}
+      onUpdatePatientStage={onUpdatePatientStage}
       onSuccess={onSuccess}
       onNotify={onNotify}
     />

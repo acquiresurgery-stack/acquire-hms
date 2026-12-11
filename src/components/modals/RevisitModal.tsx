@@ -11,12 +11,15 @@ import type {
 import { TIME_SLOTS } from '../../types/hms';
 import {
   buildPrimaryComplaintOptions,
+  findHospitalTreatmentBySelection,
+  formatCurrency,
   formatDoctorAvailabilitySummary,
   getActiveLongLeaveForDate,
   getAvailableTimeSlotsForDoctor,
   getDoctorAvailabilityStatus,
   getLocalIsoDate,
   getPatientAppointments,
+  getTreatmentSurgeryCost,
   getWeekdayFromIsoDate,
   validateBookingForm,
 } from '../../utils/hmsLogic';
@@ -158,7 +161,9 @@ export const RevisitModal: React.FC<RevisitModalProps> = ({
     setTreatmentsError('');
     setHospitalTreatments([]);
 
-    apiFetch(`/api/hospitals/${encodeURIComponent(activeHospitalId)}/treatments`)
+    apiFetch(`/api/hospitals/${encodeURIComponent(activeHospitalId)}/treatments`, {
+      cache: 'no-store',
+    })
       .then(async (res) => {
         if (!res.ok) throw new Error('Unable to load hospital treatments.');
         return (await res.json()) as HospitalTreatment[];
@@ -199,6 +204,24 @@ export const RevisitModal: React.FC<RevisitModalProps> = ({
   const treatmentOptions = useMemo(
     () => buildPrimaryComplaintOptions(hospitalTreatments, activeHospitalId),
     [hospitalTreatments, activeHospitalId]
+  );
+
+  const selectedTreatmentObj = useMemo(
+    () =>
+      findHospitalTreatmentBySelection(
+        hospitalTreatments,
+        activeHospitalId,
+        chiefComplaint
+      ),
+    [hospitalTreatments, activeHospitalId, chiefComplaint]
+  );
+  const selectedTreatmentCost = getTreatmentSurgeryCost(selectedTreatmentObj);
+  const activeHospitalObj = useMemo(
+    () =>
+      (role === 'hospital' && selectedHospital) ||
+      hospitals.find((h) => h.id === activeHospitalId) ||
+      null,
+    [role, selectedHospital, hospitals, activeHospitalId]
   );
 
   const priorVisits = useMemo(
@@ -458,6 +481,20 @@ export const RevisitModal: React.FC<RevisitModalProps> = ({
                 }}
                 options={treatmentOptions}
               />
+              {selectedTreatmentObj && selectedTreatmentCost !== null && (
+                <div
+                  data-testid="revisit-selected-treatment-cost"
+                  className="mt-2 flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-emerald-50/80 border border-emerald-200/80 text-xs"
+                >
+                  <span className="text-emerald-900 font-medium truncate">
+                    Surgery Cost
+                    {activeHospitalObj?.name ? ` (${activeHospitalObj.name})` : ''}
+                  </span>
+                  <span className="font-bold text-emerald-800 tabular-nums shrink-0">
+                    {formatCurrency(selectedTreatmentCost)}
+                  </span>
+                </div>
+              )}
               {treatmentsError && (
                 <p className="text-xs text-amber-700 mt-1">{treatmentsError}</p>
               )}

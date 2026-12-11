@@ -11,6 +11,7 @@ import type {
 import {
   formatCurrency,
   formatFollowUpTimeDisplay,
+  formatPatientNoteDateTime,
   getConfirmationStatus,
   getLeadStatus,
   getPatientAppointments,
@@ -549,7 +550,7 @@ export const PatientHistoryModal: React.FC<PatientHistoryModalProps> = ({
                                         {item.scheduledDate ? ` · Scheduled ${item.scheduledDate}` : ''}
                                       </span>
                                       <span className="font-mono text-[10.5px] text-slate-400 tabular-nums">
-                                        {new Date(item.createdAt).toLocaleString()}
+                                        {formatPatientNoteDateTime(item.createdAt)}
                                       </span>
                                     </div>
                                     <p className="text-slate-700">{item.note}</p>

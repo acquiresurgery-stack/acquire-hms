@@ -11,11 +11,14 @@ import type {
 import { SOURCE_LIST } from '../../types/hms';
 import {
   buildHospitalTreatmentOptions,
+  findHospitalTreatmentBySelection,
+  formatCurrency,
   formatDoctorAvailabilitySummary,
   getActiveLongLeaveForDate,
   getAvailableTimeSlotsForDoctor,
   getDoctorAvailabilityStatus,
   getLocalIsoDate,
+  getTreatmentSurgeryCost,
   getWeekdayFromIsoDate,
   isSourceDetailsRequired,
   isTimeWithinDoctorAvailability,
@@ -280,6 +283,24 @@ export const BookingModal: React.FC<BookingModalProps> = ({
     return base;
   }, [form.bookingSource, initialPrefill?.bookingSource]);
 
+  const selectedTreatmentObj = useMemo(
+    () =>
+      findHospitalTreatmentBySelection(
+        hospitalTreatments,
+        activeHospitalId,
+        form.chiefComplaint || ''
+      ),
+    [hospitalTreatments, activeHospitalId, form.chiefComplaint]
+  );
+  const selectedTreatmentCost = getTreatmentSurgeryCost(selectedTreatmentObj);
+  const activeHospitalObj = useMemo(
+    () =>
+      (role === 'hospital' && selectedHospital) ||
+      hospitals.find((h) => h.id === activeHospitalId) ||
+      null,
+    [role, selectedHospital, hospitals, activeHospitalId]
+  );
+
   if (!open) return null;
 
   const selectedDoctorObj = availableDoctors.find((d) => d.name === form.doctorName);
@@ -348,6 +369,12 @@ export const BookingModal: React.FC<BookingModalProps> = ({
           sourceDetails: finalSourceDetails,
           remarks: finalSourceDetails,
           chiefComplaint: form.chiefComplaint || '',
+          ...(selectedTreatmentCost !== null
+            ? {
+                surgeryBudget: selectedTreatmentCost,
+                treatmentSurgeryCost: selectedTreatmentCost,
+              }
+            : {}),
           bookedBy:
             role === 'hospital'
               ? selectedHospital?.contactPerson || `${selectedHospital?.name || 'Hospital'} Staff`
@@ -515,6 +542,20 @@ export const BookingModal: React.FC<BookingModalProps> = ({
                     No treatments or conditions configured for this hospital yet.
                   </p>
                 )}
+              {selectedTreatmentObj && selectedTreatmentCost !== null && (
+                <div
+                  data-testid="booking-selected-treatment-cost"
+                  className="mt-2 flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-emerald-50/80 border border-emerald-200/80 text-xs"
+                >
+                  <span className="text-emerald-900 font-medium truncate">
+                    Surgery Cost
+                    {activeHospitalObj?.name ? ` (${activeHospitalObj.name})` : ''}
+                  </span>
+                  <span className="font-bold text-emerald-800 tabular-nums shrink-0">
+                    {formatCurrency(selectedTreatmentCost)}
+                  </span>
+                </div>
+              )}
               {treatmentsError && (
                 <p className="text-xs text-rose-600 mt-1">{treatmentsError}</p>
               )}

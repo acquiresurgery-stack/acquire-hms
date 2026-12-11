@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Building2, Phone, MapPin, Stethoscope, Calendar, Search, Sparkles } from 'lucide-react';
 import type { Hospital, Doctor, HospitalTreatment } from '../types/hms';
+import { formatCurrency, getTreatmentSurgeryCost } from '../utils/hmsLogic';
 import { IconButtonWithTooltip } from '../components/IconButtonWithTooltip';
 
 interface SalesHospitalDirectoryViewProps {
@@ -181,14 +182,22 @@ export const SalesHospitalDirectoryView: React.FC<SalesHospitalDirectoryViewProp
                         Procedures &amp; Treatments ({hospTreatments.length})
                       </h4>
                       <div className="flex flex-wrap gap-1.5">
-                        {hospTreatments.map((t) => (
-                          <span
-                            key={t.id}
-                            className="inline-flex items-center px-2 py-1 rounded-md bg-violet-50 text-violet-800 border border-violet-100 text-[11px] font-medium"
-                          >
-                            {t.name} {t.price ? `(₹${t.price})` : ''}
-                          </span>
-                        ))}
+                        {hospTreatments.map((t) => {
+                          const cost = getTreatmentSurgeryCost(t);
+                          return (
+                            <span
+                              key={t.id}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-violet-50 text-violet-800 border border-violet-100 text-[11px] font-medium tabular-nums"
+                            >
+                              <span>{t.name}</span>
+                              {cost !== null && (
+                                <span className="font-semibold text-emerald-700">
+                                  ({formatCurrency(cost)})
+                                </span>
+                              )}
+                            </span>
+                          );
+                        })}
                       </div>
                     </div>
                   )}

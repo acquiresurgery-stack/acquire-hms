@@ -557,6 +557,114 @@ export interface TreatmentSelectOption {
   value: string;
   label: string;
   sublabel?: string;
+  surgeryCost?: number | null;
+  treatmentId?: string;
+}
+
+export function getTreatmentSurgeryCost(
+  treatment?: HospitalTreatment | null
+): number | null {
+  if (!treatment) return null;
+  const candidates = [
+    treatment.surgeryCost,
+    treatment.price,
+    treatment.minPrice,
+    treatment.maxPrice,
+  ];
+  for (const candidate of candidates) {
+    if (
+      typeof candidate === 'number' &&
+      Number.isFinite(candidate) &&
+      candidate > 0
+    ) {
+      return Math.round(candidate * 100) / 100;
+    }
+  }
+  return null;
+}
+
+export function validateTreatmentSurgeryCost(raw: unknown): {
+  valid: boolean;
+  amount: number | null;
+  error?: string;
+} {
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    return {
+      valid: false,
+      amount: null,
+      error: 'Surgery Cost (₹) is required.',
+    };
+  }
+  const normalized = String(raw).trim().replace(/[₹,\s]/g, '');
+  if (!/^\d+(\.\d{1,2})?$/.test(normalized)) {
+    return {
+      valid: false,
+      amount: null,
+      error: 'Enter a valid positive numeric Surgery Cost (e.g. 45000 or 45000.50).',
+    };
+  }
+  const num = Number(normalized);
+  if (!Number.isFinite(num) || num <= 0) {
+    return {
+      valid: false,
+      amount: null,
+      error: 'Surgery Cost (₹) must be a positive amount greater than 0.',
+    };
+  }
+  if (num > 100_000_000) {
+    return {
+      valid: false,
+      amount: null,
+      error: 'Surgery Cost (₹) exceeds the maximum allowed amount.',
+    };
+  }
+  return {
+    valid: true,
+    amount: Math.round(num * 100) / 100,
+  };
+}
+
+export function buildHospitalTreatmentOptionValue(
+  treatment: HospitalTreatment,
+  scopedTreatments: HospitalTreatment[]
+): string {
+  const cleanName = (treatment.name || '').trim();
+  const cleanDept = (treatment.department || '').trim();
+  const duplicateCount = scopedTreatments.filter(
+    (t) => (t.name || '').trim().toLowerCase() === cleanName.toLowerCase()
+  ).length;
+  return duplicateCount > 1 && cleanDept ? `${cleanName} (${cleanDept})` : cleanName;
+}
+
+export function findHospitalTreatmentBySelection(
+  treatments: HospitalTreatment[],
+  hospitalId: string,
+  selectedTreatmentValue: string
+): HospitalTreatment | null {
+  const cleanHospitalId = (hospitalId || '').trim();
+  const cleanSelection = (selectedTreatmentValue || '').trim().toLowerCase();
+  if (!cleanHospitalId || !cleanSelection) return null;
+
+  const scoped = treatments.filter(
+    (t) =>
+      Boolean(t && String(t.name || '').trim()) &&
+      (!t.hospitalId || t.hospitalId === cleanHospitalId)
+  );
+  if (scoped.length === 0) return null;
+
+  // 1. Exact match against option value (handles disambiguated "Name (Department)")
+  const exactOptionMatch = scoped.find(
+    (t) =>
+      buildHospitalTreatmentOptionValue(t, scoped).trim().toLowerCase() ===
+      cleanSelection
+  );
+  if (exactOptionMatch) return exactOptionMatch;
+
+  // 2. Fallback exact match on treatment name
+  const exactNameMatch = scoped.find(
+    (t) => (t.name || '').trim().toLowerCase() === cleanSelection
+  );
+  return exactNameMatch || null;
 }
 
 export function buildHospitalTreatmentOptions(
@@ -583,12 +691,16 @@ export function buildHospitalTreatmentOptions(
     const cleanName = t.name.trim();
     const cleanDept = (t.department || '').trim();
     const cleanDesc = (t.description || '').trim();
+    const surgeryCost = getTreatmentSurgeryCost(t);
     const isDuplicateName = (nameCounts.get(cleanName.toLowerCase()) || 0) > 1;
     const value = isDuplicateName && cleanDept ? `${cleanName} (${cleanDept})` : cleanName;
     if (seen.has(value.toLowerCase())) continue;
     seen.add(value.toLowerCase());
 
     const subParts: string[] = [];
+    if (surgeryCost !== null) {
+      subParts.push(`Surgery Cost: ${formatCurrency(surgeryCost)}`);
+    }
     if (cleanDept) subParts.push(cleanDept);
     if (cleanDesc) subParts.push(cleanDesc);
 
@@ -596,6 +708,8 @@ export function buildHospitalTreatmentOptions(
       value,
       label: value,
       sublabel: subParts.length > 0 ? subParts.join(' · ') : undefined,
+      surgeryCost,
+      treatmentId: t.id,
     });
   }
   return options;
@@ -3880,6 +3994,231 @@ export function getPatientFollowUpHistory(
     );
 }
 
+export const STAGE_TAB_TO_FOLLOW_UP_TYPE: Record<SalesStageFollowUpTab, FollowUpType> = {
+  'package-followup': 'Package Follow-up',
+  'surgery-recommended-followup': 'Surgery Recommended Follow-up',
+  followup: 'General Follow-up',
+};
+
+export function getFollowUpTypeForTreatmentStage(status: string): FollowUpType | null {
+  const clean = String(status || '').trim().toLowerCase();
+  if (clean === 'package proposal') return 'Package Follow-up';
+  if (clean === 'surgery recommended' || clean === 'follow-up surgery') {
+    return 'Surgery Recommended Follow-up';
+  }
+  if (clean === 'follow up' || clean === 'follow-up') return 'General Follow-up';
+  return null;
+}
+
+export function isNonFollowUpStageStatus(status: string): boolean {
+  const clean = String(status || '').trim().toLowerCase();
+  return (
+    clean === 'surgery scheduled' ||
+    clean === 'surgery completed' ||
+    clean === 'surgery cancelled' ||
+    clean === 'medication done' ||
+    clean === 'cancelled' ||
+    clean === 'not arrived'
+  );
+}
+
+export interface SynchronizedFollowUpOptions {
+  stageTab?: SalesStageFollowUpTab;
+  scopedHospitalId?: string;
+  todayDate?: string;
+}
+
+export function resolveSynchronizedFollowUpRecords(
+  followUps: FollowUpRecord[],
+  appointments: Appointment[],
+  options: SynchronizedFollowUpOptions = {}
+): FollowUpRecord[] {
+  const todayDate = options.todayDate || getLocalIsoDate();
+  const scopedHospitalId = options.scopedHospitalId;
+  const stageTab = options.stageTab;
+  const targetType = stageTab ? STAGE_TAB_TO_FOLLOW_UP_TYPE[stageTab] : null;
+
+  const aptById = new Map<string, Appointment>();
+  for (const apt of appointments) {
+    if (apt?.id) aptById.set(apt.id, apt);
+  }
+  const latestActiveAptIds = new Set(
+    getLatestActivePatientAppointments(appointments).map((a) => a.id)
+  );
+
+  const reconciled: FollowUpRecord[] = [];
+  const seenAptIds = new Set<string>();
+
+  // Deduplicate input follow-up records sharing the same appointmentId (keep newest / completed record)
+  const dedupedByApt = new Map<string, FollowUpRecord>();
+  const standaloneFollowUps: FollowUpRecord[] = [];
+  for (const rec of followUps) {
+    if (!rec) continue;
+    const aptId = String(rec.appointmentId || '').trim();
+    if (!aptId) {
+      standaloneFollowUps.push(rec);
+      continue;
+    }
+    const existing = dedupedByApt.get(aptId);
+    if (!existing) {
+      dedupedByApt.set(aptId, rec);
+    } else {
+      const existingTs = new Date(existing.updatedAt || existing.createdAt || 0).getTime() || 0;
+      const recTs = new Date(rec.updatedAt || rec.createdAt || 0).getTime() || 0;
+      if (recTs > existingTs || (recTs === existingTs && rec.status === 'Follow-up Done' && existing.status !== 'Follow-up Done')) {
+        dedupedByApt.set(aptId, rec);
+      }
+    }
+  }
+
+  const orderedInputFollowUps = [...dedupedByApt.values(), ...standaloneFollowUps];
+
+  for (const rec of orderedInputFollowUps) {
+    if (!rec) continue;
+    if (scopedHospitalId && rec.hospitalId && rec.hospitalId !== scopedHospitalId) continue;
+
+    const aptId = String(rec.appointmentId || '').trim();
+    const linkedApt = aptId ? aptById.get(aptId) || null : null;
+    if (aptId) seenAptIds.add(aptId);
+
+    let effectiveRecord: FollowUpRecord = rec;
+
+    if (linkedApt) {
+      const actualStage = getActualAppointmentStatus(linkedApt);
+      const stageType = getFollowUpTypeForTreatmentStage(actualStage);
+      const isClosed = getLeadStatus(linkedApt) === 'Closed';
+      const isAptCompleted = linkedApt.followUpStatus === 'completed';
+
+      if ((isNonFollowUpStageStatus(actualStage) || isClosed || isAptCompleted) && rec.status !== 'Follow-up Done') {
+        effectiveRecord = {
+          ...rec,
+          ...(stageType ? { followUpType: stageType } : {}),
+          status: 'Follow-up Done',
+          completedAt: rec.completedAt || linkedApt.followUpCompletedAt || linkedApt.leadClosedAt || rec.updatedAt,
+          completedDate:
+            rec.completedDate ||
+            String(linkedApt.followUpCompletedAt || linkedApt.leadClosedAt || rec.updatedAt || todayDate).slice(0, 10),
+          completedBy: rec.completedBy || linkedApt.followUpCompletedBy || linkedApt.leadClosedBy || rec.updatedBy,
+        };
+      } else if (stageType && !isClosed) {
+        effectiveRecord = {
+          ...rec,
+          followUpType: stageType,
+          status: isAptCompleted ? 'Follow-up Done' : rec.status,
+        };
+      }
+    }
+
+    if (targetType) {
+      if (effectiveRecord.followUpType !== targetType) continue;
+      if (effectiveRecord.status !== 'Follow-up Done' && linkedApt) {
+        const actualStage = getActualAppointmentStatus(linkedApt);
+        const stageType = getFollowUpTypeForTreatmentStage(actualStage);
+        if (stageType !== targetType || getLeadStatus(linkedApt) === 'Closed') {
+          continue;
+        }
+        if (latestActiveAptIds.size > 0 && !latestActiveAptIds.has(linkedApt.id)) {
+          continue;
+        }
+      }
+    }
+
+    reconciled.push(effectiveRecord);
+  }
+
+  // Synthesize stage-backed follow-up records for any active stage appointment not yet in followUps
+  for (const apt of getLatestActivePatientAppointments(appointments)) {
+    if (!apt?.id || seenAptIds.has(apt.id)) continue;
+    if (scopedHospitalId && apt.hospitalId !== scopedHospitalId) continue;
+    if (getLeadStatus(apt) === 'Closed') continue;
+    if (apt.followUpStatus === 'completed') continue;
+
+    const actualStage = getActualAppointmentStatus(apt);
+    const stageType = getFollowUpTypeForTreatmentStage(actualStage);
+    if (!stageType) continue;
+    if (targetType && stageType !== targetType) continue;
+
+    const derivedDate =
+      getEffectiveStageNextFollowUpDate(apt) ||
+      (apt.packageUpdatedAt ? String(apt.packageUpdatedAt).slice(0, 10) : '') ||
+      (apt.appointmentDate ? String(apt.appointmentDate).slice(0, 10) : '') ||
+      todayDate;
+    const derivedTime = String(apt.nextFollowUpTime || apt.followUpTime || '').trim();
+    const latestNote = String(
+      apt.followUpNotes || apt.followUpRemarks || apt.packageRemarks || apt.remarks || ''
+    ).trim();
+
+    reconciled.push({
+      id: apt.id,
+      patientId: String(apt.patientId || apt.id),
+      patientName: String(apt.patientName || ''),
+      patientMobile: String(apt.patientMobile || ''),
+      hospitalId: String(apt.hospitalId || ''),
+      appointmentId: apt.id,
+      followUpType: stageType,
+      scheduledDate: derivedDate,
+      scheduledTime: derivedTime,
+      status: 'Pending',
+      latestNote,
+      notesHistory: latestNote
+        ? [
+            {
+              id: `derived-${apt.id}`,
+              note: latestNote,
+              status: 'Pending',
+              scheduledDate: derivedDate,
+              scheduledTime: derivedTime,
+              action: 'created',
+              createdAt: String(apt.createdAt || new Date().toISOString()),
+              createdBy: String(apt.bookedBy || apt.originalBookedBy || 'Staff'),
+            },
+          ]
+        : [],
+      assignedStaffId: String(apt.bookedByUserId || apt.originalBookedByUserId || ''),
+      assignedStaffName: String(
+        apt.salespersonName || apt.salesPersonName || apt.bookedBy || apt.originalBookedBy || 'Staff'
+      ),
+      createdAt: String(apt.createdAt || new Date().toISOString()),
+      createdBy: String(apt.bookedBy || apt.originalBookedBy || 'Staff'),
+      createdByUserId: String(apt.bookedByUserId || ''),
+      updatedAt: String(apt.packageUpdatedAt || apt.createdAt || new Date().toISOString()),
+      updatedBy: String(apt.bookedBy || 'Staff'),
+    });
+  }
+
+  return reconciled;
+}
+
+export function getSynchronizedStageFollowUpCounts(
+  followUps: FollowUpRecord[],
+  appointments: Appointment[],
+  todayDate: string = getLocalIsoDate()
+): SalesStageFollowUpCounts {
+  const pkgRecords = resolveSynchronizedFollowUpRecords(followUps, appointments, {
+    stageTab: 'package-followup',
+    todayDate,
+  });
+  const surgRecords = resolveSynchronizedFollowUpRecords(followUps, appointments, {
+    stageTab: 'surgery-recommended-followup',
+    todayDate,
+  });
+  const genRecords = resolveSynchronizedFollowUpRecords(followUps, appointments, {
+    stageTab: 'followup',
+    todayDate,
+  });
+
+  const pkgCount = organizeFollowUpsDashboard(pkgRecords, todayDate).counts.actionableTotal;
+  const surgCount = organizeFollowUpsDashboard(surgRecords, todayDate).counts.actionableTotal;
+  const genCount = organizeFollowUpsDashboard(genRecords, todayDate).counts.actionableTotal;
+
+  return {
+    'package-followup': pkgCount,
+    'surgery-recommended-followup': surgCount,
+    followup: genCount,
+    total: pkgCount + surgCount + genCount,
+  };
+}
+
 
 export function formatBookedByDisplay(
   apt?: Appointment | null,
@@ -5183,12 +5522,17 @@ export interface DirectoryDoctorMatch {
 
 export function getTreatmentPriceRange(treatment?: HospitalTreatment | null): PriceRange | null {
   if (!treatment) return null;
+  const directCost =
+    typeof treatment.surgeryCost === 'number' && !Number.isNaN(treatment.surgeryCost) && treatment.surgeryCost > 0
+      ? treatment.surgeryCost
+      : null;
   const minVal =
     typeof treatment.minPrice === 'number' && !Number.isNaN(treatment.minPrice) && treatment.minPrice > 0
       ? treatment.minPrice
-      : typeof treatment.price === 'number' && !Number.isNaN(treatment.price) && treatment.price > 0
-        ? treatment.price
-        : 0;
+      : directCost ??
+        (typeof treatment.price === 'number' && !Number.isNaN(treatment.price) && treatment.price > 0
+          ? treatment.price
+          : 0);
   const maxVal =
     typeof treatment.maxPrice === 'number' && !Number.isNaN(treatment.maxPrice) && treatment.maxPrice > 0
       ? treatment.maxPrice
@@ -6250,17 +6594,30 @@ export function formatPatientNoteDateTime(isoTimestamp: string | undefined | nul
   if (!raw) return '—';
   const parsed = new Date(raw);
   if (Number.isNaN(parsed.getTime())) return raw;
-  const datePart = parsed.toLocaleDateString('en-GB', {
+
+  const dateParts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Kolkata',
     day: '2-digit',
     month: 'short',
     year: 'numeric',
-  });
-  const timePart = parsed.toLocaleTimeString('en-US', {
+  }).formatToParts(parsed);
+  const day = dateParts.find((p) => p.type === 'day')?.value || '';
+  const month = dateParts.find((p) => p.type === 'month')?.value || '';
+  const year = dateParts.find((p) => p.type === 'year')?.value || '';
+  const datePart = `${day} ${month} ${year}`.trim();
+
+  const timeParts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Kolkata',
     hour: '2-digit',
     minute: '2-digit',
     hour12: true,
-  });
-  return `${datePart} · ${timePart}`;
+  }).formatToParts(parsed);
+  const hour = timeParts.find((p) => p.type === 'hour')?.value || '';
+  const minute = timeParts.find((p) => p.type === 'minute')?.value || '';
+  const dayPeriod = (timeParts.find((p) => p.type === 'dayPeriod')?.value || '').toUpperCase();
+  const timePart = `${hour}:${minute} ${dayPeriod}`.trim();
+
+  return `${datePart} · ${timePart} IST`;
 }
 
 export function sortPatientNotesNewestFirst<T extends { createdAt?: string }>(notes: T[]): T[] {
@@ -6344,6 +6701,7 @@ export function resolvePatientNoteTarget(input: ResolvePatientNoteTargetInput): 
 
   const resolvedCaseNumber = String(pat?.caseNumber || '').trim();
   const resolvedRecordId = String(pat?.id || fu?.patientRecordId || '').trim();
+  const resolvedAppointmentId = String(apt?.id || fu?.appointmentId || '').trim();
   const resolvedName = String(pat?.name || apt?.patientName || fu?.patientName || 'Patient').trim();
   const resolvedMobile = String(pat?.mobile || apt?.patientMobile || fu?.patientMobile || '').trim();
   const resolvedHospitalId = String(
@@ -6354,6 +6712,7 @@ export function resolvePatientNoteTarget(input: ResolvePatientNoteTargetInput): 
     patientId: resolvedPatientId || resolvedCaseNumber || resolvedRecordId,
     ...(resolvedCaseNumber ? { caseNumber: resolvedCaseNumber } : {}),
     ...(resolvedRecordId ? { patientRecordId: resolvedRecordId } : {}),
+    ...(resolvedAppointmentId ? { appointmentId: resolvedAppointmentId } : {}),
     patientName: resolvedName,
     ...(resolvedMobile ? { patientMobile: resolvedMobile } : {}),
     ...(resolvedHospitalId ? { hospitalId: resolvedHospitalId } : {}),

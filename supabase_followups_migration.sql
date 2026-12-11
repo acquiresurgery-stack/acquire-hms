@@ -142,10 +142,26 @@ CREATE POLICY hms_patient_followups_select_scoped
       SELECT 1
       FROM public.hms_user_profiles u
       WHERE u.auth_user_id = auth.uid()
+        AND u.status IS DISTINCT FROM 'Inactive'
         AND (
           u.role = 'admin'
           OR (u.role IN ('front_desk', 'hospital_admin') AND u.hospital_id = hms_patient_followups.hospital_id)
-          OR (u.role = 'sales' AND (u.id::text = hms_patient_followups.created_by_user_id OR u.id::text = hms_patient_followups.assigned_staff_id))
+          OR (
+            u.role = 'sales'
+            AND (
+              u.id::text = hms_patient_followups.created_by_user_id
+              OR u.id::text = hms_patient_followups.assigned_staff_id
+              OR EXISTS (
+                SELECT 1
+                FROM public.hms_appointments a
+                WHERE a.booked_by_user_id::text = u.id::text
+                  AND (
+                    (hms_patient_followups.appointment_id IS NOT NULL AND a.id = hms_patient_followups.appointment_id)
+                    OR a.patient_id = hms_patient_followups.patient_id
+                  )
+              )
+            )
+          )
         )
     )
   );
@@ -159,10 +175,26 @@ CREATE POLICY hms_patient_followups_write_scoped
       SELECT 1
       FROM public.hms_user_profiles u
       WHERE u.auth_user_id = auth.uid()
+        AND u.status IS DISTINCT FROM 'Inactive'
         AND (
           u.role = 'admin'
           OR (u.role IN ('front_desk', 'hospital_admin') AND u.hospital_id = hms_patient_followups.hospital_id)
-          OR (u.role = 'sales' AND (u.id::text = hms_patient_followups.created_by_user_id OR u.id::text = hms_patient_followups.assigned_staff_id))
+          OR (
+            u.role = 'sales'
+            AND (
+              u.id::text = hms_patient_followups.created_by_user_id
+              OR u.id::text = hms_patient_followups.assigned_staff_id
+              OR EXISTS (
+                SELECT 1
+                FROM public.hms_appointments a
+                WHERE a.booked_by_user_id::text = u.id::text
+                  AND (
+                    (hms_patient_followups.appointment_id IS NOT NULL AND a.id = hms_patient_followups.appointment_id)
+                    OR a.patient_id = hms_patient_followups.patient_id
+                  )
+              )
+            )
+          )
         )
     )
   )
@@ -171,10 +203,26 @@ CREATE POLICY hms_patient_followups_write_scoped
       SELECT 1
       FROM public.hms_user_profiles u
       WHERE u.auth_user_id = auth.uid()
+        AND u.status IS DISTINCT FROM 'Inactive'
         AND (
           u.role = 'admin'
           OR (u.role IN ('front_desk', 'hospital_admin') AND u.hospital_id = hms_patient_followups.hospital_id)
-          OR (u.role = 'sales' AND (u.id::text = hms_patient_followups.created_by_user_id OR u.id::text = hms_patient_followups.assigned_staff_id))
+          OR (
+            u.role = 'sales'
+            AND (
+              u.id::text = hms_patient_followups.created_by_user_id
+              OR u.id::text = hms_patient_followups.assigned_staff_id
+              OR EXISTS (
+                SELECT 1
+                FROM public.hms_appointments a
+                WHERE a.booked_by_user_id::text = u.id::text
+                  AND (
+                    (hms_patient_followups.appointment_id IS NOT NULL AND a.id = hms_patient_followups.appointment_id)
+                    OR a.patient_id = hms_patient_followups.patient_id
+                  )
+              )
+            )
+          )
         )
     )
   );

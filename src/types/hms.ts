@@ -6,6 +6,7 @@ export interface HospitalTreatment {
   name: string;
   department: string;
   description?: string;
+  surgeryCost?: number;
   price?: number;
   minPrice?: number;
   maxPrice?: number;
@@ -124,6 +125,7 @@ export interface Patient {
   leadClosedAt?: string;
   leadClosedBy?: string;
   packageAmount?: number | null;
+  treatmentSurgeryCost?: number | null;
   packageRemarks?: string;
   packageUpdatedAt?: string;
   cancellationReason?: string;
@@ -304,6 +306,7 @@ export interface Appointment {
   surgeryName: string;
   surgeonName: string;
   surgeryBudget?: number | null;
+  treatmentSurgeryCost?: number | null;
   packageAmount?: number | null;
   packageRemarks?: string;
   packageUpdatedAt?: string;
@@ -564,6 +567,7 @@ export interface PatientNote {
   patientId: string;
   caseNumber?: string;
   patientRecordId?: string;
+  appointmentId?: string;
   patientName: string;
   patientMobile?: string;
   hospitalId?: string;
@@ -578,6 +582,7 @@ export interface PatientNoteTarget {
   patientId: string;
   caseNumber?: string;
   patientRecordId?: string;
+  appointmentId?: string;
   patientName: string;
   patientMobile?: string;
   hospitalId?: string;

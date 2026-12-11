@@ -51,8 +51,11 @@ export const PatientNotesModal: React.FC<PatientNotesModalProps> = ({
       if (t.caseNumber) params.set('caseNumber', t.caseNumber);
       if (t.patientRecordId) params.set('patientRecordId', t.patientRecordId);
       if (t.patientMobile) params.set('patientMobile', t.patientMobile);
+      if (t.appointmentId) params.set('appointmentId', t.appointmentId);
 
-      const res = await apiFetch(`/api/patient-notes?${params.toString()}`);
+      const res = await apiFetch(`/api/patient-notes?${params.toString()}`, {
+        cache: 'no-store',
+      });
       const data = (await res.json().catch(() => ({}))) as {
         notes?: PatientNote[];
         error?: string;
@@ -81,6 +84,7 @@ export const PatientNotesModal: React.FC<PatientNotesModalProps> = ({
     target?.caseNumber,
     target?.patientRecordId,
     target?.patientMobile,
+    target?.appointmentId,
   ]);
 
   useEffect(() => {
@@ -115,6 +119,7 @@ export const PatientNotesModal: React.FC<PatientNotesModalProps> = ({
           patientId: target.patientId,
           caseNumber: target.caseNumber || '',
           patientRecordId: target.patientRecordId || '',
+          appointmentId: target.appointmentId || '',
           patientName: target.patientName,
           patientMobile: target.patientMobile || '',
           hospitalId: target.hospitalId || '',

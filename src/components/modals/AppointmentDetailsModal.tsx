@@ -542,9 +542,14 @@ export const AppointmentDetailsModal: React.FC<AppointmentDetailsModalProps> = (
                 )}
                 {(activeAppointment?.packageAmount != null ||
                   activeAppointment?.surgeryBudget != null ||
+                  activeAppointment?.treatmentSurgeryCost != null ||
                   mergedPatient?.packageAmount != null) && (
                   <div>
-                    <span className="text-slate-500 block">Package Proposal Amount</span>
+                    <span className="text-slate-500 block">
+                      {activeAppointment?.packageAmount != null || mergedPatient?.packageAmount != null
+                        ? 'Package Proposal Amount'
+                        : 'Hospital Surgery Cost'}
+                    </span>
                     <span
                       data-testid="details-surgery-budget"
                       className="font-semibold text-violet-800 tabular-nums"
@@ -552,6 +557,7 @@ export const AppointmentDetailsModal: React.FC<AppointmentDetailsModalProps> = (
                       {formatCurrency(
                         (activeAppointment?.packageAmount ??
                           activeAppointment?.surgeryBudget ??
+                          activeAppointment?.treatmentSurgeryCost ??
                           mergedPatient?.packageAmount)!
                       )}
                     </span>

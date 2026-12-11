@@ -15,6 +15,7 @@ import {
   UserCheck,
   X,
   StickyNote,
+  ArrowRightLeft,
 } from 'lucide-react';
 import {
   FOLLOW_UP_TYPES,
@@ -26,22 +27,31 @@ import {
   type FollowUpWorkflowStatus,
   type Hospital,
   type Patient,
+  type PatientNote,
+  type SalesStageFollowUpTab,
   type UserAccount,
   type UserRole,
 } from '../types/hms';
 import { apiFetch } from '../utils/api';
 import {
+  STAGE_TAB_TO_FOLLOW_UP_TYPE,
   filterFollowUpRecords,
   formatFollowUpTimeDisplay,
+  formatPatientNoteDateTime,
+  formatPatientNoteRoleLabel,
+  getActualAppointmentStatus,
   getFollowUpScheduleBucket,
   getLocalIsoDate,
   getPatientAvatarClasses,
   getPatientInitials,
   organizeFollowUpsDashboard,
   resolveHospitalName,
+  resolveSynchronizedFollowUpRecords,
+  sortPatientNotesNewestFirst,
 } from '../utils/hmsLogic';
 import { SearchableSelect } from './SearchableSelect';
 import { ActionMenu } from './ActionMenu';
+import { StatusBadge } from './StatusBadge';
 
 export type FollowUpDashboardTab =
   | 'actionable'
@@ -82,17 +92,29 @@ function getFollowUpStatusBadgeClass(status: FollowUpWorkflowStatus): string {
 }
 
 function formatDateTimeDisplay(iso?: string): string {
-  if (!iso) return '—';
-  const dt = new Date(iso);
-  if (Number.isNaN(dt.getTime())) return iso;
-  return dt.toLocaleString(undefined, {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+  return formatPatientNoteDateTime(iso);
 }
+
+const LOCKED_STAGE_META: Record<
+  SalesStageFollowUpTab,
+  {
+    title: string;
+    subtitle: string;
+  }
+> = {
+  'package-followup': {
+    title: 'Package Follow-up',
+    subtitle: 'Manage follow-ups for patients in the Package Proposal stage, synced with Front Desk.',
+  },
+  'surgery-recommended-followup': {
+    title: 'Surgery Recommended Follow-up',
+    subtitle: 'Manage follow-ups for patients in the Surgery Recommended stage, synced with Front Desk.',
+  },
+  followup: {
+    title: 'Follow-up',
+    subtitle: 'Manage general Follow-up stage patients, notes, reschedules, and stage transitions.',
+  },
+};
 
 interface PendingFollowUpsTableProps {
   followUps?: FollowUpRecord[];
@@ -104,11 +126,13 @@ interface PendingFollowUpsTableProps {
   currentUser?: UserAccount | null;
   currentUserRole?: UserRole;
   scopedHospitalId?: string;
+  lockedStageTab?: SalesStageFollowUpTab;
   loading?: boolean;
   tableTestId?: string;
   onViewDetails?: (apt: Appointment) => void;
   onViewPatientHistory?: (patient: Patient | null) => void;
   onAddPatientNote?: (rec: FollowUpRecord) => void;
+  onUpdatePatientStage?: (apt: Appointment) => void;
   onSuccess: () => Promise<void> | void;
   onNotify: (type: 'success' | 'error' | 'info', title: string, message?: string) => void;
 }
@@ -121,14 +145,21 @@ export const PendingFollowUpsTable: React.FC<PendingFollowUpsTableProps> = ({
   patients = [],
   currentUser = null,
   scopedHospitalId,
+  lockedStageTab,
   loading = false,
   tableTestId = 'pending-followups-table',
   onViewDetails,
   onViewPatientHistory,
   onAddPatientNote,
+  onUpdatePatientStage,
   onSuccess,
   onNotify,
 }) => {
+  const lockedFollowUpType: FollowUpType | null = lockedStageTab
+    ? STAGE_TAB_TO_FOLLOW_UP_TYPE[lockedStageTab]
+    : null;
+  const lockedMeta = lockedStageTab ? LOCKED_STAGE_META[lockedStageTab] : null;
+
   const [now, setNow] = useState<Date>(() => new Date());
   const [activeTab, setActiveTab] = useState<FollowUpDashboardTab>('actionable');
   const [searchTerm, setSearchTerm] = useState('');
@@ -136,6 +167,13 @@ export const PendingFollowUpsTable: React.FC<PendingFollowUpsTableProps> = ({
   const [statusFilter, setStatusFilter] = useState<FollowUpWorkflowStatus | 'All'>('All');
   const [hospitalFilter, setHospitalFilter] = useState<string>('All');
   const [refreshing, setRefreshing] = useState(false);
+
+  useEffect(() => {
+    setActiveTab('actionable');
+    setSearchTerm('');
+    setStatusFilter('All');
+    setTypeFilter('All');
+  }, [lockedStageTab]);
 
   // Create Follow-Up Modal State
   const [createOpen, setCreateOpen] = useState(false);
@@ -169,6 +207,56 @@ export const PendingFollowUpsTable: React.FC<PendingFollowUpsTableProps> = ({
   // Notes History Modal State
   const [historyTarget, setHistoryTarget] = useState<FollowUpRecord | null>(null);
 
+  // Unified Supabase Patient Notes (shared between Sales & Front Desk) for Note / History modals
+  const [unifiedNotes, setUnifiedNotes] = useState<PatientNote[]>([]);
+  const [unifiedNotesLoading, setUnifiedNotesLoading] = useState(false);
+
+  const activeNotesModalTarget = noteTarget || historyTarget;
+
+  useEffect(() => {
+    if (!activeNotesModalTarget) {
+      setUnifiedNotes([]);
+      setUnifiedNotesLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    const loadUnifiedNotes = async () => {
+      setUnifiedNotesLoading(true);
+      try {
+        const params = new URLSearchParams();
+        if (activeNotesModalTarget.patientId) params.set('patientId', activeNotesModalTarget.patientId);
+        if (activeNotesModalTarget.patientRecordId) {
+          params.set('patientRecordId', activeNotesModalTarget.patientRecordId);
+        }
+        if (activeNotesModalTarget.patientMobile) {
+          params.set('patientMobile', activeNotesModalTarget.patientMobile);
+        }
+        if (activeNotesModalTarget.appointmentId) {
+          params.set('appointmentId', activeNotesModalTarget.appointmentId);
+        }
+        const res = await apiFetch(`/api/patient-notes?${params.toString()}`, {
+          cache: 'no-store',
+        });
+        const data = await res.json().catch(() => null);
+        if (!cancelled && res.ok && Array.isArray(data?.notes)) {
+          setUnifiedNotes(sortPatientNotesNewestFirst(data.notes));
+        }
+      } catch {
+        // fallback to follow-up notesHistory below
+      } finally {
+        if (!cancelled) {
+          setUnifiedNotesLoading(false);
+        }
+      }
+    };
+
+    void loadUnifiedNotes();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeNotesModalTarget]);
+
   // Auto-refresh clock so future follow-ups appear automatically when their date arrives
   useEffect(() => {
     const tick = () => setNow(new Date());
@@ -188,9 +276,12 @@ export const PendingFollowUpsTable: React.FC<PendingFollowUpsTableProps> = ({
   const todayDate = getLocalIsoDate(now);
 
   const scopedFollowUps = useMemo(() => {
-    if (!scopedHospitalId) return followUps;
-    return followUps.filter((f) => !f.hospitalId || f.hospitalId === scopedHospitalId);
-  }, [followUps, scopedHospitalId]);
+    return resolveSynchronizedFollowUpRecords(followUps, appointments, {
+      stageTab: lockedStageTab,
+      scopedHospitalId,
+      todayDate,
+    });
+  }, [followUps, appointments, lockedStageTab, scopedHospitalId, todayDate]);
 
   const buckets = useMemo(
     () => organizeFollowUpsDashboard(scopedFollowUps, todayDate),
@@ -216,7 +307,7 @@ export const PendingFollowUpsTable: React.FC<PendingFollowUpsTableProps> = ({
   const filteredRecords = useMemo(() => {
     return filterFollowUpRecords(activeBucketRecords, {
       searchTerm,
-      followUpType: typeFilter,
+      followUpType: lockedFollowUpType ?? typeFilter,
       statusFilter: activeTab === 'completed' ? 'All' : statusFilter,
       hospitalId: scopedHospitalId ? 'All' : hospitalFilter,
       hospitals,
@@ -224,6 +315,7 @@ export const PendingFollowUpsTable: React.FC<PendingFollowUpsTableProps> = ({
   }, [
     activeBucketRecords,
     searchTerm,
+    lockedFollowUpType,
     typeFilter,
     activeTab,
     statusFilter,
@@ -319,7 +411,7 @@ export const PendingFollowUpsTable: React.FC<PendingFollowUpsTableProps> = ({
   const openCreateModal = () => {
     setCreatePatientKey('');
     setCreateAppointmentId('');
-    setCreateType('General Follow-up');
+    setCreateType(lockedFollowUpType ?? 'General Follow-up');
     setCreateDate('');
     setCreateTime('');
     setCreateStaffId(currentUser?.id || staffOptions[0]?.id || '');
@@ -652,7 +744,9 @@ export const PendingFollowUpsTable: React.FC<PendingFollowUpsTableProps> = ({
             <div className="min-w-0">
               <div className="flex items-center gap-2.5">
                 <h2 className="font-display text-[15px] font-bold text-slate-900">
-                  {summaryTabs.find((t) => t.key === activeTab)?.label || 'Pending Follow-Ups'}
+                  {lockedMeta
+                    ? `${lockedMeta.title} · ${summaryTabs.find((t) => t.key === activeTab)?.label || 'Due & Overdue'}`
+                    : summaryTabs.find((t) => t.key === activeTab)?.label || 'Pending Follow-Ups'}
                 </h2>
                 <span
                   data-testid="pending-followups-count"
@@ -663,10 +757,12 @@ export const PendingFollowUpsTable: React.FC<PendingFollowUpsTableProps> = ({
               </div>
               <p className="text-xs text-slate-500 mt-0.5">
                 {activeTab === 'upcoming'
-                  ? 'Future scheduled follow-ups stay here and move into Pending Follow-Ups automatically on their scheduled date.'
+                  ? 'Future scheduled follow-ups stay here and move into Due Follow-ups automatically on their scheduled date.'
                   : activeTab === 'completed'
                     ? 'Completed follow-ups remain archived here and inside each patient profile with full note history.'
-                    : 'Track Due Today and Overdue patient follow-ups across Package, Surgery Recommended, and General stages.'}
+                    : lockedMeta
+                      ? lockedMeta.subtitle
+                      : 'Track Due Today and Overdue patient follow-ups across Package, Surgery Recommended, and General stages.'}
               </p>
             </div>
 
@@ -718,19 +814,21 @@ export const PendingFollowUpsTable: React.FC<PendingFollowUpsTableProps> = ({
               )}
             </div>
 
-            <select
-              aria-label="Filter by Follow-up Type"
-              value={typeFilter}
-              onChange={(e) => setTypeFilter(e.target.value as FollowUpType | 'All')}
-              className="h-9 px-3 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
-            >
-              <option value="All">All Follow-up Types</option>
-              {FOLLOW_UP_TYPES.map((t) => (
-                <option key={t} value={t}>
-                  {t}
-                </option>
-              ))}
-            </select>
+            {!lockedFollowUpType && (
+              <select
+                aria-label="Filter by Follow-up Type"
+                value={typeFilter}
+                onChange={(e) => setTypeFilter(e.target.value as FollowUpType | 'All')}
+                className="h-9 px-3 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+              >
+                <option value="All">All Follow-up Types</option>
+                {FOLLOW_UP_TYPES.map((t) => (
+                  <option key={t} value={t}>
+                    {t}
+                  </option>
+                ))}
+              </select>
+            )}
 
             {activeTab !== 'completed' && (
               <select
@@ -792,17 +890,37 @@ export const PendingFollowUpsTable: React.FC<PendingFollowUpsTableProps> = ({
               ) : filteredRecords.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="py-12 text-center text-xs text-slate-500">
-                    {searchTerm.trim() || typeFilter !== 'All' || statusFilter !== 'All'
-                      ? 'No follow-ups match your current filters.'
-                      : activeTab === 'upcoming'
-                        ? 'No future follow-ups scheduled.'
-                        : activeTab === 'completed'
-                          ? 'No completed follow-ups recorded yet.'
-                          : activeTab === 'overdue'
-                            ? 'No overdue follow-ups.'
-                            : activeTab === 'due_today'
-                              ? 'No follow-ups due today.'
-                              : 'No due or overdue pending follow-ups right now.'}
+                    <div className="flex flex-col items-center gap-2">
+                      <span>
+                        {searchTerm.trim() || typeFilter !== 'All' || statusFilter !== 'All'
+                          ? 'No follow-ups match your current filters.'
+                          : activeTab === 'upcoming'
+                            ? 'No future follow-ups scheduled.'
+                            : activeTab === 'completed'
+                              ? 'No completed follow-ups recorded yet.'
+                              : activeTab === 'overdue'
+                                ? 'No overdue follow-ups.'
+                                : activeTab === 'due_today'
+                                  ? 'No follow-ups due today.'
+                                  : 'No due or overdue follow-ups right now.'}
+                      </span>
+                      {activeTab === 'actionable' &&
+                        !searchTerm.trim() &&
+                        statusFilter === 'All' &&
+                        buckets.counts.upcoming > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setActiveTab('upcoming')}
+                            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 cursor-pointer"
+                          >
+                            <CalendarClock className="w-3.5 h-3.5" />
+                            <span>
+                              View {buckets.counts.upcoming} Upcoming Follow-up
+                              {buckets.counts.upcoming === 1 ? '' : 's'}
+                            </span>
+                          </button>
+                        )}
+                    </div>
                   </td>
                 </tr>
               ) : (
@@ -813,6 +931,17 @@ export const PendingFollowUpsTable: React.FC<PendingFollowUpsTableProps> = ({
                     : '';
                   const telDigits = String(rec.patientMobile || '').replace(/[^\d+]/g, '');
                   const noteCount = Array.isArray(rec.notesHistory) ? rec.notesHistory.length : 0;
+                  const linkedApt =
+                    (rec.appointmentId && appointments.find((a) => a.id === rec.appointmentId)) ||
+                    appointments.find(
+                      (a) =>
+                        (rec.patientId && a.patientId === rec.patientId) ||
+                        (rec.patientMobile &&
+                          String(a.patientMobile || '').replace(/\D/g, '').slice(-10) ===
+                            String(rec.patientMobile || '').replace(/\D/g, '').slice(-10))
+                    ) ||
+                    null;
+                  const linkedStage = linkedApt ? getActualAppointmentStatus(linkedApt) : '';
 
                   return (
                     <tr
@@ -866,13 +995,21 @@ export const PendingFollowUpsTable: React.FC<PendingFollowUpsTableProps> = ({
                       </td>
 
                       <td className="py-3.5 px-4 align-middle whitespace-nowrap">
-                        <span
-                          className={`inline-flex items-center px-2.5 py-1 rounded-md text-[11.5px] font-semibold border ${getFollowUpTypeBadgeClass(
-                            rec.followUpType
-                          )}`}
-                        >
-                          {rec.followUpType}
-                        </span>
+                        <div className="flex flex-col items-start gap-1">
+                          <span
+                            className={`inline-flex items-center px-2.5 py-1 rounded-md text-[11.5px] font-semibold border ${getFollowUpTypeBadgeClass(
+                              rec.followUpType
+                            )}`}
+                          >
+                            {rec.followUpType}
+                          </span>
+                          {linkedStage && (
+                            <div className="flex items-center gap-1">
+                              <span className="text-[10.5px] font-medium text-slate-400">Stage:</span>
+                              <StatusBadge status={linkedStage} />
+                            </div>
+                          )}
+                        </div>
                       </td>
 
                       <td className="py-3.5 px-4 align-middle whitespace-nowrap tabular-nums">
@@ -917,16 +1054,14 @@ export const PendingFollowUpsTable: React.FC<PendingFollowUpsTableProps> = ({
                               <span className="text-slate-400 italic">No notes added yet</span>
                             )}
                           </p>
-                          {noteCount > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => setHistoryTarget(rec)}
-                              className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-700 hover:text-blue-800 cursor-pointer"
-                            >
-                              <History className="w-3 h-3" />
-                              <span>History ({noteCount})</span>
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            onClick={() => setHistoryTarget(rec)}
+                            className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-700 hover:text-blue-800 cursor-pointer"
+                          >
+                            <History className="w-3 h-3" />
+                            <span>{noteCount > 0 ? `History (${noteCount})` : 'View Notes'}</span>
+                          </button>
                         </div>
                       </td>
 
@@ -976,9 +1111,30 @@ export const PendingFollowUpsTable: React.FC<PendingFollowUpsTableProps> = ({
                             <span>Update Status</span>
                           </button>
 
+                          {onUpdatePatientStage && linkedApt && (
+                            <button
+                              type="button"
+                              onClick={() => onUpdatePatientStage(linkedApt)}
+                              data-testid={`update-stage-btn-${rec.id}`}
+                              className="inline-flex items-center gap-1 h-8 px-2.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors cursor-pointer shadow-xs"
+                            >
+                              <ArrowRightLeft className="w-3.5 h-3.5" />
+                              <span>Update Stage</span>
+                            </button>
+                          )}
+
                           <ActionMenu
                             ariaLabel={`More actions for ${rec.patientName}`}
                             items={[
+                              ...(onUpdatePatientStage && linkedApt
+                                ? [
+                                    {
+                                      label: 'Update Stage',
+                                      icon: ArrowRightLeft,
+                                      onClick: () => onUpdatePatientStage(linkedApt),
+                                    },
+                                  ]
+                                : []),
                               ...(onAddPatientNote
                                 ? [
                                     {
@@ -1104,7 +1260,7 @@ export const PendingFollowUpsTable: React.FC<PendingFollowUpsTableProps> = ({
                     Follow-up Type <span className="text-rose-600">*</span>
                   </label>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                    {FOLLOW_UP_TYPES.map((t) => {
+                    {(lockedFollowUpType ? [lockedFollowUpType] : FOLLOW_UP_TYPES).map((t) => {
                       const active = createType === t;
                       return (
                         <button
@@ -1314,29 +1470,67 @@ export const PendingFollowUpsTable: React.FC<PendingFollowUpsTableProps> = ({
                   </div>
                 </div>
 
-                {Array.isArray(noteTarget.notesHistory) && noteTarget.notesHistory.length > 0 && (
+                {(unifiedNotesLoading ||
+                  unifiedNotes.length > 0 ||
+                  (Array.isArray(noteTarget.notesHistory) && noteTarget.notesHistory.length > 0)) && (
                   <div className="pt-3 border-t border-slate-200 space-y-2">
                     <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
                       <History className="w-3.5 h-3.5 text-slate-400" />
-                      <span>Previous Notes History ({noteTarget.notesHistory.length})</span>
+                      <span>
+                        Previous Notes History (
+                        {unifiedNotes.length > 0
+                          ? unifiedNotes.length
+                          : Array.isArray(noteTarget.notesHistory)
+                            ? noteTarget.notesHistory.length
+                            : 0}
+                        )
+                      </span>
                     </div>
-                    <div className="max-h-44 overflow-y-auto space-y-2 pr-1">
-                      {[...noteTarget.notesHistory].reverse().map((item) => (
-                        <div
-                          key={item.id}
-                          className="p-2.5 rounded-lg bg-slate-50 border border-slate-200/80 text-xs space-y-1"
-                        >
-                          <p className="text-slate-800 font-medium">{item.note}</p>
-                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 tabular-nums">
-                            <span>
-                              {item.createdBy}
-                              {item.status ? ` · ${item.status}` : ''}
-                            </span>
-                            <span>{formatDateTimeDisplay(item.createdAt)}</span>
+                    {unifiedNotesLoading && unifiedNotes.length === 0 ? (
+                      <p className="text-xs text-slate-500 py-2">Loading shared notes...</p>
+                    ) : unifiedNotes.length > 0 ? (
+                      <div className="max-h-48 overflow-y-auto space-y-2 pr-1">
+                        {unifiedNotes.map((item) => (
+                          <div
+                            key={item.id}
+                            className="p-2.5 rounded-lg bg-slate-50 border border-slate-200/80 text-xs space-y-1"
+                          >
+                            <p className="text-slate-800 font-medium whitespace-pre-wrap break-words">
+                              {item.note}
+                            </p>
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 tabular-nums">
+                              <span>
+                                {item.createdByName || 'Staff'}
+                                {item.createdByRole
+                                  ? ` · ${formatPatientNoteRoleLabel(item.createdByRole)}`
+                                  : ''}
+                              </span>
+                              <span>{formatDateTimeDisplay(item.createdAt)}</span>
+                            </div>
                           </div>
-                        </div>
-                      ))}
-                    </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="max-h-48 overflow-y-auto space-y-2 pr-1">
+                        {[...noteTarget.notesHistory].reverse().map((item) => (
+                          <div
+                            key={item.id}
+                            className="p-2.5 rounded-lg bg-slate-50 border border-slate-200/80 text-xs space-y-1"
+                          >
+                            <p className="text-slate-800 font-medium whitespace-pre-wrap break-words">
+                              {item.note}
+                            </p>
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 tabular-nums">
+                              <span>
+                                {item.createdBy}
+                                {item.status ? ` · ${item.status}` : ''}
+                              </span>
+                              <span>{formatDateTimeDisplay(item.createdAt)}</span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -1504,27 +1698,29 @@ export const PendingFollowUpsTable: React.FC<PendingFollowUpsTableProps> = ({
                   </div>
                 )}
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                  <div>
-                    <label
-                      htmlFor="status-followup-type"
-                      className="block text-xs font-semibold text-slate-700 mb-1.5"
-                    >
-                      Follow-up Type
-                    </label>
-                    <select
-                      id="status-followup-type"
-                      value={statusTypeDraft}
-                      onChange={(e) => setStatusTypeDraft(e.target.value as FollowUpType)}
-                      className="w-full h-10 px-3 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
-                    >
-                      {FOLLOW_UP_TYPES.map((t) => (
-                        <option key={t} value={t}>
-                          {t}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                <div className={`grid grid-cols-1 ${lockedFollowUpType ? '' : 'sm:grid-cols-2'} gap-3.5`}>
+                  {!lockedFollowUpType && (
+                    <div>
+                      <label
+                        htmlFor="status-followup-type"
+                        className="block text-xs font-semibold text-slate-700 mb-1.5"
+                      >
+                        Follow-up Type
+                      </label>
+                      <select
+                        id="status-followup-type"
+                        value={statusTypeDraft}
+                        onChange={(e) => setStatusTypeDraft(e.target.value as FollowUpType)}
+                        className="w-full h-10 px-3 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                      >
+                        {FOLLOW_UP_TYPES.map((t) => (
+                          <option key={t} value={t}>
+                            {t}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
 
                   <div>
                     <label
@@ -1678,9 +1874,41 @@ export const PendingFollowUpsTable: React.FC<PendingFollowUpsTableProps> = ({
                 </span>
               </div>
 
-              {historyTarget.notesHistory.length === 0 ? (
+              {unifiedNotesLoading && unifiedNotes.length === 0 ? (
                 <p className="text-xs text-slate-500 text-center py-6">
-                  No notes recorded for this follow-up yet.
+                  Loading shared notes history...
+                </p>
+              ) : unifiedNotes.length > 0 ? (
+                <div className="space-y-2.5">
+                  {unifiedNotes.map((item) => (
+                    <div
+                      key={item.id}
+                      className="p-3.5 rounded-xl border border-slate-200 bg-white space-y-1.5 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800">
+                          <FileText className="w-3.5 h-3.5 text-blue-600" />
+                          <span>{item.createdByName || 'Staff'}</span>
+                          {item.createdByRole && (
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-[10px] font-semibold text-slate-600">
+                              {formatPatientNoteRoleLabel(item.createdByRole)}
+                            </span>
+                          )}
+                        </span>
+                        <span className="text-[11px] text-slate-500 tabular-nums flex items-center gap-1">
+                          <Clock className="w-3 h-3" />
+                          {formatDateTimeDisplay(item.createdAt)}
+                        </span>
+                      </div>
+                      <p className="text-slate-700 leading-relaxed whitespace-pre-wrap break-words">
+                        {item.note}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              ) : historyTarget.notesHistory.length === 0 ? (
+                <p className="text-xs text-slate-500 text-center py-6">
+                  No notes recorded for this patient yet.
                 </p>
               ) : (
                 <div className="space-y-2.5">
@@ -1707,7 +1935,9 @@ export const PendingFollowUpsTable: React.FC<PendingFollowUpsTableProps> = ({
                           {formatDateTimeDisplay(item.createdAt)}
                         </span>
                       </div>
-                      <p className="text-slate-700 leading-relaxed">{item.note}</p>
+                      <p className="text-slate-700 leading-relaxed whitespace-pre-wrap break-words">
+                        {item.note}
+                      </p>
                       <div className="text-[11px] text-slate-500 flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100">
                         <span>By {item.createdBy}</span>
                         {item.scheduledDate && (
