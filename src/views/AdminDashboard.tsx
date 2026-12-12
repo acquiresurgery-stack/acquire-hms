@@ -96,6 +96,7 @@ interface AdminDashboardProps {
   onEditHospital: (hospital: Hospital) => void;
   onChangeHospitalStatus: (hospital: Hospital, nextStatus: HospitalStatus) => void;
   onDeleteHospital: (hospital: Hospital) => void;
+  onHospitalProfileUpdated?: (updatedHospital: Hospital) => Promise<void> | void;
   onEnterHospitalPortal: (hospital: Hospital) => void;
   onManageTreatments: (hospital: Hospital) => void;
   onOpenStatusModal: (apt: Appointment, targetStatus?: string) => void;
@@ -156,6 +157,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onEditHospital,
   onChangeHospitalStatus,
   onDeleteHospital,
+  onHospitalProfileUpdated,
   onEnterHospitalPortal,
   onManageTreatments,
   onOpenStatusModal,
@@ -785,6 +787,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         onChangeHospitalStatus={onChangeHospitalStatus}
         onDeleteHospital={onDeleteHospital}
         onRefreshHospitals={() => onRefreshData?.()}
+        onHospitalProfileUpdated={onHospitalProfileUpdated}
       />
     );
   }

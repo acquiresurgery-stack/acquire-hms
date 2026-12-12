@@ -1,26 +1,15 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   AlertCircle,
-  CheckCircle2,
-  Database,
   Eye,
   EyeOff,
   Lock,
   Phone,
-  XCircle,
 } from 'lucide-react';
 import { type Hospital, type UserAccount } from '../types/hms';
 import { isValidPhoneNumber, normalizePhoneNumber } from '../utils/rbac';
-import {
-  apiFetch,
-  setAuthToken,
-  getSupabaseUrlStorage,
-  setSupabaseUrlStorage,
-  getSupabaseAnonKeyStorage,
-  setSupabaseAnonKeyStorage,
-} from '../utils/api';
+import { apiFetch, setAuthToken } from '../utils/api';
 import { AcquireLogo } from '../components/AcquireLogo';
-import { getSupabaseBrowserUrl, getSupabaseClient, resetSupabaseClient } from '../utils/supabaseClient';
 import healthcareBackdropImg from '../assets/images/hms_login_healthcare_backdrop_1796204966970.jpg';
 
 interface LoginPortalProps {
@@ -42,147 +31,8 @@ export const LoginPortal: React.FC<LoginPortalProps> = ({
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
-  const [checkingSupabase, setCheckingSupabase] = useState(false);
-  const [supabaseStatus, setSupabaseStatus] = useState<{
-    connected: boolean;
-    profilesReady: boolean;
-    projectAligned?: boolean;
-    schemaCacheReady?: boolean | null;
-    message: string;
-  } | null>(null);
-
-  const [showConfig, setShowConfig] = useState(false);
-  const [configUrl, setConfigUrl] = useState(
-    () => getSupabaseUrlStorage() || 'https://ukkyoxsogixnjmijmgtt.supabase.co'
-  );
-  const [configKey, setConfigKey] = useState(() => getSupabaseAnonKeyStorage() || '');
-  const [configSaved, setConfigSaved] = useState(false);
-
-  useEffect(() => {
-    if (!checkingSession) {
-      const storedUrl = getSupabaseUrlStorage();
-      const storedKey = getSupabaseAnonKeyStorage();
-      if (storedUrl) setConfigUrl(storedUrl);
-      if (storedKey) setConfigKey(storedKey);
-    }
-  }, [checkingSession]);
 
   const passwordInputRef = useRef<HTMLInputElement>(null);
-
-  const handleCheckSupabase = async (override?: { url?: string; anonKey?: string }) => {
-    if (checkingSupabase) return;
-    setCheckingSupabase(true);
-    try {
-      const effectiveUrl = (override?.url ?? configUrl ?? getSupabaseUrlStorage() ?? '').trim();
-      const effectiveKey = (override?.anonKey ?? configKey ?? getSupabaseAnonKeyStorage() ?? '').trim();
-
-      if (effectiveUrl) {
-        setSupabaseUrlStorage(effectiveUrl);
-      }
-      if (effectiveKey) {
-        setSupabaseAnonKeyStorage(effectiveKey);
-      }
-      if (effectiveUrl || effectiveKey) {
-        resetSupabaseClient();
-      }
-
-      const headers: Record<string, string> = {};
-      const browserUrl = effectiveUrl || getSupabaseBrowserUrl();
-      if (browserUrl) {
-        headers['X-Frontend-Supabase-Url'] = browserUrl;
-        headers['X-Supabase-Url'] = browserUrl;
-      }
-      if (effectiveKey) {
-        headers['X-Supabase-Anon-Key'] = effectiveKey;
-      }
-      try {
-        const supaClient = getSupabaseClient();
-        if (supaClient) {
-          const { data: sessionData } = await supaClient.auth.getSession();
-          const accessToken = sessionData?.session?.access_token;
-          if (accessToken) {
-            headers['X-Supabase-Access-Token'] = accessToken;
-          }
-        }
-      } catch {
-        // Proceed with unauthenticated connectivity check if no browser session exists
-      }
-
-      const res = await apiFetch('/api/auth/supabase-status', {
-        cache: 'no-store',
-        headers,
-      });
-      const data = await res.json().catch(() => null);
-      if (res.ok && data && typeof data.connected === 'boolean') {
-        if (data.publicSupabaseConfig) {
-          if (data.publicSupabaseConfig.url && !effectiveUrl) {
-            setConfigUrl(data.publicSupabaseConfig.url);
-            setSupabaseUrlStorage(data.publicSupabaseConfig.url);
-          }
-          if (data.publicSupabaseConfig.anonKey && !effectiveKey) {
-            setConfigKey(data.publicSupabaseConfig.anonKey);
-            setSupabaseAnonKeyStorage(data.publicSupabaseConfig.anonKey);
-            resetSupabaseClient();
-          }
-        }
-        const msg =
-          String(data.message || '').trim() ||
-          (data.connected ? 'Supabase is connected.' : 'Supabase is not connected.');
-        setSupabaseStatus({
-          connected: Boolean(data.connected),
-          profilesReady: Boolean(data.profilesReady),
-          projectAligned: data.projectAligned !== false,
-          schemaCacheReady: data.schemaCacheReady ?? null,
-          message: msg,
-        });
-        if (!data.connected && /missing API key/i.test(msg)) {
-          setShowConfig(true);
-        }
-        return;
-      }
-      setSupabaseStatus({
-        connected: false,
-        profilesReady: false,
-        message: `Backend API is not responding properly (HTTP ${res.status}).`,
-      });
-    } catch {
-      setSupabaseStatus({
-        connected: false,
-        profilesReady: false,
-        message: 'Unable to reach backend /api/auth/supabase-status endpoint.',
-      });
-    } finally {
-      setCheckingSupabase(false);
-    }
-  };
-
-  const handleSaveConfig = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmedUrl = configUrl.trim() || 'https://ukkyoxsogixnjmijmgtt.supabase.co';
-    const trimmedKey = configKey.trim();
-    setSupabaseUrlStorage(trimmedUrl);
-    setSupabaseAnonKeyStorage(trimmedKey);
-    resetSupabaseClient();
-    try {
-      await apiFetch('/api/auth/supabase-config', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Supabase-Url': trimmedUrl,
-          'X-Supabase-Anon-Key': trimmedKey,
-        },
-        body: JSON.stringify({
-          url: trimmedUrl,
-          anonKey: trimmedKey,
-        }),
-      });
-    } catch {
-      // Proceed with header-based check even if config save request encountered a transient error
-    }
-    setConfigSaved(true);
-    setTimeout(() => setConfigSaved(false), 3000);
-    await handleCheckSupabase({ url: trimmedUrl, anonKey: trimmedKey });
-  };
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -206,14 +56,6 @@ export const LoginPortal: React.FC<LoginPortalProps> = ({
     if (password.length < 6) {
       setError('Password must be at least 6 characters.');
       return;
-    }
-
-    if (configUrl.trim()) {
-      setSupabaseUrlStorage(configUrl.trim());
-    }
-    if (configKey.trim()) {
-      setSupabaseAnonKeyStorage(configKey.trim());
-      resetSupabaseClient();
     }
 
     const normalizedPhone = normalizePhoneNumber(cleanPhone, '+91');
@@ -372,97 +214,6 @@ export const LoginPortal: React.FC<LoginPortalProps> = ({
                       {submitting ? 'Signing In...' : 'Sign In'}
                     </button>
                   </form>
-
-                  <div className="pt-2 border-t border-slate-100 space-y-2.5">
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => handleCheckSupabase()}
-                        disabled={checkingSupabase}
-                        className="flex-1 h-10 px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-60 cursor-pointer"
-                      >
-                        <Database className="w-4 h-4 text-slate-500" />
-                        <span>
-                          {checkingSupabase ? 'Checking...' : 'Check Supabase Connection'}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setShowConfig((prev) => !prev)}
-                        className="h-10 px-3 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700 transition-colors cursor-pointer"
-                        title="Configure Supabase Keys"
-                      >
-                        {showConfig ? 'Hide Config' : 'Configure Keys'}
-                      </button>
-                    </div>
-
-                    {showConfig && (
-                      <form onSubmit={handleSaveConfig} className="p-3 bg-slate-50 rounded-lg border border-slate-200 space-y-2.5 text-left">
-                        <p className="text-[11px] font-medium text-slate-600">
-                          Enter your Supabase URL and Anon/Publishable Key for external deployment:
-                        </p>
-                        <div>
-                          <label className="block text-[10px] font-semibold text-slate-700 mb-1">Supabase URL</label>
-                          <input
-                            type="text"
-                            value={configUrl}
-                            onChange={(e) => setConfigUrl(e.target.value)}
-                            placeholder="https://your-project.supabase.co"
-                            className="w-full h-8 px-2.5 text-xs bg-white border border-slate-300 rounded text-slate-900 focus:outline-none focus:ring-1 focus:ring-blue-600"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[10px] font-semibold text-slate-700 mb-1">Supabase Anon Key</label>
-                          <input
-                            type="password"
-                            value={configKey}
-                            onChange={(e) => setConfigKey(e.target.value)}
-                            placeholder="eyJhbGciOi..."
-                            className="w-full h-8 px-2.5 text-xs bg-white border border-slate-300 rounded text-slate-900 focus:outline-none focus:ring-1 focus:ring-blue-600"
-                          />
-                        </div>
-                        <div className="flex items-center justify-between pt-1">
-                          {configSaved && (
-                            <span className="text-[10px] font-medium text-emerald-600">Saved successfully!</span>
-                          )}
-                          <button
-                            type="submit"
-                            className="ml-auto px-3 h-7 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded transition-colors cursor-pointer"
-                          >
-                            Save & Test
-                          </button>
-                        </div>
-                      </form>
-                    )}
-
-                    {supabaseStatus && (
-                      <div
-                        role="status"
-                        className={`p-3 rounded-lg border text-xs font-medium flex items-center gap-2 ${
-                          supabaseStatus.connected &&
-                          supabaseStatus.profilesReady &&
-                          supabaseStatus.projectAligned !== false &&
-                          supabaseStatus.schemaCacheReady !== false
-                            ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                            : supabaseStatus.connected
-                              ? 'bg-amber-50 border-amber-200 text-amber-900'
-                              : 'bg-rose-50 border-rose-200 text-rose-800'
-                        }`}
-                      >
-                        {supabaseStatus.connected &&
-                        supabaseStatus.profilesReady &&
-                        supabaseStatus.projectAligned !== false &&
-                        supabaseStatus.schemaCacheReady !== false ? (
-                          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                        ) : supabaseStatus.connected ? (
-                          <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
-                        ) : (
-                          <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
-                        )}
-                        <span>{supabaseStatus.message}</span>
-                      </div>
-                    )}
-                  </div>
                 </div>
               )}
             </div>

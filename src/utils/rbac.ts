@@ -60,6 +60,7 @@ export const ALL_HOSPITAL_TABS: HospitalTab[] = [
   'doctors',
   'patients',
   'reports',
+  'profile-settings',
 ];
 
 export const HOSPITAL_ADMIN_ALLOWED_HOSPITAL_TABS: HospitalTab[] = [
@@ -69,6 +70,7 @@ export const HOSPITAL_ADMIN_ALLOWED_HOSPITAL_TABS: HospitalTab[] = [
   'arrived-patients',
   'global-patient-registry',
   'doctors',
+  'profile-settings',
 ];
 
 export const SALES_ALLOWED_ADMIN_TABS: AdminTab[] = [
@@ -239,6 +241,10 @@ export function canViewTreatments(role: UserRole): boolean {
 
 export function canManageDepartments(role: UserRole): boolean {
   return role === 'admin';
+}
+
+export function canEditHospitalProfile(role: UserRole): boolean {
+  return role === 'admin' || role === 'hospital_admin';
 }
 
 export function canBookAppointment(role: UserRole): boolean {

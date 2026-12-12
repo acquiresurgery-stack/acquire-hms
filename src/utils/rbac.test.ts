@@ -13,6 +13,7 @@ import {
   canAccessHospitalTab,
   canAddDoctor,
   canBookAppointment,
+  canEditHospitalProfile,
   canExportReports,
   canManageDoctors,
   canManageDepartments,
@@ -111,6 +112,7 @@ test('enforces Role & Permission Matrix across dashboards and tabs', () => {
   assert.equal(canAccessHospitalTab('front_desk', 'doctors'), false);
   assert.equal(canAccessHospitalTab('front_desk', 'patients'), false);
   assert.equal(canAccessHospitalTab('front_desk', 'reports'), false);
+  assert.equal(canAccessHospitalTab('front_desk', 'profile-settings'), false);
 
   // Hospital Admin
   assert.equal(canAccessAdminDashboard('hospital_admin'), false);
@@ -135,6 +137,7 @@ test('enforces Role & Permission Matrix across dashboards and tabs', () => {
   assert.equal(canAccessHospitalTab('hospital_admin', 'arrived-patients'), true);
   assert.equal(canAccessHospitalTab('hospital_admin', 'global-patient-registry'), true);
   assert.equal(canAccessHospitalTab('hospital_admin', 'doctors'), true);
+  assert.equal(canAccessHospitalTab('hospital_admin', 'profile-settings'), true);
 });
 
 test('checks feature capability helpers and matrix definition', () => {
@@ -167,6 +170,11 @@ test('checks feature capability helpers and matrix definition', () => {
   assert.equal(canViewTreatments('hospital_admin'), true);
   assert.equal(canViewTreatments('sales'), false);
   assert.equal(canViewTreatments('front_desk'), false);
+
+  assert.equal(canEditHospitalProfile('admin'), true);
+  assert.equal(canEditHospitalProfile('hospital_admin'), true);
+  assert.equal(canEditHospitalProfile('sales'), false);
+  assert.equal(canEditHospitalProfile('front_desk'), false);
 
   assert.equal(canBookAppointment('admin'), false);
   assert.equal(canBookAppointment('hospital_admin'), true);

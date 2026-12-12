@@ -31,6 +31,7 @@ import { DoctorsDirectoryView } from './DoctorsDirectoryView';
 import { ReportsView } from './ReportsView';
 import { AdminArrivedPatientsView } from './AdminArrivedPatientsView';
 import { AdminGlobalPatientRegistryView } from './AdminGlobalPatientRegistryView';
+import { HospitalProfileSettingsView } from './HospitalProfileSettingsView';
 
 interface HospitalDashboardProps {
   currentUser: UserAccount;
@@ -73,6 +74,7 @@ interface HospitalDashboardProps {
   onOpenDoctorAvailability: (doctor: Doctor) => void;
   onExportCSV: (filtered: Appointment[]) => void;
   onRevisitArrived?: (row: MasterAdminPatientRow) => void;
+  onHospitalProfileUpdated?: (updatedHospital: Hospital) => Promise<void> | void;
   onAddPatientNote?: (payload: {
     appointment?: Appointment | null;
     patient?: Patient | null;
@@ -116,6 +118,7 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
   onOpenDoctorAvailability,
   onExportCSV,
   onRevisitArrived,
+  onHospitalProfileUpdated,
   onAddPatientNote,
 }) => {
   const hospitalAppointments = useMemo(
@@ -437,6 +440,23 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
         onAddPatientNote={
           onAddPatientNote ? (apt) => onAddPatientNote({ appointment: apt }) : undefined
         }
+      />
+    );
+  }
+
+  if (activeTab === 'profile-settings') {
+    return (
+      <HospitalProfileSettingsView
+        hospital={hospital}
+        doctors={doctors}
+        onProfileSaved={async (updatedHospital) => {
+          if (onHospitalProfileUpdated) {
+            await onHospitalProfileUpdated(updatedHospital);
+          } else {
+            await onRefreshData();
+          }
+        }}
+        onNotify={onNotify}
       />
     );
   }

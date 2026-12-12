@@ -12,6 +12,17 @@ export interface HospitalTreatment {
   maxPrice?: number;
 }
 
+export interface HospitalDaySchedule {
+  isOpen: boolean;
+  openTime: string;
+  closeTime: string;
+}
+
+export interface HospitalOperatingHours {
+  mode: '24_7' | 'custom';
+  days: Record<WeekDay, HospitalDaySchedule>;
+}
+
 export interface Hospital {
   id: string;
   name: string;
@@ -20,11 +31,15 @@ export interface Hospital {
   area?: string;
   city?: string;
   pinCode?: string;
+  landmark?: string;
+  googleMapsUrl?: string;
   phone: string;
+  secondaryPhones?: string[];
   email?: string;
   contactPerson: string;
   status: HospitalStatus;
   timings?: string;
+  operatingHours?: HospitalOperatingHours;
   logoUrl?: string;
   distanceKm?: number | null;
   treatments?: HospitalTreatment[];
@@ -442,7 +457,8 @@ export type HospitalTab =
   | 'registration'
   | 'doctors'
   | 'patients'
-  | 'reports';
+  | 'reports'
+  | 'profile-settings';
 
 export interface ToastMessage {
   id: string;

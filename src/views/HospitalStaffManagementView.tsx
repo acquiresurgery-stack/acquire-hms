@@ -22,6 +22,8 @@ import type { Hospital, UserAccount, UserStatus, UserRole, Doctor } from '../typ
 import { apiFetch } from '../utils/api';
 import { IconButtonWithTooltip } from '../components/IconButtonWithTooltip';
 import { ActionMenu } from '../components/ActionMenu';
+import { UpdateHospitalProfileDrawer } from '../components/UpdateHospitalProfileDrawer';
+import { isSafeHospitalImageUrl } from '../utils/hospitalProfileLogic';
 
 interface HospitalStaffManagementViewProps {
   currentUser: UserAccount;
@@ -33,6 +35,7 @@ interface HospitalStaffManagementViewProps {
   onChangeHospitalStatus: (hospital: Hospital, status: 'active' | 'inactive' | 'suspended') => void;
   onDeleteHospital: (hospital: Hospital) => void;
   onRefreshHospitals: () => Promise<void> | void;
+  onHospitalProfileUpdated?: (updatedHospital: Hospital) => Promise<void> | void;
 }
 
 export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewProps> = ({
@@ -45,6 +48,7 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
   onChangeHospitalStatus,
   onDeleteHospital,
   onRefreshHospitals,
+  onHospitalProfileUpdated,
 }) => {
   const [users, setUsers] = useState<UserAccount[]>([]);
   const [loading, setLoading] = useState(true);
@@ -95,6 +99,10 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
   const [submittingStaff, setSubmittingStaff] = useState(false);
   const [staffModalError, setStaffModalError] = useState('');
   const [togglingUserId, setTogglingUserId] = useState<string | null>(null);
+
+  // Update Hospital Profile Slide-Over Drawer State
+  const [profileDrawerHospital, setProfileDrawerHospital] = useState<Hospital | null>(null);
+  const [brokenThumbIds, setBrokenThumbIds] = useState<Record<string, boolean>>({});
 
   const loadUsers = useCallback(async () => {
     setLoading(true);
@@ -168,7 +176,9 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
         h.name.toLowerCase().includes(term) ||
         h.code.toLowerCase().includes(term) ||
         h.phone.includes(term) ||
-        h.contactPerson.toLowerCase().includes(term)
+        h.contactPerson.toLowerCase().includes(term) ||
+        (h.area || '').toLowerCase().includes(term) ||
+        (h.address || '').toLowerCase().includes(term)
     );
   }, [hospitals, hospSearch]);
 
@@ -763,17 +773,65 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
               ) : (
                 paginatedHospitals.map((h) => {
                   const linkedFd = frontDeskUsers.find((u) => u.hospitalId === h.id);
+                  const hasValidThumb = Boolean(
+                    h.logoUrl && isSafeHospitalImageUrl(h.logoUrl) && !brokenThumbIds[h.id]
+                  );
+                  const cleanArea = (h.area || '').trim();
+                  const cleanAddress = (h.address || '').trim();
+                  const locationSubtext =
+                    cleanArea && cleanAddress
+                      ? cleanAddress.toLowerCase().includes(cleanArea.toLowerCase())
+                        ? cleanAddress
+                        : `${cleanArea} · ${cleanAddress}`
+                      : cleanAddress || cleanArea || '';
+
                   return (
                     <tr key={h.id} className="hover:bg-blue-50/40 transition-colors">
                       <td className="py-3.5 px-5 font-semibold text-slate-900">
-                        <div className="flex items-center gap-2">
-                          <span>{h.name}</span>
-                          <span className="text-[11px] font-mono text-slate-400 font-normal">({h.code})</span>
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="w-10 h-10 rounded-lg border border-slate-200 bg-blue-50/70 text-blue-600 flex items-center justify-center overflow-hidden shrink-0">
+                            {hasValidThumb ? (
+                              <img
+                                src={h.logoUrl}
+                                alt={`${h.name} thumbnail`}
+                                referrerPolicy="no-referrer"
+                                onError={() =>
+                                  setBrokenThumbIds((prev) => ({ ...prev, [h.id]: true }))
+                                }
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <Building2 className="w-4 h-4" />
+                            )}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="truncate">{h.name}</span>
+                              <span className="text-[11px] font-mono text-slate-400 font-normal shrink-0">
+                                ({h.code})
+                              </span>
+                            </div>
+                            <div
+                              className={`text-xs font-normal mt-0.5 line-clamp-1 max-w-md ${
+                                locationSubtext ? 'text-slate-500' : 'text-slate-400 italic'
+                              }`}
+                              title={locationSubtext || 'Address not specified yet'}
+                            >
+                              {locationSubtext || 'Address not specified yet'}
+                            </div>
+                          </div>
                         </div>
-                        <div className="text-xs text-slate-500 font-normal">{h.address || '—'}</div>
                       </td>
-                      <td className="py-3.5 px-4 text-slate-700 tabular-nums font-medium text-xs">
-                        {h.phone}
+                      <td className="py-3.5 px-4 text-slate-700 tabular-nums font-medium text-xs whitespace-nowrap">
+                        <div>{h.phone}</div>
+                        {Array.isArray(h.secondaryPhones) && h.secondaryPhones.length > 0 && (
+                          <div className="text-[11px] text-slate-400 font-normal mt-0.5">
+                            {h.secondaryPhones[0]}
+                            {h.secondaryPhones.length > 1
+                              ? ` +${h.secondaryPhones.length - 1} more`
+                              : ''}
+                          </div>
+                        )}
                       </td>
                       <td className="py-3.5 px-4 whitespace-nowrap">
                         <span
@@ -796,6 +854,16 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
                       </td>
                       <td className="py-3.5 px-5 text-right whitespace-nowrap">
                         <div className="inline-flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            data-testid={`update-hospital-profile-btn-${h.id}`}
+                            onClick={() => setProfileDrawerHospital(h)}
+                            className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg text-xs font-semibold text-[#1A66FF] bg-white border border-[#1A66FF]/45 hover:bg-blue-50 hover:border-[#1A66FF] transition-colors cursor-pointer whitespace-nowrap"
+                          >
+                            <Edit3 className="w-3.5 h-3.5 shrink-0" />
+                            <span>Update Profile</span>
+                          </button>
+
                           <button
                             type="button"
                             data-testid={`front-desk-btn-${h.id}`}
@@ -1469,6 +1537,27 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
           </div>
         </div>
       )}
+
+      {/* Update Hospital Profile Slide-Over Drawer */}
+      <UpdateHospitalProfileDrawer
+        open={Boolean(profileDrawerHospital)}
+        hospital={profileDrawerHospital}
+        allHospitals={hospitals}
+        onClose={() => setProfileDrawerHospital(null)}
+        onNotify={onNotify}
+        onSaved={async (updatedHospital) => {
+          setBrokenThumbIds((prev) => {
+            const next = { ...prev };
+            delete next[updatedHospital.id];
+            return next;
+          });
+          if (onHospitalProfileUpdated) {
+            await onHospitalProfileUpdated(updatedHospital);
+          } else {
+            await onRefreshHospitals();
+          }
+        }}
+      />
     </div>
   );
 };

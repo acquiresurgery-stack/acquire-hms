@@ -561,7 +561,7 @@ const __dirname = path.dirname(__filename);
 
 const app = express();
 app.set('trust proxy', 1);
-app.use(express.json());
+app.use(express.json({ limit: '10mb' }));
 
 function resolveServerPort(): number {
   for (let i = 0; i < process.argv.length; i++) {
@@ -2574,24 +2574,53 @@ async function syncHospitalToSupabase(hospital: any, reqHeaders?: any): Promise<
   const client = adminClient || dataClient;
   if (!client || !hospital?.id) return { error: null };
   try {
-    const res = await client
-      .schema('public')
-      .from('hms_hospitals')
-      .upsert(
-        {
-          id: hospital.id,
-          name: hospital.name,
-          code: hospital.code || '',
-          address: hospital.address || '',
-          phone: hospital.phone || '',
-          email: hospital.email || '',
-          contact_person: hospital.contactPerson || '',
-          status: hospital.status || 'active',
-          created_at: hospital.createdAt || new Date().toISOString(),
-        },
-        { onConflict: 'id' }
-      );
-    return { error: res.error || null };
+    const payload: Record<string, unknown> = {
+      id: hospital.id,
+      name: hospital.name,
+      code: hospital.code || '',
+      address: hospital.address || '',
+      phone: hospital.phone || '',
+      email: hospital.email || '',
+      contact_person: hospital.contactPerson || '',
+      status: hospital.status || 'active',
+      created_at: hospital.createdAt || new Date().toISOString(),
+      ...(hospital.area !== undefined ? { area: hospital.area || '' } : {}),
+      ...(hospital.city !== undefined ? { city: hospital.city || '' } : {}),
+      ...(hospital.pinCode !== undefined ? { pin_code: hospital.pinCode || '' } : {}),
+      ...(hospital.landmark !== undefined ? { landmark: hospital.landmark || '' } : {}),
+      ...(hospital.googleMapsUrl !== undefined ? { google_maps_url: hospital.googleMapsUrl || '' } : {}),
+      ...(hospital.secondaryPhones !== undefined ? { secondary_phones: hospital.secondaryPhones } : {}),
+      ...(hospital.timings !== undefined ? { timings: hospital.timings || '' } : {}),
+      ...(hospital.operatingHours !== undefined ? { operating_hours: hospital.operatingHours } : {}),
+      ...(hospital.logoUrl !== undefined ? { logo_url: hospital.logoUrl || '' } : {}),
+    };
+
+    for (let attempt = 0; attempt < 12; attempt++) {
+      const res = await client
+        .schema('public')
+        .from('hms_hospitals')
+        .upsert(payload, { onConflict: 'id' });
+      if (!res.error) return { error: null };
+
+      const msg = String(res.error.message || '');
+      const missingColMatch =
+        msg.match(/Could not find the ['"]([^'"]+)['"] column/i) ||
+        msg.match(/column ['"]([^'"]+)['"] of relation/i) ||
+        msg.match(/column (?:[a-z0-9_]+\.)?([a-z0-9_]+) does not exist/i);
+
+      if (
+        missingColMatch?.[1] &&
+        missingColMatch[1] in payload &&
+        missingColMatch[1] !== 'id' &&
+        missingColMatch[1] !== 'name'
+      ) {
+        delete payload[missingColMatch[1]];
+        continue;
+      }
+
+      return { error: res.error };
+    }
+    return { error: null };
   } catch (err: any) {
     return { error: err };
   }
@@ -3016,6 +3045,24 @@ async function loadMergedHospitals(reqHeaders?: any): Promise<any[]> {
         }
       }
 
+      const rowSecondaryPhones = Array.isArray(row.secondary_phones)
+        ? row.secondary_phones.map((p: any) => String(p || '').trim()).filter(Boolean)
+        : Array.isArray(row.secondaryPhones)
+          ? row.secondaryPhones.map((p: any) => String(p || '').trim()).filter(Boolean)
+          : undefined;
+      const rowOperatingHours =
+        row.operating_hours && typeof row.operating_hours === 'object'
+          ? row.operating_hours
+          : row.operatingHours && typeof row.operatingHours === 'object'
+            ? row.operatingHours
+            : undefined;
+      const rowLogoUrl =
+        typeof row.logo_url === 'string' && row.logo_url.trim()
+          ? row.logo_url.trim()
+          : typeof row.logoUrl === 'string' && row.logoUrl.trim()
+            ? row.logoUrl.trim()
+            : undefined;
+
       const supaHospital = {
         id: rowId,
         name: rowName || 'Hospital Facility',
@@ -3028,7 +3075,14 @@ async function loadMergedHospitals(reqHeaders?: any): Promise<any[]> {
         ...(row.area ? { area: String(row.area) } : {}),
         ...(row.city ? { city: String(row.city) } : {}),
         ...(row.pin_code || row.pinCode ? { pinCode: String(row.pin_code || row.pinCode) } : {}),
+        ...(row.landmark ? { landmark: String(row.landmark) } : {}),
+        ...(row.google_maps_url || row.googleMapsUrl
+          ? { googleMapsUrl: String(row.google_maps_url || row.googleMapsUrl) }
+          : {}),
+        ...(rowSecondaryPhones ? { secondaryPhones: rowSecondaryPhones } : {}),
         ...(row.timings ? { timings: String(row.timings) } : {}),
+        ...(rowOperatingHours ? { operatingHours: rowOperatingHours } : {}),
+        ...(rowLogoUrl ? { logoUrl: rowLogoUrl } : {}),
         treatments: mergedTrts,
         createdAt: row.created_at || row.createdAt || (existingIdx >= 0 ? merged[existingIdx].createdAt : new Date().toISOString()),
       };
@@ -6508,6 +6562,229 @@ app.put('/api/hospitals/:id', requireAuth, requireRoles(['admin']), async (req: 
   saveDb();
   res.json(db.hospitals[index]);
 });
+
+const SERVER_WEEK_DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as const;
+const SERVER_TIME_24_REGEX = /^([01]\d|2[0-3]):([0-5]\d)$/;
+const SERVER_SAFE_DATA_IMAGE_REGEX = /^data:image\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=]+)$/i;
+
+function isValidServerHospitalPhone(phone: string): boolean {
+  const digits = String(phone || '').replace(/\D/g, '');
+  return digits.length >= 7 && digits.length <= 15;
+}
+
+function formatServerTime24To12(time24: string): string {
+  const m = String(time24 || '').match(SERVER_TIME_24_REGEX);
+  if (!m) return time24;
+  const h = Number.parseInt(m[1], 10);
+  const mins = m[2];
+  const suffix = h >= 12 ? 'PM' : 'AM';
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return `${String(h12).padStart(2, '0')}:${mins} ${suffix}`;
+}
+
+function summarizeServerOperatingHours(hours: {
+  mode: '24_7' | 'custom';
+  days: Record<string, { isOpen: boolean; openTime: string; closeTime: string }>;
+}): string {
+  if (hours.mode === '24_7') return '24/7 Open (Emergency & OPD)';
+  const groups: Array<{ days: string[]; sig: string; label: string }> = [];
+  for (const day of SERVER_WEEK_DAYS) {
+    const sched = hours.days[day];
+    const sig = sched?.isOpen ? `open:${sched.openTime}-${sched.closeTime}` : 'closed';
+    const label = sched?.isOpen
+      ? `${formatServerTime24To12(sched.openTime)} – ${formatServerTime24To12(sched.closeTime)}`
+      : 'Closed';
+    const last = groups[groups.length - 1];
+    if (last && last.sig === sig) {
+      last.days.push(day);
+    } else {
+      groups.push({ days: [day], sig, label });
+    }
+  }
+  return groups
+    .map((g) => {
+      const range =
+        g.days.length === 1
+          ? g.days[0]
+          : g.days.length === 2
+            ? `${g.days[0]}, ${g.days[1]}`
+            : `${g.days[0]}–${g.days[g.days.length - 1]}`;
+      return `${range}: ${g.label}`;
+    })
+    .join(' · ');
+}
+
+app.put(
+  '/api/hospitals/:id/profile',
+  requireAuth,
+  requireRoles(['admin', 'hospital_admin']),
+  async (req: AuthenticatedRequest, res) => {
+    const { id } = req.params;
+    const user = req.authUser!;
+
+    // Strict ownership check: Hospital Admin can only edit their own hospital ID
+    if (user.role === 'hospital_admin' && (!user.hospitalId || user.hospitalId !== id)) {
+      return res.status(403).json({
+        error: 'Access denied. You can only update profile settings for your own hospital.',
+      });
+    }
+
+    await loadMergedHospitals(req.headers);
+    const index = db.hospitals.findIndex((h) => h.id === id);
+    if (index === -1) return res.status(404).json({ error: 'Hospital not found' });
+
+    const existing: any = db.hospitals[index];
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+
+    const address =
+      body.address !== undefined ? String(body.address || '').trim().slice(0, 500) : existing.address || '';
+    const area =
+      body.area !== undefined ? String(body.area || '').trim().slice(0, 120) : existing.area || '';
+    const city =
+      body.city !== undefined ? String(body.city || '').trim().slice(0, 100) : existing.city || '';
+    const pinCode =
+      body.pinCode !== undefined
+        ? String(body.pinCode || '').replace(/[^\dA-Za-z\-\s]/g, '').trim().slice(0, 16)
+        : existing.pinCode || '';
+    const landmark =
+      body.landmark !== undefined ? String(body.landmark || '').trim().slice(0, 200) : existing.landmark || '';
+    const googleMapsUrl =
+      body.googleMapsUrl !== undefined
+        ? String(body.googleMapsUrl || '').trim().slice(0, 500)
+        : existing.googleMapsUrl || '';
+
+    if (googleMapsUrl) {
+      let validMapUrl = false;
+      try {
+        const parsed = new URL(googleMapsUrl);
+        validMapUrl = parsed.protocol === 'https:' || parsed.protocol === 'http:';
+      } catch {
+        validMapUrl = false;
+      }
+      if (!validMapUrl) {
+        return res.status(400).json({
+          error: 'Google Maps link must be a valid http:// or https:// URL.',
+        });
+      }
+    }
+
+    const phone =
+      body.phone !== undefined ? String(body.phone || '').trim().slice(0, 30) : existing.phone || '';
+    if (!phone || !isValidServerHospitalPhone(phone)) {
+      return res.status(400).json({
+        error: 'Please enter a valid primary reception phone number (7–15 digits).',
+      });
+    }
+
+    let secondaryPhones: string[] = Array.isArray(existing.secondaryPhones)
+      ? existing.secondaryPhones
+      : [];
+    if (body.secondaryPhones !== undefined) {
+      if (!Array.isArray(body.secondaryPhones)) {
+        return res.status(400).json({ error: 'Secondary phone numbers must be a list.' });
+      }
+      const cleanedSecondaries: string[] = [];
+      for (const rawNum of body.secondaryPhones.slice(0, 5)) {
+        const trimmed = String(rawNum || '').trim().slice(0, 30);
+        if (!trimmed) continue;
+        if (!isValidServerHospitalPhone(trimmed)) {
+          return res.status(400).json({
+            error: `Secondary phone number "${trimmed}" is invalid (must be 7–15 digits).`,
+          });
+        }
+        if (!cleanedSecondaries.includes(trimmed)) {
+          cleanedSecondaries.push(trimmed);
+        }
+      }
+      secondaryPhones = cleanedSecondaries;
+    }
+
+    let logoUrl: string = existing.logoUrl || '';
+    if (body.logoUrl !== undefined) {
+      const candidateLogo = String(body.logoUrl || '').trim();
+      if (!candidateLogo) {
+        logoUrl = '';
+      } else {
+        const dataMatch = candidateLogo.match(SERVER_SAFE_DATA_IMAGE_REGEX);
+        if (dataMatch) {
+          const decodedBytes = Math.ceil((dataMatch[2].length * 3) / 4);
+          if (decodedBytes > 5 * 1024 * 1024) {
+            return res.status(400).json({
+              error: 'Hospital image must be 5MB or smaller.',
+            });
+          }
+          logoUrl = candidateLogo;
+        } else {
+          let validHttps = false;
+          try {
+            const parsed = new URL(candidateLogo);
+            validHttps = parsed.protocol === 'https:';
+          } catch {
+            validHttps = false;
+          }
+          if (!validHttps) {
+            return res.status(400).json({
+              error: 'Hospital image must be a JPG, PNG, or WebP image (up to 5MB).',
+            });
+          }
+          logoUrl = candidateLogo;
+        }
+      }
+    }
+
+    let operatingHours = existing.operatingHours;
+    let timings =
+      body.timings !== undefined ? String(body.timings || '').trim().slice(0, 300) : existing.timings || '';
+
+    if (body.operatingHours !== undefined && body.operatingHours !== null) {
+      if (typeof body.operatingHours !== 'object') {
+        return res.status(400).json({ error: 'Invalid operating hours format.' });
+      }
+      const mode: '24_7' | 'custom' = body.operatingHours.mode === '24_7' ? '24_7' : 'custom';
+      const normalizedDays: Record<string, { isOpen: boolean; openTime: string; closeTime: string }> = {};
+      for (const day of SERVER_WEEK_DAYS) {
+        const rawDay = body.operatingHours.days?.[day];
+        const isOpen = rawDay ? Boolean(rawDay.isOpen) : true;
+        const openTime =
+          rawDay && SERVER_TIME_24_REGEX.test(String(rawDay.openTime || '').trim())
+            ? String(rawDay.openTime).trim()
+            : day === 'Sun'
+              ? '10:00'
+              : '09:00';
+        const closeTime =
+          rawDay && SERVER_TIME_24_REGEX.test(String(rawDay.closeTime || '').trim())
+            ? String(rawDay.closeTime).trim()
+            : day === 'Sun'
+              ? '14:00'
+              : '21:00';
+        normalizedDays[day] = { isOpen, openTime, closeTime };
+      }
+      operatingHours = { mode, days: normalizedDays };
+      timings = summarizeServerOperatingHours(operatingHours);
+    }
+
+    const updatedHospital = {
+      ...existing,
+      id,
+      address,
+      area,
+      city,
+      pinCode,
+      landmark,
+      googleMapsUrl,
+      phone,
+      secondaryPhones,
+      logoUrl,
+      timings,
+      ...(operatingHours ? { operatingHours } : {}),
+    };
+
+    db.hospitals[index] = updatedHospital;
+    await syncHospitalToSupabase(updatedHospital, req.headers);
+    saveDb();
+    res.json(updatedHospital);
+  }
+);
 
 app.delete('/api/hospitals/:id', requireAuth, requireRoles(['admin']), (req: AuthenticatedRequest, res) => {
   const { id } = req.params;

@@ -13,6 +13,7 @@ import {
   PhoneCall,
   Plus,
   Lock,
+  Settings,
   Stethoscope,
   UserCheck,
   UserPlus,
@@ -188,6 +189,7 @@ const buildHospitalGroups = (pendingBadgeCount: number): SidebarNavGroup[] => [
     heading: 'Directories & Administration',
     items: [
       { id: 'doctors', label: 'Doctors', icon: Stethoscope },
+      { id: 'profile-settings', label: 'Hospital Profile & Settings', icon: Settings },
       { id: 'patients', label: 'Patient History', icon: Users },
       { id: 'reports', label: 'Hospital Reports', icon: FileText },
     ],
@@ -223,6 +225,7 @@ const HOSPITAL_TITLES: Record<HospitalTab, string> = {
   doctors: 'Hospital Doctors',
   patients: 'Patient History & Profiles',
   reports: 'Hospital Reports',
+  'profile-settings': 'Hospital Profile & Settings',
 };
 
 export default function App() {
@@ -1777,6 +1780,15 @@ export default function App() {
               }}
               onExportCSV={handleExportCSV}
               onRefreshData={() => fetchAllData(false)}
+              onHospitalProfileUpdated={async (updatedHospital) => {
+                setHospitals((prev) =>
+                  prev.map((h) => (h.id === updatedHospital.id ? updatedHospital : h))
+                );
+                setSelectedHospital((prev) =>
+                  prev && prev.id === updatedHospital.id ? updatedHospital : prev
+                );
+                await fetchAllData(true);
+              }}
               onNotify={notify}
               onRevisitArrived={openRevisitArrivedForPatient}
               onScheduleRevisitBooking={openRevisitScheduleInBookingModal}
@@ -1855,6 +1867,13 @@ export default function App() {
                 }}
                 onExportCSV={handleExportCSV}
                 onRevisitArrived={openRevisitArrivedForPatient}
+                onHospitalProfileUpdated={async (updatedHospital) => {
+                  setSelectedHospital(updatedHospital);
+                  setHospitals((prev) =>
+                    prev.map((h) => (h.id === updatedHospital.id ? updatedHospital : h))
+                  );
+                  await fetchAllData(true);
+                }}
                 onAddPatientNote={openPatientNotesModal}
               />
             )
