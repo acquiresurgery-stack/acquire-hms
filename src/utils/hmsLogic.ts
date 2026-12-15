@@ -5278,6 +5278,7 @@ export interface PendingTaskItem {
   visitType: 'New' | 'Revisit';
   bookedBy: string;
   currentStatus: string;
+  clinicalRemarks?: string;
 }
 
 export function isAppointmentPendingArrivedUpdate(apt: Appointment): boolean {
@@ -5382,6 +5383,178 @@ export function computePendingArrivalTasks(
 
   tasks.sort((a, b) => {
     const dateDiff = String(b.appointmentDate || '').localeCompare(String(a.appointmentDate || ''));
+    if (dateDiff !== 0) return dateDiff;
+    const timeA = getAppointmentTimeMinutes(a.appointmentTime);
+    const timeB = getAppointmentTimeMinutes(b.appointmentTime);
+    return timeA - timeB;
+  });
+
+  return tasks;
+}
+
+export function isAppointmentOverdueScheduled(
+  apt: Appointment,
+  now: Date = new Date()
+): boolean {
+  if (!apt) return false;
+
+  // 1. Must not have reached arrived or completed registration
+  if (hasAppointmentReachedArrived(apt) || isOpdRegisteredAppointment(apt)) {
+    return false;
+  }
+
+  // 2. Exclude statuses that transitioned away from Scheduled
+  const rawStatus = String(apt.status || '').trim();
+  const actualStatus = getActualAppointmentStatus(apt);
+
+  const nonScheduledStatuses = [
+    'arrived',
+    'no show',
+    'no-show',
+    'cancelled',
+    'not arrived',
+    'surgery cancelled',
+    'surgery lost',
+    'surgery completed',
+    'medication done',
+    'package proposal',
+    'surgery recommended',
+    'surgery scheduled',
+    'follow up',
+    'follow-up',
+    'follow-up surgery',
+    'discharged',
+    'revisit',
+  ];
+
+  if (
+    nonScheduledStatuses.includes(rawStatus.toLowerCase()) ||
+    nonScheduledStatuses.includes(actualStatus.toLowerCase())
+  ) {
+    return false;
+  }
+
+  if (rawStatus !== 'Scheduled' && actualStatus !== 'Scheduled') {
+    return false;
+  }
+
+  // 3. Appointment Date checking
+  const dateStr = String(apt.appointmentDate || '').trim().slice(0, 10);
+  if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return false;
+
+  const todayIso = getLocalIsoDate(now);
+
+  // If appointment date is strictly in the past (before today)
+  if (dateStr < todayIso) {
+    return true;
+  }
+
+  // If appointment date is strictly in the future (after today)
+  if (dateStr > todayIso) {
+    return false;
+  }
+
+  // 4. Appointment date is TODAY. Check appointment time.
+  const timeStr = String(apt.appointmentTime || '').trim();
+  if (!timeStr) {
+    return false;
+  }
+
+  const timeMinutes = getAppointmentTimeMinutes(timeStr);
+  if (timeMinutes !== -1) {
+    const currentMinutes = now.getHours() * 60 + now.getMinutes();
+    return timeMinutes < currentMinutes;
+  }
+
+  const scheduledMs = parseAppointmentDateTimeMs(dateStr, timeStr);
+  if (scheduledMs !== null) {
+    return scheduledMs < now.getTime();
+  }
+
+  return false;
+}
+
+export function computeOverdueScheduledPendingTasks(
+  appointments: Appointment[],
+  currentUser:
+    | Pick<UserAccount, 'id' | 'name' | 'role' | 'hospitalId'>
+    | null
+    | undefined,
+  hospitals: Hospital[] = [],
+  patients: Patient[] = [],
+  now: Date = new Date(),
+  scopedHospitalId?: string
+): PendingTaskItem[] {
+  const uniqueAppointments = deduplicateAppointmentsById(appointments);
+  const scoped = filterAppointmentsForPendingTasks(
+    uniqueAppointments,
+    currentUser,
+    scopedHospitalId
+  );
+
+  const tasks: PendingTaskItem[] = [];
+
+  for (const apt of scoped) {
+    if (!isAppointmentOverdueScheduled(apt, now)) continue;
+
+    const hospName = resolveHospitalName(apt.hospitalId, hospitals);
+    const linkedPatient =
+      patients.find(
+        (p) =>
+          (apt.patientId && (p.patientId === apt.patientId || p.caseNumber === apt.patientId)) ||
+          (apt.patientMobile &&
+            normalizeMobileKey(p.mobile) === normalizeMobileKey(apt.patientMobile))
+      ) || null;
+
+    const source = resolveRecordSource(apt, linkedPatient, uniqueAppointments);
+    const visitType = getAppointmentVisitType(apt, uniqueAppointments, linkedPatient);
+    const bookedBy = formatBookedByDisplay(
+      apt,
+      uniqueAppointments,
+      hospitals,
+      linkedPatient,
+      currentUser?.role
+    );
+    const treatment =
+      String(apt.chiefComplaint || '').trim() ||
+      String(apt.surgeryName || '').trim() ||
+      String(apt.department || '').trim() ||
+      '—';
+
+    const rawNotes = (apt as any).patientNotes || (apt as any).notes;
+    const latestPatientNote =
+      Array.isArray(rawNotes) && rawNotes.length > 0
+        ? (rawNotes[0]?.noteText || rawNotes[0]?.text)
+        : undefined;
+
+    const clinicalRemarks =
+      String(apt.remarks || '').trim() ||
+      (latestPatientNote ? String(latestPatientNote).trim() : '') ||
+      String(apt.chiefComplaint || '').trim() ||
+      '—';
+
+    tasks.push({
+      id: apt.id,
+      appointment: apt,
+      patientId: apt.patientId || linkedPatient?.caseNumber || linkedPatient?.patientId || apt.id,
+      patientName: apt.patientName || 'Unnamed Patient',
+      patientMobile: apt.patientMobile || '—',
+      hospitalId: apt.hospitalId,
+      hospitalName: hospName,
+      treatment,
+      appointmentDate: apt.appointmentDate || '—',
+      appointmentTime: apt.appointmentTime || '—',
+      source,
+      visitType,
+      bookedBy,
+      currentStatus: getActualAppointmentStatus(apt),
+      clinicalRemarks,
+    });
+  }
+
+  // Sort chronologically: oldest overdue appointment first
+  tasks.sort((a, b) => {
+    const dateDiff = String(a.appointmentDate || '').localeCompare(String(b.appointmentDate || ''));
     if (dateDiff !== 0) return dateDiff;
     const timeA = getAppointmentTimeMinutes(a.appointmentTime);
     const timeB = getAppointmentTimeMinutes(b.appointmentTime);

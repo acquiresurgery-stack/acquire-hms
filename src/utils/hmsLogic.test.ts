@@ -101,6 +101,8 @@ import {
   applyReportPopupFilters,
   filterAppointmentsByDateRange,
   computePendingArrivalTasks,
+  computeOverdueScheduledPendingTasks,
+  isAppointmentOverdueScheduled,
   isAppointmentPendingArrivedUpdate,
   PENDING_ARRIVED_STATUS_OPTIONS,
   resolveRecordSource,
@@ -3635,10 +3637,11 @@ test('computePendingArrivalTasks includes ONLY Arrived appointments with role sc
     false
   );
 
-  // 5. Verify all 7 workflow status options in dropdown config (without Surgery Lost)
+  // 5. Verify workflow status options in dropdown config (including Arrived and No Show, without Surgery Lost)
   assert.deepEqual(
     PENDING_ARRIVED_STATUS_OPTIONS.map((o) => o.label),
     [
+      'Arrived',
       'Medication Done',
       'Package Proposal',
       'Surgery Recommended',
@@ -3646,6 +3649,7 @@ test('computePendingArrivalTasks includes ONLY Arrived appointments with role sc
       'Follow-Up',
       'Surgery Completed',
       'Surgery Cancelled',
+      'No Show',
     ]
   );
 });
@@ -6519,4 +6523,93 @@ test('Arrived Patient Sales-only Edit enforces RBAC, validates required/numeric 
     'Expected /api/appointments/:id/edit to block non-Sales edits to Arrived Patient Sales fields'
   );
 });
+
+test('computeOverdueScheduledPendingTasks shows all overdue Scheduled appointments across past days and today past time, excludes future and arrived/no-show', () => {
+  // Current time: 2026-12-15 at 15:30 (3:30 PM)
+  const now = new Date(2026, 11, 15, 15, 30, 0); // 15 Dec 2026, 15:30
+
+  const salesUser = {
+    id: 'u-sales-1',
+    name: 'Asha Sales',
+    role: 'sales' as const,
+    hospitalId: '',
+  };
+
+  const makeTestApt = (
+    id: string,
+    appointmentDate: string,
+    appointmentTime: string,
+    status: string,
+    overrides: Partial<Appointment> = {}
+  ): Appointment => ({
+    ...sampleAppointments[0],
+    id,
+    hospitalId: 'hosp-1',
+    patientId: `PID-${id}`,
+    patientName: `Patient ${id}`,
+    patientMobile: `+91 98111111${id}`,
+    appointmentDate,
+    appointmentTime,
+    status,
+    bookedByUserId: 'u-sales-1',
+    salespersonName: 'Asha Sales',
+    chiefComplaint: 'Knee Pain',
+    remarks: `Remarks for ${id}`,
+    ...overrides,
+  });
+
+  const aptA = makeTestApt('A', '2026-12-15', '10:00 AM', 'Scheduled'); // Today past -> YES
+  const aptB = makeTestApt('B', '2026-12-14', '05:00 PM', 'Scheduled'); // Yesterday -> YES
+  const aptC = makeTestApt('C', '2026-12-10', '02:00 PM', 'Scheduled'); // 10 Dec -> YES
+  const aptD = makeTestApt('D', '2026-12-15', '06:00 PM', 'Scheduled'); // Today future -> NO
+  const aptE = makeTestApt('E', '2026-12-15', '10:00 AM', 'Arrived', { registrationCompleted: true }); // Arrived -> NO
+  const aptF = makeTestApt('F', '2026-12-14', '04:00 PM', 'No Show'); // No Show -> NO
+  const aptOtherSales = makeTestApt('Other', '2026-12-10', '10:00 AM', 'Scheduled', {
+    bookedByUserId: 'u-sales-2',
+    salespersonName: 'Other Rep',
+  }); // Different sales rep -> NO for u-sales-1
+
+  const allApts = [aptA, aptB, aptC, aptD, aptE, aptF, aptOtherSales];
+
+  // 1. Verify individual overdue classification
+  assert.equal(isAppointmentOverdueScheduled(aptA, now), true);
+  assert.equal(isAppointmentOverdueScheduled(aptB, now), true);
+  assert.equal(isAppointmentOverdueScheduled(aptC, now), true);
+  assert.equal(isAppointmentOverdueScheduled(aptD, now), false);
+  assert.equal(isAppointmentOverdueScheduled(aptE, now), false);
+  assert.equal(isAppointmentOverdueScheduled(aptF, now), false);
+
+  // 2. Sales staff sees ONLY their own overdue scheduled appointments (C, B, A in chronological order)
+  const salesTasks = computeOverdueScheduledPendingTasks(
+    allApts,
+    salesUser,
+    sampleHospitals,
+    [],
+    now
+  );
+  assert.deepEqual(
+    salesTasks.map((t) => t.id),
+    ['C', 'B', 'A']
+  );
+  assert.equal(salesTasks[0].clinicalRemarks, 'Remarks for C');
+
+  // 3. Status change to Arrived or No Show or Medication Done removes from list immediately
+  const updatedApts = allApts.map((a) => {
+    if (a.id === 'B') return { ...a, status: 'No Show' };
+    if (a.id === 'C') return { ...a, status: 'Arrived', registrationCompleted: true };
+    return a;
+  });
+  const remainingSalesTasks = computeOverdueScheduledPendingTasks(
+    updatedApts,
+    salesUser,
+    sampleHospitals,
+    [],
+    now
+  );
+  assert.deepEqual(
+    remainingSalesTasks.map((t) => t.id),
+    ['A']
+  );
+});
+
 

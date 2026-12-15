@@ -39,6 +39,7 @@ import type {
 } from './types/hms';
 import {
   computePendingArrivalTasks,
+  computeOverdueScheduledPendingTasks,
   getSalesTodayPendingTasks,
   resolveHospitalName,
   getAppointmentVisitType,
@@ -1291,71 +1292,14 @@ export default function App() {
   }, [currentUser, salesStageFollowUpCounts.total, pendingBadgeCount]);
 
   const pendingArrivalTasks = useMemo(() => {
-    const todayIso = getLocalIsoDate(nowTick);
-    const arrivedTasks = computePendingArrivalTasks(
+    return computeOverdueScheduledPendingTasks(
       appointments,
       currentUser,
       hospitals,
       patients,
-      todayIso,
+      nowTick,
       selectedHospital?.id
     );
-
-    if (currentUser?.role === 'sales') {
-      const salesTodayScheduled = getSalesTodayPendingTasks(appointments, currentUser, todayIso);
-      const scheduledTaskItems = salesTodayScheduled.map((apt) => {
-        const hospName = resolveHospitalName(apt.hospitalId, hospitals);
-        const linkedPatient =
-          patients.find(
-            (p) =>
-              (apt.patientId && (p.patientId === apt.patientId || p.caseNumber === apt.patientId)) ||
-              (apt.patientMobile &&
-                p.mobile.trim().toLowerCase() === apt.patientMobile.trim().toLowerCase())
-          ) || null;
-        const source = resolveRecordSource(apt, linkedPatient, appointments);
-        const visitType = getAppointmentVisitType(apt, appointments, linkedPatient);
-        const bookedBy = formatBookedByDisplay(
-          apt,
-          appointments,
-          hospitals,
-          linkedPatient,
-          currentUser?.role
-        );
-        const treatment =
-          String(apt.chiefComplaint || '').trim() ||
-          String(apt.surgeryName || '').trim() ||
-          String(apt.department || '').trim() ||
-          '—';
-        return {
-          id: apt.id,
-          appointment: apt,
-          patientId: apt.patientId || linkedPatient?.caseNumber || linkedPatient?.patientId || apt.id,
-          patientName: apt.patientName || 'Unnamed Patient',
-          patientMobile: apt.patientMobile || '—',
-          hospitalId: apt.hospitalId,
-          hospitalName: hospName,
-          treatment,
-          appointmentDate: apt.appointmentDate || '—',
-          appointmentTime: apt.appointmentTime || '—',
-          source,
-          visitType,
-          bookedBy,
-          currentStatus: getActualAppointmentStatus(apt),
-        };
-      });
-
-      const seen = new Set<string>();
-      const combined: typeof arrivedTasks = [];
-      for (const t of [...scheduledTaskItems, ...arrivedTasks]) {
-        if (!seen.has(t.id)) {
-          seen.add(t.id);
-          combined.push(t);
-        }
-      }
-      return combined;
-    }
-
-    return arrivedTasks;
   }, [appointments, currentUser, hospitals, patients, nowTick, selectedHospital?.id]);
 
   const visibleSidebarGroups = useMemo(() => {
@@ -1618,7 +1562,7 @@ export default function App() {
               {sidebarCollapsed && totalPendingFollowUps === 0 && pendingArrivalTasks.length > 0 && (
                 <span
                   data-testid="collapsed-sidebar-pending-dot"
-                  aria-label={`${pendingArrivalTasks.length} arrived patients pending status update`}
+                  aria-label={`${pendingArrivalTasks.length} overdue scheduled patients pending status update`}
                   className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-amber-500 text-white text-[10px] font-bold tabular-nums flex items-center justify-center shadow-xs ring-2 ring-white"
                 >
                   {pendingArrivalTasks.length}
@@ -1682,7 +1626,7 @@ export default function App() {
                 aria-label="Pending Tasks"
                 aria-pressed={pendingTasksModalOpen}
                 data-active={pendingTasksModalOpen ? 'true' : 'false'}
-                title="Pending Tasks (Arrived Patients Awaiting Status Update)"
+                title="Pending Tasks (Overdue Scheduled Patients)"
                 data-testid="header-pending-tasks-button"
                 className={`relative inline-flex items-center gap-1.5 h-9 sm:h-10 px-3 sm:px-3.5 text-xs sm:text-sm font-semibold rounded-lg transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                   pendingTasksModalOpen
@@ -2324,6 +2268,10 @@ export default function App() {
           setStatusModalOpen(true);
         }}
         onDirectStatusUpdate={async (apt, newStatus) => {
+          if (newStatus === 'Arrived') {
+            handleQuickArrival(apt);
+            return;
+          }
           try {
             const res = await apiFetch(`/api/appointments/${apt.id}`, {
               method: 'PUT',

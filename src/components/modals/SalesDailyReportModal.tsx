@@ -12,6 +12,10 @@ import {
   Send,
   Calculator,
   UserCheck,
+  Sparkles,
+  PhoneCall,
+  Clock,
+  ChevronRight,
 } from 'lucide-react';
 import type { Appointment, Hospital, UserAccount } from '../../types/hms';
 import {
@@ -28,6 +32,22 @@ interface SalesDailyReportModalProps {
   appointments: Appointment[];
   hospitals: Hospital[];
   currentUser: UserAccount;
+}
+
+function formatDateBadge(dateStr: string): string {
+  if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return dateStr;
+  const [y, m, d] = dateStr.split('-');
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const monthName = months[parseInt(m, 10) - 1] || m;
+  return `${d} ${monthName} ${y}`;
+}
+
+function formatDateRangeForReport(start: string, end: string): string {
+  const s = start.trim();
+  const e = end.trim();
+  if (!s && !e) return 'All Dates';
+  if (!e || s === e) return formatDateBadge(s);
+  return `${formatDateBadge(s)} – ${formatDateBadge(e)}`;
 }
 
 export const SalesDailyReportModal: React.FC<SalesDailyReportModalProps> = ({
@@ -78,6 +98,43 @@ export const SalesDailyReportModal: React.FC<SalesDailyReportModalProps> = ({
     return () => document.removeEventListener('keydown', handleKeyDown);
   }, [open, onClose]);
 
+  const applyDatePreset = (preset: 'today' | 'yesterday' | 'last_7_days' | 'this_month') => {
+    const now = new Date();
+    const today = getLocalIsoDate(now);
+    if (preset === 'today') {
+      setStartDate(today);
+      setEndDate(today);
+    } else if (preset === 'yesterday') {
+      const yest = new Date(now.getTime() - 86400000);
+      const yestStr = getLocalIsoDate(yest);
+      setStartDate(yestStr);
+      setEndDate(yestStr);
+    } else if (preset === 'last_7_days') {
+      const past = new Date(now.getTime() - 6 * 86400000);
+      setStartDate(getLocalIsoDate(past));
+      setEndDate(today);
+    } else if (preset === 'this_month') {
+      const y = now.getFullYear();
+      const m = String(now.getMonth() + 1).padStart(2, '0');
+      setStartDate(`${y}-${m}-01`);
+      setEndDate(today);
+    }
+  };
+
+  const activeDatePreset = useMemo(() => {
+    const now = new Date();
+    const today = getLocalIsoDate(now);
+    const yest = getLocalIsoDate(new Date(now.getTime() - 86400000));
+    const past7 = getLocalIsoDate(new Date(now.getTime() - 6 * 86400000));
+    const monthStart = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
+
+    if (startDate === today && endDate === today) return 'today';
+    if (startDate === yest && endDate === yest) return 'yesterday';
+    if (startDate === past7 && endDate === today) return 'last_7_days';
+    if (startDate === monthStart && endDate === today) return 'this_month';
+    return 'custom';
+  }, [startDate, endDate]);
+
   const hospitalOptions = useMemo(
     () => [
       { value: 'All', label: 'All Hospitals', sublabel: 'Combined report across all locations' },
@@ -105,9 +162,12 @@ export const SalesDailyReportModal: React.FC<SalesDailyReportModalProps> = ({
     map.forEach((name, id) => {
       options.push({ value: id, label: name, sublabel: `ID: ${id}` });
     });
-    // Ensure current user is present
     if (currentUser?.id && !map.has(currentUser.id)) {
-      options.push({ value: String(currentUser.id), label: String(currentUser.name || currentUser.email || 'Current User'), sublabel: 'Current User' });
+      options.push({
+        value: String(currentUser.id),
+        label: String(currentUser.name || currentUser.email || 'Current User'),
+        sublabel: 'Current User',
+      });
     }
     return options;
   }, [appointments, currentUser]);
@@ -117,13 +177,15 @@ export const SalesDailyReportModal: React.FC<SalesDailyReportModalProps> = ({
     return resolveHospitalName(selectedHospitalId, hospitals);
   }, [selectedHospitalId, hospitals]);
 
+  const selectedStaffName = useMemo(() => {
+    if (selectedStaffId === 'All') return 'All Sales Staff';
+    const found = staffOptions.find((o) => o.value === selectedStaffId);
+    return found ? found.label : selectedStaffId;
+  }, [selectedStaffId, staffOptions]);
+
   const dateDisplayStr = useMemo(() => {
-    const s = startDate.trim();
-    const e = endDate.trim();
-    if (!s && !e) return 'All Dates';
-    if (!e || s === e) return s || todayStr;
-    return `${s} to ${e}`;
-  }, [startDate, endDate, todayStr]);
+    return formatDateRangeForReport(startDate, endDate);
+  }, [startDate, endDate]);
 
   const handleGenerate = (e: React.FormEvent) => {
     e.preventDefault();
@@ -219,7 +281,7 @@ export const SalesDailyReportModal: React.FC<SalesDailyReportModalProps> = ({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[95] flex items-center justify-center p-4 bg-slate-900/55 backdrop-blur-[2px]"
+      className="fixed inset-0 z-[95] flex items-center justify-center p-2 sm:p-4 md:p-6 bg-slate-900/60 backdrop-blur-[2px] overflow-y-auto overscroll-contain"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) {
           onClose();
@@ -231,25 +293,25 @@ export const SalesDailyReportModal: React.FC<SalesDailyReportModalProps> = ({
         aria-modal="true"
         aria-labelledby="sales-daily-report-modal-title"
         data-testid="sales-daily-report-modal"
-        className="w-full max-w-xl bg-white border border-slate-200 rounded-2xl shadow-[0_24px_60px_-15px_rgba(15,23,42,0.3)] flex flex-col overflow-hidden max-h-[90vh]"
+        className="w-full max-w-lg md:max-w-xl lg:max-w-2xl bg-white border border-slate-200/90 rounded-2xl shadow-[0_24px_60px_-15px_rgba(15,23,42,0.3)] flex flex-col overflow-hidden max-h-[calc(100dvh-1rem)] sm:max-h-[90vh] my-auto"
       >
         {/* Header */}
-        <div className="px-5 sm:px-6 py-4 border-b border-slate-200 bg-slate-50/75 flex items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-lg bg-blue-50 border border-blue-200/80 text-blue-600 flex items-center justify-center shrink-0">
+        <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-slate-200 bg-slate-50/80 flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-blue-50 border border-blue-200/80 text-blue-600 flex items-center justify-center shrink-0">
               <FileText className="w-5 h-5" />
             </div>
             <div className="min-w-0">
               <h2
                 id="sales-daily-report-modal-title"
-                className="font-display text-base sm:text-lg font-bold text-slate-900 leading-tight"
+                className="font-display text-base sm:text-lg font-bold text-slate-900 leading-snug truncate"
               >
                 Daily Calling & OPD Report
               </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
+              <p className="text-[11px] sm:text-xs text-slate-500 mt-0.5 line-clamp-1 sm:line-clamp-none">
                 {step === 'config'
-                  ? 'Select hospital, sales staff, and date range to generate calling and OPD metrics.'
-                  : 'Review, edit values, and share report with the Acquire OPD Team on WhatsApp.'}
+                  ? 'Select hospital, sales staff, and date range to calculate metrics.'
+                  : 'Review, edit values, and share with Acquire OPD Team on WhatsApp.'}
               </p>
             </div>
           </div>
@@ -257,20 +319,22 @@ export const SalesDailyReportModal: React.FC<SalesDailyReportModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close modal"
-            className="w-8 h-8 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-200/60 flex items-center justify-center cursor-pointer transition-colors"
+            className="w-8 h-8 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-200/70 active:bg-slate-300/80 flex items-center justify-center cursor-pointer transition-colors shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Body */}
-        <div className="p-5 sm:p-6 overflow-y-auto space-y-5 flex-1">
+        <div className="p-3.5 sm:p-5 md:p-6 overflow-y-auto space-y-4 sm:space-y-5 flex-1 overscroll-contain">
           {step === 'config' ? (
-            <form onSubmit={handleGenerate} className="space-y-4">
+            <form onSubmit={handleGenerate} className="space-y-4 sm:space-y-5">
               {/* Select Hospital */}
               <div className="space-y-1.5">
-                <label className="block text-xs font-bold text-slate-700">
-                  Select Hospital <span className="text-red-500">*</span>
+                <label className="flex items-center gap-1.5 text-xs font-bold text-slate-700">
+                  <Building2 className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                  <span>Select Hospital</span>
+                  <span className="text-red-500">*</span>
                 </label>
                 <SearchableSelect
                   ariaLabel="Select hospital for report"
@@ -279,14 +343,16 @@ export const SalesDailyReportModal: React.FC<SalesDailyReportModalProps> = ({
                   options={hospitalOptions}
                 />
                 <p className="text-[11px] text-slate-500">
-                  Choose a specific hospital or select All Hospitals for a consolidated summary.
+                  Choose a specific hospital or select All Hospitals for consolidated metrics.
                 </p>
               </div>
 
               {/* Select Sales Staff */}
               <div className="space-y-1.5">
-                <label className="block text-xs font-bold text-slate-700">
-                  Select Sales Staff <span className="text-red-500">*</span>
+                <label className="flex items-center gap-1.5 text-xs font-bold text-slate-700">
+                  <UserCheck className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                  <span>Select Sales Staff</span>
+                  <span className="text-red-500">*</span>
                 </label>
                 <SearchableSelect
                   ariaLabel="Select sales staff for new bookings"
@@ -295,51 +361,113 @@ export const SalesDailyReportModal: React.FC<SalesDailyReportModalProps> = ({
                   options={staffOptions}
                 />
                 <p className="text-[11px] text-slate-500">
-                  Filter new OPD bookings (Scheduled OPD Count) created by the selected Sales staff member.
+                  Filters Scheduled OPD Count (new bookings created by this sales staff member).
                 </p>
               </div>
 
-              {/* Date Range Selection */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                <div className="space-y-1.5">
-                  <label htmlFor="sales-report-start-date" className="block text-xs font-bold text-slate-700">
-                    Start Date <span className="text-red-500">*</span>
+              {/* Date Range Selection & Quick Presets */}
+              <div className="space-y-2.5 pt-1 border-t border-slate-100">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <label className="flex items-center gap-1.5 text-xs font-bold text-slate-700">
+                    <Calendar className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                    <span>Select Date Range</span>
+                    <span className="text-red-500">*</span>
                   </label>
-                  <div className="relative">
-                    <Calendar className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      id="sales-report-start-date"
-                      type="date"
-                      value={startDate}
-                      onChange={(e) => setStartDate(e.target.value)}
-                      className="w-full h-10 pl-9 pr-3 text-xs font-medium bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
-                      required
-                    />
-                  </div>
+                  <span className="text-[11px] font-semibold text-blue-600 bg-blue-50 px-2 py-0.5 rounded-md tabular-nums">
+                    {dateDisplayStr}
+                  </span>
                 </div>
 
-                <div className="space-y-1.5">
-                  <label htmlFor="sales-report-end-date" className="block text-xs font-bold text-slate-700">
-                    End Date <span className="text-red-500">*</span>
-                  </label>
-                  <div className="relative">
-                    <Calendar className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      id="sales-report-end-date"
-                      type="date"
-                      value={endDate}
-                      onChange={(e) => setEndDate(e.target.value)}
-                      className="w-full h-10 pl-9 pr-3 text-xs font-medium bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
-                      required
-                    />
+                {/* Quick Date Presets */}
+                <div className="flex flex-wrap gap-1.5 sm:gap-2" role="group" aria-label="Quick Date Presets">
+                  <button
+                    type="button"
+                    onClick={() => applyDatePreset('today')}
+                    className={`px-2.5 sm:px-3 py-1.5 text-xs font-semibold rounded-lg border transition-all cursor-pointer min-h-[34px] flex items-center justify-center ${
+                      activeDatePreset === 'today'
+                        ? 'bg-blue-600 text-white border-blue-600 shadow-2xs'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50 active:bg-slate-100'
+                    }`}
+                  >
+                    Today
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyDatePreset('yesterday')}
+                    className={`px-2.5 sm:px-3 py-1.5 text-xs font-semibold rounded-lg border transition-all cursor-pointer min-h-[34px] flex items-center justify-center ${
+                      activeDatePreset === 'yesterday'
+                        ? 'bg-blue-600 text-white border-blue-600 shadow-2xs'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50 active:bg-slate-100'
+                    }`}
+                  >
+                    Yesterday
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyDatePreset('last_7_days')}
+                    className={`px-2.5 sm:px-3 py-1.5 text-xs font-semibold rounded-lg border transition-all cursor-pointer min-h-[34px] flex items-center justify-center ${
+                      activeDatePreset === 'last_7_days'
+                        ? 'bg-blue-600 text-white border-blue-600 shadow-2xs'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50 active:bg-slate-100'
+                    }`}
+                  >
+                    Last 7 Days
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyDatePreset('this_month')}
+                    className={`px-2.5 sm:px-3 py-1.5 text-xs font-semibold rounded-lg border transition-all cursor-pointer min-h-[34px] flex items-center justify-center ${
+                      activeDatePreset === 'this_month'
+                        ? 'bg-blue-600 text-white border-blue-600 shadow-2xs'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50 active:bg-slate-100'
+                    }`}
+                  >
+                    This Month
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  <div className="space-y-1.5">
+                    <label htmlFor="sales-report-start-date" className="block text-xs font-medium text-slate-600">
+                      Start Date
+                    </label>
+                    <div className="relative">
+                      <Calendar className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        id="sales-report-start-date"
+                        type="date"
+                        value={startDate}
+                        onChange={(e) => setStartDate(e.target.value)}
+                        className="w-full h-10 pl-9 pr-3 text-xs sm:text-sm font-medium bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 min-h-[42px]"
+                        required
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label htmlFor="sales-report-end-date" className="block text-xs font-medium text-slate-600">
+                      End Date
+                    </label>
+                    <div className="relative">
+                      <Calendar className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        id="sales-report-end-date"
+                        type="date"
+                        value={endDate}
+                        onChange={(e) => setEndDate(e.target.value)}
+                        className="w-full h-10 pl-9 pr-3 text-xs sm:text-sm font-medium bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 min-h-[42px]"
+                        required
+                      />
+                    </div>
                   </div>
                 </div>
               </div>
 
               {/* Total Lead Calls Initial Input */}
-              <div className="space-y-1.5 pt-1">
-                <label htmlFor="sales-report-initial-calls" className="block text-xs font-bold text-slate-700">
-                  Total Lead Calls Count (Optional initial value)
+              <div className="space-y-1.5 pt-1 border-t border-slate-100">
+                <label htmlFor="sales-report-initial-calls" className="flex items-center gap-1.5 text-xs font-bold text-slate-700">
+                  <PhoneCall className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                  <span>Total Lead Calls Count (Manual Entry)</span>
                 </label>
                 <div className="relative">
                   <Calculator className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -349,88 +477,160 @@ export const SalesDailyReportModal: React.FC<SalesDailyReportModalProps> = ({
                     min="0"
                     value={totalLeadCalls}
                     onChange={(e) => setTotalLeadCalls(Math.max(0, parseInt(e.target.value) || 0))}
-                    className="w-full h-10 pl-9 pr-3 text-xs font-medium bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums"
+                    className="w-full h-10 pl-9 pr-3 text-xs sm:text-sm font-medium bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums min-h-[42px]"
                   />
                 </div>
                 <p className="text-[11px] text-slate-500">
-                  You can also edit call counts and other metrics in the preview screen before sharing.
+                  Enter number of calls made today or during this period. Default is 0.
                 </p>
               </div>
 
-              <div className="pt-4 flex items-center justify-end gap-3 border-t border-slate-200">
+              {/* Parameter Preview Chip */}
+              <div className="bg-slate-50 border border-slate-200/90 rounded-xl p-3 text-xs text-slate-600 flex flex-wrap items-center gap-2">
+                <span className="font-semibold text-slate-700">Scope:</span>
+                <span className="inline-flex items-center px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-800 font-medium truncate max-w-[200px]">
+                  {selectedHospitalName}
+                </span>
+                <span className="text-slate-400">·</span>
+                <span className="inline-flex items-center px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-800 font-medium">
+                  {dateDisplayStr}
+                </span>
+                <span className="text-slate-400">·</span>
+                <span className="inline-flex items-center px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-800 font-medium truncate max-w-[180px]">
+                  {selectedStaffName}
+                </span>
+              </div>
+
+              <div className="pt-3 sm:pt-4 flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2.5 sm:gap-3 border-t border-slate-200 shrink-0">
                 <button
                   type="button"
                   onClick={onClose}
-                  className="px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                  className="w-full sm:w-auto px-4 py-2.5 sm:py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 active:bg-slate-100 cursor-pointer text-center min-h-[42px] sm:min-h-0 transition-colors"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg shadow-xs cursor-pointer flex items-center gap-1.5"
+                  className="w-full sm:w-auto px-5 py-2.5 sm:py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 active:bg-blue-800 rounded-lg shadow-xs cursor-pointer flex items-center justify-center gap-1.5 min-h-[42px] sm:min-h-0 transition-colors"
                 >
-                  <FileText className="w-4 h-4" />
+                  <FileText className="w-4 h-4 shrink-0" />
                   <span>Generate Report</span>
                 </button>
               </div>
             </form>
           ) : (
-            <div className="space-y-5">
-              {/* Metric Breakdown Inputs for Quick Editing */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                    1. Lead Calls
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    value={totalLeadCalls}
-                    onChange={(e) => setTotalLeadCalls(Math.max(0, parseInt(e.target.value) || 0))}
-                    className="w-full h-9 px-2.5 text-xs font-bold text-slate-900 bg-white border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums text-center"
-                  />
+            <div className="space-y-4 sm:space-y-5">
+              {/* Summary Header Chips */}
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-bold text-slate-800">{selectedHospitalName}</span>
+                  <span className="text-slate-400">·</span>
+                  <span className="text-slate-600 tabular-nums">{dateDisplayStr}</span>
                 </div>
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-600 mb-1" title="New Bookings Created">
-                    2. Scheduled OPD (New)
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    value={scheduledOpdCount}
-                    onChange={(e) => setScheduledOpdCount(Math.max(0, parseInt(e.target.value) || 0))}
-                    className="w-full h-9 px-2.5 text-xs font-bold text-blue-700 bg-white border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums text-center"
-                  />
+                <div className="text-[11px] text-slate-500 font-medium">
+                  Staff: {selectedStaffName}
                 </div>
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                    3. OPD Arrived
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    value={opdArrivedCount}
-                    onChange={(e) => setOpdArrivedCount(Math.max(0, parseInt(e.target.value) || 0))}
-                    className="w-full h-9 px-2.5 text-xs font-bold text-emerald-700 bg-white border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums text-center"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                    4. No Show
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    value={totalNoShowCount}
-                    onChange={(e) => setTotalNoShowCount(Math.max(0, parseInt(e.target.value) || 0))}
-                    className="w-full h-9 px-2.5 text-xs font-bold text-amber-700 bg-white border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums text-center"
-                  />
+              </div>
+
+              {/* Metric Breakdown Cards (Mobile-friendly responsive grid) */}
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-slate-700">
+                  Report Metrics (Editable)
+                </label>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3">
+                  {/* Metric 1: Lead Calls */}
+                  <div className="bg-slate-50/90 border border-slate-200 p-2.5 sm:p-3 rounded-xl flex flex-col justify-between">
+                    <div>
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[11px] font-bold text-slate-700 truncate">1. Lead Calls</span>
+                        <span className="text-[9px] font-semibold bg-slate-200 text-slate-700 px-1.5 py-0.5 rounded shrink-0">
+                          Manual
+                        </span>
+                      </div>
+                      <span className="text-[10px] text-slate-500 block mt-0.5">Calls made</span>
+                    </div>
+                    <div className="mt-2">
+                      <input
+                        type="number"
+                        min="0"
+                        value={totalLeadCalls}
+                        onChange={(e) => setTotalLeadCalls(Math.max(0, parseInt(e.target.value) || 0))}
+                        className="w-full h-10 sm:h-9 px-2 text-xs sm:text-sm font-bold text-slate-900 bg-white border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums text-center min-h-[40px] sm:min-h-0"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Metric 2: Scheduled OPD */}
+                  <div className="bg-blue-50/70 border border-blue-200/90 p-2.5 sm:p-3 rounded-xl flex flex-col justify-between">
+                    <div>
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[11px] font-bold text-blue-950 truncate">2. Scheduled</span>
+                        <span className="text-[9px] font-semibold bg-blue-200 text-blue-800 px-1.5 py-0.5 rounded shrink-0">
+                          New
+                        </span>
+                      </div>
+                      <span className="text-[10px] text-blue-700 block mt-0.5">New bookings</span>
+                    </div>
+                    <div className="mt-2">
+                      <input
+                        type="number"
+                        min="0"
+                        value={scheduledOpdCount}
+                        onChange={(e) => setScheduledOpdCount(Math.max(0, parseInt(e.target.value) || 0))}
+                        className="w-full h-10 sm:h-9 px-2 text-xs sm:text-sm font-bold text-blue-700 bg-white border border-blue-300 rounded-lg focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums text-center min-h-[40px] sm:min-h-0"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Metric 3: OPD Arrived */}
+                  <div className="bg-emerald-50/70 border border-emerald-200/90 p-2.5 sm:p-3 rounded-xl flex flex-col justify-between">
+                    <div>
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[11px] font-bold text-emerald-950 truncate">3. Arrived</span>
+                        <span className="text-[9px] font-semibold bg-emerald-200 text-emerald-800 px-1.5 py-0.5 rounded shrink-0">
+                          Auto
+                        </span>
+                      </div>
+                      <span className="text-[10px] text-emerald-700 block mt-0.5">Patient arrived</span>
+                    </div>
+                    <div className="mt-2">
+                      <input
+                        type="number"
+                        min="0"
+                        value={opdArrivedCount}
+                        onChange={(e) => setOpdArrivedCount(Math.max(0, parseInt(e.target.value) || 0))}
+                        className="w-full h-10 sm:h-9 px-2 text-xs sm:text-sm font-bold text-emerald-700 bg-white border border-emerald-300 rounded-lg focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600 tabular-nums text-center min-h-[40px] sm:min-h-0"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Metric 4: No Show */}
+                  <div className="bg-amber-50/70 border border-amber-200/90 p-2.5 sm:p-3 rounded-xl flex flex-col justify-between">
+                    <div>
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[11px] font-bold text-amber-950 truncate">4. No Show</span>
+                        <span className="text-[9px] font-semibold bg-amber-200 text-amber-800 px-1.5 py-0.5 rounded shrink-0">
+                          Auto
+                        </span>
+                      </div>
+                      <span className="text-[10px] text-amber-700 block mt-0.5">Marked no show</span>
+                    </div>
+                    <div className="mt-2">
+                      <input
+                        type="number"
+                        min="0"
+                        value={totalNoShowCount}
+                        onChange={(e) => setTotalNoShowCount(Math.max(0, parseInt(e.target.value) || 0))}
+                        className="w-full h-10 sm:h-9 px-2 text-xs sm:text-sm font-bold text-amber-700 bg-white border border-amber-300 rounded-lg focus:ring-2 focus:ring-amber-600/20 focus:border-amber-600 tabular-nums text-center min-h-[40px] sm:min-h-0"
+                      />
+                    </div>
+                  </div>
                 </div>
               </div>
 
               {/* Formatted Report Preview / Editor */}
               <div className="space-y-2">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <label className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
                     <span>Report Text Preview</span>
                     {isEditingText && (
@@ -439,13 +639,13 @@ export const SalesDailyReportModal: React.FC<SalesDailyReportModalProps> = ({
                       </span>
                     )}
                   </label>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() => setIsEditingText(!isEditingText)}
-                      className="px-2.5 py-1 text-[11px] font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer flex items-center gap-1"
+                      className="px-2.5 py-1 text-[11px] font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 active:bg-slate-100 cursor-pointer flex items-center gap-1 transition-colors min-h-[30px]"
                     >
-                      <Edit3 className="w-3 h-3 text-slate-500" />
+                      <Edit3 className="w-3 h-3 text-slate-500 shrink-0" />
                       <span>{isEditingText ? 'Lock View' : 'Edit Text'}</span>
                     </button>
                     {isEditingText && (
@@ -455,9 +655,9 @@ export const SalesDailyReportModal: React.FC<SalesDailyReportModalProps> = ({
                           setIsEditingText(false);
                           setCustomReportText(defaultFormattedText);
                         }}
-                        className="px-2.5 py-1 text-[11px] font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer flex items-center gap-1"
+                        className="px-2.5 py-1 text-[11px] font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 active:bg-slate-100 cursor-pointer flex items-center gap-1 transition-colors min-h-[30px]"
                       >
-                        <RotateCcw className="w-3 h-3 text-slate-500" />
+                        <RotateCcw className="w-3 h-3 text-slate-500 shrink-0" />
                         <span>Reset</span>
                       </button>
                     )}
@@ -469,48 +669,50 @@ export const SalesDailyReportModal: React.FC<SalesDailyReportModalProps> = ({
                     rows={8}
                     value={customReportText}
                     onChange={(e) => setCustomReportText(e.target.value)}
-                    className="w-full p-3.5 text-xs font-mono bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 leading-relaxed"
+                    className="w-full p-3 sm:p-3.5 text-xs font-mono bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 leading-relaxed min-h-[140px] sm:min-h-[160px] resize-y break-words"
                   />
                 ) : (
-                  <div className="p-4 bg-slate-900 text-slate-100 rounded-xl font-mono text-xs whitespace-pre-wrap leading-relaxed shadow-inner border border-slate-800">
+                  <div className="p-3.5 sm:p-4 bg-slate-900 text-slate-100 rounded-xl font-mono text-xs whitespace-pre-wrap break-words leading-relaxed shadow-inner border border-slate-800 overflow-x-hidden select-text max-h-[220px] sm:max-h-[260px] overflow-y-auto">
                     {reportMessageText}
                   </div>
                 )}
               </div>
 
-              <div className="bg-blue-50 border border-blue-200 rounded-xl p-3 flex items-start gap-2.5 text-xs text-blue-900">
-                <Share2 className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
-                <div>
-                  <p className="font-bold">WhatsApp Group: Acquire OPD Team</p>
-                  <p className="text-blue-700 mt-0.5">
-                    Clicking Share on WhatsApp will open WhatsApp with this report prefilled. Please select the <strong>Acquire OPD Team</strong> group in WhatsApp to send.
+              {/* WhatsApp Group Notification Info */}
+              <div className="bg-emerald-50/80 border border-emerald-200/90 rounded-xl p-3 sm:p-3.5 flex items-start gap-2.5 sm:gap-3 text-xs text-emerald-950">
+                <Share2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <p className="font-bold text-emerald-900">WhatsApp Group: Acquire OPD Team</p>
+                  <p className="text-emerald-800 text-[11px] sm:text-xs mt-0.5 leading-normal">
+                    Clicking Share on WhatsApp opens WhatsApp with this report prefilled. Select the <strong>Acquire OPD Team</strong> group to send.
                   </p>
                 </div>
               </div>
 
-              <div className="pt-3 flex items-center justify-between gap-3 border-t border-slate-200">
+              {/* Responsive Footer Action Buttons */}
+              <div className="pt-3 sm:pt-4 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 sm:gap-3 border-t border-slate-200 shrink-0">
                 <button
                   type="button"
                   onClick={() => setStep('config')}
-                  className="px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                  className="w-full sm:w-auto order-3 sm:order-1 px-4 py-2.5 sm:py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 active:bg-slate-100 cursor-pointer text-center min-h-[42px] sm:min-h-0 transition-colors"
                 >
                   Back to Filters
                 </button>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full sm:w-auto order-1 sm:order-2">
                   <button
                     type="button"
                     onClick={handleCopyText}
-                    className="px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer flex items-center gap-1.5"
+                    className="w-full sm:w-auto px-3.5 py-2.5 sm:py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 active:bg-slate-100 cursor-pointer flex items-center justify-center gap-1.5 min-h-[42px] sm:min-h-0 transition-colors"
                   >
-                    {copied ? <Check className="w-4 h-4 text-emerald-600" /> : <FileText className="w-4 h-4" />}
+                    {copied ? <Check className="w-4 h-4 text-emerald-600 shrink-0" /> : <FileText className="w-4 h-4 shrink-0" />}
                     <span>{copied ? 'Copied to Clipboard' : 'Copy Text'}</span>
                   </button>
                   <button
                     type="button"
                     onClick={handleWhatsAppShare}
-                    className="px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg shadow-xs cursor-pointer flex items-center gap-1.5"
+                    className="w-full sm:w-auto px-5 py-2.5 sm:py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 rounded-lg shadow-sm cursor-pointer flex items-center justify-center gap-2 min-h-[44px] sm:min-h-0 transition-colors"
                   >
-                    <Send className="w-4 h-4" />
+                    <Send className="w-4 h-4 shrink-0" />
                     <span>Share on WhatsApp</span>
                   </button>
                 </div>
