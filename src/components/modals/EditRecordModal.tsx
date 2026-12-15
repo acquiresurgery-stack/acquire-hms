@@ -1,32 +1,49 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { X, Save, AlertCircle, Building2, UserCheck, Calendar } from 'lucide-react';
+import {
+  X,
+  Save,
+  AlertCircle,
+  Building2,
+  UserCheck,
+  Calendar,
+  IndianRupee,
+} from 'lucide-react';
 import type {
   Appointment,
   Doctor,
   Hospital,
   HospitalTreatment,
   Patient,
+  UserRole,
 } from '../../types/hms';
 import { SOURCE_LIST, TIME_SLOTS } from '../../types/hms';
 import {
   buildPrimaryComplaintOptions,
   getActiveLongLeaveForDate,
+  getActualAppointmentStatus,
   getAvailableTimeSlotsForDoctor,
   getDoctorAvailabilityStatus,
-  getWeekdayFromIsoDate,
+  getEffectiveSalesFollowUpDate,
   isSourceDetailsRequired,
+  parseCurrencyInput,
   resolveAppointmentBookedBy,
   resolveBookingDate,
   resolveHospitalName,
   validatePatientAppointmentEditForm,
+  validateSalesArrivedEditForm,
   type PatientAppointmentEditFormValues,
+  type SalesArrivedEditFormValues,
 } from '../../utils/hmsLogic';
+import { canEditArrivedSalesFields } from '../../utils/rbac';
 import { apiFetch } from '../../utils/api';
 import { SearchableSelect } from '../SearchableSelect';
+import { StatusBadge } from '../StatusBadge';
 
 interface EditRecordModalProps {
   open: boolean;
   mode: 'appointment' | 'patient';
+  editContext?: 'arrived-patient' | 'registry';
+  currentUserRole?: UserRole | string | null;
   appointment: Appointment | null;
   patient: Patient | null;
   hospitals: Hospital[];
@@ -39,6 +56,13 @@ interface EditRecordModalProps {
 
 const BLOOD_GROUPS = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
 const GENDERS = ['Male', 'Female', 'Other'];
+
+const EMPTY_SALES_ARRIVED_FORM: SalesArrivedEditFormValues = {
+  packageAmount: '',
+  surgeryName: '',
+  followUpDate: '',
+  remarks: '',
+};
 
 const EMPTY_FORM: PatientAppointmentEditFormValues = {
   patientName: '',
@@ -101,9 +125,31 @@ function buildInitialEditValues(
   };
 }
 
+function buildInitialSalesArrivedValues(
+  apt: Appointment | null
+): SalesArrivedEditFormValues {
+  if (!apt) return EMPTY_SALES_ARRIVED_FORM;
+  const rawPkg = apt.packageAmount ?? apt.surgeryBudget;
+  return {
+    packageAmount:
+      rawPkg !== null && rawPkg !== undefined && !Number.isNaN(Number(rawPkg))
+        ? String(rawPkg)
+        : '',
+    surgeryName: String(apt.surgeryName || '').trim(),
+    followUpDate: String(
+      getEffectiveSalesFollowUpDate(apt) || apt.followUpDate || ''
+    ).trim(),
+    remarks: String(
+      apt.packageRemarks || apt.remarks || apt.followUpNotes || ''
+    ).trim(),
+  };
+}
+
 export const EditRecordModal: React.FC<EditRecordModalProps> = ({
   open,
   mode,
+  editContext = 'registry',
+  currentUserRole = null,
   appointment,
   patient,
   hospitals,
@@ -117,6 +163,9 @@ export const EditRecordModal: React.FC<EditRecordModalProps> = ({
   const [livePatient, setLivePatient] = useState<Patient | null>(patient);
   const [editableAptIds, setEditableAptIds] = useState<string[] | null>(null);
   const [form, setForm] = useState<PatientAppointmentEditFormValues>(EMPTY_FORM);
+  const [salesArrivedForm, setSalesArrivedForm] = useState<SalesArrivedEditFormValues>(
+    EMPTY_SALES_ARRIVED_FORM
+  );
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [serverError, setServerError] = useState('');
   const [hydrating, setHydrating] = useState(false);
@@ -124,6 +173,7 @@ export const EditRecordModal: React.FC<EditRecordModalProps> = ({
   const [hospitalTreatments, setHospitalTreatments] = useState<HospitalTreatment[]>([]);
   const initializedKeyRef = useRef<string>('');
   const touchedFieldsRef = useRef<Set<keyof PatientAppointmentEditFormValues>>(new Set());
+  const touchedSalesFieldsRef = useRef<Set<keyof SalesArrivedEditFormValues>>(new Set());
 
   const targetHospitalId = useMemo(
     () => liveAppointment?.hospitalId || livePatient?.hospitalId || '',
@@ -134,10 +184,12 @@ export const EditRecordModal: React.FC<EditRecordModalProps> = ({
     if (!open) {
       initializedKeyRef.current = '';
       touchedFieldsRef.current.clear();
+      touchedSalesFieldsRef.current.clear();
       setLiveAppointment(null);
       setLivePatient(null);
       setEditableAptIds(null);
       setForm(EMPTY_FORM);
+      setSalesArrivedForm(EMPTY_SALES_ARRIVED_FORM);
       setErrors({});
       setServerError('');
       setHydrating(false);
@@ -145,17 +197,21 @@ export const EditRecordModal: React.FC<EditRecordModalProps> = ({
       return;
     }
 
-    const recordKey = `${mode}::${appointment?.id || ''}::${patient?.id || patient?.patientId || ''}`;
+    const recordKey = `${mode}::${editContext}::${appointment?.id || ''}::${
+      patient?.id || patient?.patientId || ''
+    }`;
     if (initializedKeyRef.current === recordKey) {
       return;
     }
     initializedKeyRef.current = recordKey;
     touchedFieldsRef.current.clear();
+    touchedSalesFieldsRef.current.clear();
 
     setLiveAppointment(appointment);
     setLivePatient(patient);
     setEditableAptIds(null);
     setForm(buildInitialEditValues(appointment, patient));
+    setSalesArrivedForm(buildInitialSalesArrivedValues(appointment));
     setErrors({});
     setServerError('');
     setSubmitting(false);
@@ -172,11 +228,19 @@ export const EditRecordModal: React.FC<EditRecordModalProps> = ({
     setHydrating(true);
 
     const mergeHydratedWithTouched = (
-      hydrated: PatientAppointmentEditFormValues
+      hydrated: PatientAppointmentEditFormValues,
+      hydratedSales: SalesArrivedEditFormValues
     ) => {
       setForm((prev) => {
         const merged = { ...hydrated };
         touchedFieldsRef.current.forEach((field) => {
+          (merged as Record<string, unknown>)[field] = prev[field];
+        });
+        return merged;
+      });
+      setSalesArrivedForm((prev) => {
+        const merged = { ...hydratedSales };
+        touchedSalesFieldsRef.current.forEach((field) => {
           (merged as Record<string, unknown>)[field] = prev[field];
         });
         return merged;
@@ -216,7 +280,10 @@ export const EditRecordModal: React.FC<EditRecordModalProps> = ({
 
             setLivePatient(freshPat || null);
             setLiveAppointment(resolvedApt);
-            mergeHydratedWithTouched(buildInitialEditValues(resolvedApt, freshPat || null));
+            mergeHydratedWithTouched(
+              buildInitialEditValues(resolvedApt, freshPat || null),
+              buildInitialSalesArrivedValues(resolvedApt)
+            );
             return;
           }
         }
@@ -233,7 +300,10 @@ export const EditRecordModal: React.FC<EditRecordModalProps> = ({
             const freshPat = payload.patient ?? patient;
             setLiveAppointment(freshApt);
             setLivePatient(freshPat || null);
-            mergeHydratedWithTouched(buildInitialEditValues(freshApt, freshPat || null));
+            mergeHydratedWithTouched(
+              buildInitialEditValues(freshApt, freshPat || null),
+              buildInitialSalesArrivedValues(freshApt)
+            );
           }
         }
       } catch {
@@ -247,7 +317,7 @@ export const EditRecordModal: React.FC<EditRecordModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [open, mode, appointment, patient]);
+  }, [open, mode, editContext, appointment, patient]);
 
   useEffect(() => {
     if (!open || !targetHospitalId) {
@@ -328,6 +398,15 @@ export const EditRecordModal: React.FC<EditRecordModalProps> = ({
     (!editableAptIds || editableAptIds.includes(liveAppointment!.id));
 
   const hasEditableAppointment = Boolean(liveAppointment && canEditLinkedApt);
+  const isSalesArrivedEdit = Boolean(
+    editContext === 'arrived-patient' &&
+      canEditArrivedSalesFields(currentUserRole) &&
+      hasEditableAppointment &&
+      liveAppointment
+  );
+  const isNonSalesArrivedEdit = Boolean(
+    editContext === 'arrived-patient' && !canEditArrivedSalesFields(currentUserRole)
+  );
   const hospitalName = resolveHospitalName(targetHospitalId, hospitals);
   const creator = resolveAppointmentBookedBy(
     liveAppointment,
@@ -338,6 +417,13 @@ export const EditRecordModal: React.FC<EditRecordModalProps> = ({
   const bookingDate = resolveBookingDate(liveAppointment, livePatient);
   const displayPatientId =
     livePatient?.caseNumber || livePatient?.patientId || liveAppointment?.patientId || '—';
+  const displayPatientName =
+    livePatient?.name || liveAppointment?.patientName || form.patientName || 'Unknown Patient';
+  const displayPatientMobile =
+    livePatient?.mobile || liveAppointment?.patientMobile || form.patientMobile || '—';
+  const displayCurrentStage = liveAppointment
+    ? getActualAppointmentStatus(liveAppointment)
+    : 'Arrived';
 
   const scheduleChanged = Boolean(
     hasEditableAppointment &&
@@ -365,9 +451,67 @@ export const EditRecordModal: React.FC<EditRecordModalProps> = ({
     setServerError('');
   };
 
+  const updateSalesField = <K extends keyof SalesArrivedEditFormValues>(
+    field: K,
+    val: SalesArrivedEditFormValues[K]
+  ) => {
+    touchedSalesFieldsRef.current.add(field);
+    setSalesArrivedForm((prev) => ({ ...prev, [field]: val }));
+    setErrors((prev) => ({ ...prev, [field]: '' }));
+    setServerError('');
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submitting) return;
+
+    if (isSalesArrivedEdit && liveAppointment) {
+      const salesErrors = validateSalesArrivedEditForm(salesArrivedForm);
+      if (Object.keys(salesErrors).length > 0) {
+        setErrors(salesErrors);
+        return;
+      }
+
+      const parsedPackage = parseCurrencyInput(salesArrivedForm.packageAmount);
+      setSubmitting(true);
+      setServerError('');
+      try {
+        const res = await apiFetch(
+          `/api/appointments/${encodeURIComponent(liveAppointment.id)}/sales-arrived-edit`,
+          {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              packageAmount: parsedPackage.amount,
+              surgeryName: salesArrivedForm.surgeryName.trim(),
+              followUpDate: salesArrivedForm.followUpDate.trim(),
+              remarks: salesArrivedForm.remarks.trim(),
+            }),
+          }
+        );
+
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
+          throw new Error(data.error || 'Unable to save arrived patient updates.');
+        }
+
+        onNotify(
+          'success',
+          'Arrived Patient Updated',
+          `Saved package, procedure, follow-up, and clinical remarks for ${displayPatientName} (${displayPatientId}).`
+        );
+        await onSuccess();
+        onClose();
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Unable to save arrived patient updates.';
+        setServerError(msg);
+        onNotify('error', 'Update Failed', msg);
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
 
     const validationErrors = validatePatientAppointmentEditForm(form, {
       hasAppointment: hasEditableAppointment,
@@ -399,31 +543,37 @@ export const EditRecordModal: React.FC<EditRecordModalProps> = ({
             livePatient?.patientId || livePatient?.id || liveAppointment!.patientId
           )}/edit`;
 
+      const payload: Record<string, unknown> = {
+        appointmentId: hasEditableAppointment ? liveAppointment?.id : undefined,
+        editContext,
+        patientName: form.patientName.trim(),
+        patientMobile: form.patientMobile.trim(),
+        age: form.age.trim() === '' ? '' : Number(form.age),
+        gender: form.gender.trim(),
+        address: form.address.trim(),
+        bloodGroup: form.bloodGroup.trim(),
+        occupation: form.occupation.trim(),
+        medicalHistory: form.medicalHistory.trim(),
+        hasInsurance: form.hasInsurance,
+        insuranceCompany: form.hasInsurance === 'Yes' ? form.insuranceCompany.trim() : '',
+        chiefComplaint: form.chiefComplaint.trim(),
+        doctorName: form.doctorName.trim(),
+        department: nextDepartment,
+        appointmentDate: form.appointmentDate.trim(),
+        appointmentTime: form.appointmentTime.trim(),
+        bookingSource: form.bookingSource.trim(),
+        sourceDetails: showSourceDetails ? form.sourceDetails.trim() : '',
+      };
+
+      if (!isNonSalesArrivedEdit) {
+        payload.followUpDate = form.followUpDate.trim();
+        payload.remarks = form.remarks.trim();
+      }
+
       const res = await apiFetch(endpoint, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          appointmentId: hasEditableAppointment ? liveAppointment?.id : undefined,
-          patientName: form.patientName.trim(),
-          patientMobile: form.patientMobile.trim(),
-          age: form.age.trim() === '' ? '' : Number(form.age),
-          gender: form.gender.trim(),
-          address: form.address.trim(),
-          bloodGroup: form.bloodGroup.trim(),
-          occupation: form.occupation.trim(),
-          medicalHistory: form.medicalHistory.trim(),
-          hasInsurance: form.hasInsurance,
-          insuranceCompany: form.hasInsurance === 'Yes' ? form.insuranceCompany.trim() : '',
-          chiefComplaint: form.chiefComplaint.trim(),
-          doctorName: form.doctorName.trim(),
-          department: nextDepartment,
-          appointmentDate: form.appointmentDate.trim(),
-          appointmentTime: form.appointmentTime.trim(),
-          bookingSource: form.bookingSource.trim(),
-          sourceDetails: showSourceDetails ? form.sourceDetails.trim() : '',
-          followUpDate: form.followUpDate.trim(),
-          remarks: form.remarks.trim(),
-        }),
+        body: JSON.stringify(payload),
       });
 
       if (!res.ok) {
@@ -462,11 +612,14 @@ export const EditRecordModal: React.FC<EditRecordModalProps> = ({
               id="edit-record-modal-title"
               className="font-display text-base sm:text-lg font-bold text-slate-900"
             >
-              Edit Patient &amp; Appointment Record
+              {isSalesArrivedEdit
+                ? 'Edit Arrived Patient Details'
+                : 'Edit Patient & Appointment Record'}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Update patient profile or booking fields. Hospital mapping, booking creator, and
-              clinical history remain preserved.
+              {isSalesArrivedEdit
+                ? 'Update package amount, surgery/procedure name, follow-up date, and clinical consultation notes. Existing patient registration details remain unchanged.'
+                : 'Update patient profile or booking fields. Hospital mapping, booking creator, and clinical history remain preserved.'}
               {hydrating ? ' · Syncing latest record…' : ''}
             </p>
           </div>
@@ -520,8 +673,131 @@ export const EditRecordModal: React.FC<EditRecordModalProps> = ({
                 {bookingDate || '—'}
               </span>
             </div>
+            {isSalesArrivedEdit && (
+              <>
+                <div>
+                  <span className="text-slate-400 block text-[11px]">Patient Name</span>
+                  <span className="font-semibold text-slate-900 truncate block">
+                    {displayPatientName}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-400 block text-[11px]">Mobile Number</span>
+                  <span className="font-medium text-slate-800 tabular-nums">
+                    {displayPatientMobile}
+                  </span>
+                </div>
+                <div className="col-span-2">
+                  <span className="text-slate-400 block text-[11px] mb-0.5">Current Stage</span>
+                  <StatusBadge status={displayCurrentStage} />
+                </div>
+              </>
+            )}
           </div>
 
+          {isSalesArrivedEdit ? (
+            <div className="space-y-4">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600 border-b border-slate-200 pb-1.5">
+                Arrived Patient Clinical &amp; Package Details (Sales)
+              </h3>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label
+                    htmlFor="sales-arrived-package-amount"
+                    className="block text-xs font-semibold text-slate-700 mb-1"
+                  >
+                    Package Amount (₹)
+                  </label>
+                  <div className="relative">
+                    <IndianRupee className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      id="sales-arrived-package-amount"
+                      type="text"
+                      inputMode="decimal"
+                      placeholder="Enter package amount (e.g. 45000)"
+                      value={salesArrivedForm.packageAmount}
+                      onChange={(e) => updateSalesField('packageAmount', e.target.value)}
+                      className={`w-full h-10 pl-8 pr-3 text-sm bg-white border rounded-lg tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 ${
+                        errors.packageAmount ? 'border-rose-400' : 'border-slate-300'
+                      }`}
+                    />
+                  </div>
+                  {errors.packageAmount && (
+                    <p className="text-xs text-rose-600 mt-1">{errors.packageAmount}</p>
+                  )}
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="sales-arrived-followup-date"
+                    className="block text-xs font-semibold text-slate-700 mb-1"
+                  >
+                    Follow-up Date
+                  </label>
+                  <input
+                    id="sales-arrived-followup-date"
+                    type="date"
+                    value={salesArrivedForm.followUpDate}
+                    onChange={(e) => updateSalesField('followUpDate', e.target.value)}
+                    className={`w-full h-10 px-3 text-sm bg-white border rounded-lg tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 ${
+                      errors.followUpDate ? 'border-rose-400' : 'border-slate-300'
+                    }`}
+                  />
+                  {errors.followUpDate && (
+                    <p className="text-xs text-rose-600 mt-1">{errors.followUpDate}</p>
+                  )}
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label
+                    htmlFor="sales-arrived-surgery-name"
+                    className="block text-xs font-semibold text-slate-700 mb-1"
+                  >
+                    Surgery / Procedure Name <span className="text-rose-600">*</span>
+                  </label>
+                  <input
+                    id="sales-arrived-surgery-name"
+                    type="text"
+                    required
+                    placeholder="e.g. Laparoscopic Hernia Repair"
+                    value={salesArrivedForm.surgeryName}
+                    onChange={(e) => updateSalesField('surgeryName', e.target.value)}
+                    className={`w-full h-10 px-3 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 ${
+                      errors.surgeryName ? 'border-rose-400' : 'border-slate-300'
+                    }`}
+                  />
+                  {errors.surgeryName && (
+                    <p className="text-xs text-rose-600 mt-1">{errors.surgeryName}</p>
+                  )}
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label
+                    htmlFor="sales-arrived-clinical-remarks"
+                    className="block text-xs font-semibold text-slate-700 mb-1"
+                  >
+                    Clinical Remarks &amp; Consultation Notes <span className="text-rose-600">*</span>
+                  </label>
+                  <textarea
+                    id="sales-arrived-clinical-remarks"
+                    rows={4}
+                    required
+                    placeholder="Enter clinical remarks, package details, and consultation notes..."
+                    value={salesArrivedForm.remarks}
+                    onChange={(e) => updateSalesField('remarks', e.target.value)}
+                    className={`w-full px-3 py-2 text-sm bg-white border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/25 focus:border-blue-600 ${
+                      errors.remarks ? 'border-rose-400' : 'border-slate-300'
+                    }`}
+                  />
+                  {errors.remarks && (
+                    <p className="text-xs text-rose-600 mt-1">{errors.remarks}</p>
+                  )}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <>
           {/* Section 1: Patient Details */}
           <div className="space-y-3">
             <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600 border-b border-slate-200 pb-1.5">
@@ -901,7 +1177,7 @@ export const EditRecordModal: React.FC<EditRecordModalProps> = ({
                 </div>
               )}
 
-              {hasEditableAppointment && (
+              {hasEditableAppointment && !isNonSalesArrivedEdit && (
                 <>
                   <div>
                     <label
@@ -939,6 +1215,8 @@ export const EditRecordModal: React.FC<EditRecordModalProps> = ({
               )}
             </div>
           </div>
+            </>
+          )}
 
           </div>
 

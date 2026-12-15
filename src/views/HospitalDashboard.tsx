@@ -52,11 +52,16 @@ interface HospitalDashboardProps {
   onViewAppointmentDetails: (apt: Appointment) => void;
   onEditAppointment?: (apt: Appointment) => void;
   onViewPatientHistory: (patient: Patient | null) => void;
-  onViewRegistryDetails: (patient: Patient | null, appointment: Appointment | null) => void;
+  onViewRegistryDetails: (
+    patient: Patient | null,
+    appointment: Appointment | null,
+    context?: 'arrived-patient' | 'registry'
+  ) => void;
   onEditRegistryRecord?: (
     mode: 'appointment' | 'patient',
     patient: Patient | null,
-    appointment: Appointment | null
+    appointment: Appointment | null,
+    context?: 'arrived-patient' | 'registry'
   ) => void;
   registryRefreshKey?: number;
   onQuickArrival: (apt: Appointment) => void;
@@ -376,10 +381,10 @@ export const HospitalDashboard: React.FC<HospitalDashboardProps> = ({
         isFrontDesk={isFrontDesk}
         loading={loading}
         refreshVersion={registryRefreshKey}
-        onViewDetails={onViewRegistryDetails}
+        onViewDetails={(pat, apt) => onViewRegistryDetails(pat, apt, 'arrived-patient')}
         onEditRecord={
           onEditRegistryRecord
-            ? (pat, apt) => onEditRegistryRecord('appointment', pat, apt)
+            ? (pat, apt) => onEditRegistryRecord('appointment', pat, apt, 'arrived-patient')
             : undefined
         }
         onOpenStatusModal={onOpenStatusModal}

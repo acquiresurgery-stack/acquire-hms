@@ -58,6 +58,7 @@ export interface AppointmentFilters {
   skipQueueDeduplication?: boolean;
   allAppointmentsForVisitType?: Appointment[];
   patientsForVisitType?: Patient[];
+  recentUpdateFilter?: string;
 }
 
 export function isArrivedOrPostArrivalStatus(status: string): boolean {
@@ -275,6 +276,70 @@ function getLatestActivityTimestamp(apt: Appointment): string {
   return latest;
 }
 
+export function getAppointmentLatestUpdateDate(apt: Appointment): string {
+  let latest = String(
+    apt.updatedAt ||
+      apt.latestNoteAt ||
+      apt.packageUpdatedAt ||
+      apt.followUpCompletedAt ||
+      apt.arrivedAt ||
+      apt.registeredAt ||
+      apt.confirmationTimestamp ||
+      apt.createdAt ||
+      ''
+  ).trim();
+
+  if (Array.isArray(apt.statusHistory)) {
+    for (const entry of apt.statusHistory) {
+      if (entry?.timestamp && String(entry.timestamp).trim() > latest) {
+        latest = String(entry.timestamp).trim();
+      }
+    }
+  }
+
+  if (Array.isArray(apt.followUpHistory)) {
+    for (const entry of apt.followUpHistory) {
+      const ts = String(entry?.updatedAt || entry?.createdAt || '').trim();
+      if (ts && ts > latest) {
+        latest = ts;
+      }
+    }
+  }
+
+  if (latest.length >= 10) {
+    return latest.slice(0, 10);
+  }
+  return latest || apt.appointmentDate || '';
+}
+
+export function matchesRecentUpdateFilter(
+  apt: Appointment,
+  preset: string,
+  todayIso: string = getLocalIsoDate()
+): boolean {
+  if (!preset || preset === 'All' || preset === 'all') return true;
+  const updateDate = getAppointmentLatestUpdateDate(apt);
+  if (!updateDate) return false;
+
+  const norm = preset.toLowerCase();
+  if (norm === 'today') {
+    return updateDate === todayIso;
+  }
+  if (norm === 'yesterday') {
+    return updateDate === shiftLocalIsoDate(todayIso, -1);
+  }
+  if (norm === 'last_7_days' || norm === 'last 7 days') {
+    const start = shiftLocalIsoDate(todayIso, -6);
+    return updateDate >= start && updateDate <= todayIso;
+  }
+  if (norm === 'last_30_days' || norm === 'last 30 days') {
+    const start = shiftLocalIsoDate(todayIso, -29);
+    return updateDate >= start && updateDate <= todayIso;
+  }
+  return true;
+}
+
+
 function isSupersededByAnotherAppointment(apt: Appointment, group: Appointment[]): boolean {
   for (const other of group) {
     if (other.id === apt.id) continue;
@@ -467,6 +532,12 @@ export function filterAppointments(
       }
     } else if (filters.dateFilter && apt.appointmentDate !== filters.dateFilter) {
       return false;
+    }
+
+    if (filters.recentUpdateFilter && filters.recentUpdateFilter !== 'All') {
+      if (!matchesRecentUpdateFilter(apt, filters.recentUpdateFilter)) {
+        return false;
+      }
     }
 
     if (filters.visitTypeFilters && filters.visitTypeFilters.length > 0) {
@@ -2994,6 +3065,10 @@ export interface MasterAdminPatientRow {
   source?: string;
   visitType: VisitType;
   currentStatus: string;
+  surgeryName?: string;
+  packageAmount?: number | null;
+  followUpDate?: string;
+  clinicalRemarks?: string;
   patient: Patient | null;
   appointment: Appointment | null;
   totalVisits: number;
@@ -3007,6 +3082,9 @@ export type MasterAdminSortField =
   | 'bookedBy'
   | 'bookingDate'
   | 'appointmentDate'
+  | 'surgeryName'
+  | 'packageAmount'
+  | 'followUpDate'
   | 'source'
   | 'visitType'
   | 'currentStatus';
@@ -3100,6 +3178,12 @@ export function buildMasterAdminArrivedRows(
         source: resolveRecordSource(apt, pat, appointments),
         visitType: getAppointmentVisitType(apt, appointments, pat),
         currentStatus: getActualAppointmentStatus(apt),
+        surgeryName: String(apt.surgeryName || '').trim(),
+        packageAmount: apt.packageAmount ?? apt.surgeryBudget ?? null,
+        followUpDate: String(apt.nextFollowUpDate || apt.followUpDate || '').trim(),
+        clinicalRemarks: String(
+          apt.packageRemarks || apt.remarks || apt.followUpNotes || ''
+        ).trim(),
         patient: pat,
         appointment: apt,
         totalVisits: Math.max(1, patientApts.length),
@@ -3255,9 +3339,15 @@ export function filterAndSortMasterAdminRows(
         row.source,
         row.visitType,
         row.currentStatus,
+        row.surgeryName,
+        row.followUpDate,
+        row.clinicalRemarks,
         row.appointment?.doctorName,
         row.appointment?.department,
         row.appointment?.chiefComplaint,
+        row.appointment?.surgeryName,
+        row.appointment?.packageRemarks,
+        row.appointment?.remarks,
       ];
       if (!fields.some((f) => String(f || '').toLowerCase().includes(q))) {
         return false;
@@ -3287,6 +3377,18 @@ export function filterAndSortMasterAdminRows(
       if (!bA && bB) return 1;
       if (bA && !bB) return -1;
       cmp = bA.localeCompare(bB);
+    } else if (sortBy === 'followUpDate') {
+      const fA = a.followUpDate || '';
+      const fB = b.followUpDate || '';
+      if (!fA && fB) return 1;
+      if (fA && !fB) return -1;
+      cmp = fA.localeCompare(fB);
+    } else if (sortBy === 'packageAmount') {
+      const pA = a.packageAmount ?? a.appointment?.packageAmount ?? a.appointment?.surgeryBudget ?? null;
+      const pB = b.packageAmount ?? b.appointment?.packageAmount ?? b.appointment?.surgeryBudget ?? null;
+      if (pA === null && pB !== null) return 1;
+      if (pA !== null && pB === null) return -1;
+      cmp = (pA ?? 0) - (pB ?? 0);
     } else {
       const valA = String(a[sortBy] || '').trim();
       const valB = String(b[sortBy] || '').trim();
@@ -3433,6 +3535,56 @@ export function validatePatientAppointmentEditForm(
     }
   } else if (isSourceDetailsRequired(form.bookingSource) && !form.sourceDetails.trim()) {
     errors.sourceDetails = 'Source name or details are required.';
+  }
+
+  return errors;
+}
+
+export interface SalesArrivedEditFormValues {
+  packageAmount: string;
+  surgeryName: string;
+  followUpDate: string;
+  remarks: string;
+}
+
+export function validateSalesArrivedEditForm(
+  form: SalesArrivedEditFormValues
+): Record<string, string> {
+  const errors: Record<string, string> = {};
+
+  if (form.packageAmount.trim() !== '') {
+    const parsedPkg = parseCurrencyInput(form.packageAmount);
+    if (!parsedPkg.valid) {
+      errors.packageAmount =
+        parsedPkg.error || 'Enter a valid non-negative numeric package amount.';
+    }
+  }
+
+  if (!form.surgeryName.trim()) {
+    errors.surgeryName = 'Surgery / Procedure Name is required.';
+  }
+
+  const rawFollowUpDate = form.followUpDate.trim();
+  if (rawFollowUpDate) {
+    const isoMatch = rawFollowUpDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    let validDate = false;
+    if (isoMatch) {
+      const y = Number(isoMatch[1]);
+      const m = Number(isoMatch[2]);
+      const d = Number(isoMatch[3]);
+      const dt = new Date(Date.UTC(y, m - 1, d));
+      validDate =
+        dt.getUTCFullYear() === y &&
+        dt.getUTCMonth() === m - 1 &&
+        dt.getUTCDate() === d;
+    }
+    if (!validDate) {
+      errors.followUpDate = 'Enter a valid Follow-up Date (YYYY-MM-DD).';
+    }
+  }
+
+  if (!form.remarks.trim()) {
+    errors.remarks = 'Clinical Remarks & Consultation Notes are required.';
   }
 
   return errors;
@@ -6537,9 +6689,26 @@ export function getLastFollowUpInfo(
   };
 }
 
+export function getSalesTodayPendingTasks(
+  appointments: Appointment[],
+  currentUser: Pick<UserAccount, 'id' | 'name' | 'role'> | null | undefined,
+  todayDate: string = getLocalIsoDate()
+): Appointment[] {
+  if (!currentUser || currentUser.role !== 'sales') return [];
+  const unique = deduplicateAppointmentsById(appointments);
+  return unique
+    .filter((apt) => {
+      if (!isAppointmentOwnedBySalesUser(apt, currentUser)) return false;
+      if (String(apt.appointmentDate || '').trim() !== todayDate) return false;
+      if (isOpdRegisteredAppointment(apt)) return false;
+      return isStrictScheduledAppointment(apt);
+    })
+    .sort((a, b) => compareAppointmentsChronological(a, b));
+}
+
 export function getValidNextStageStatuses(
   currentStage: string,
-  role: UserRole = 'sales'
+  _role: UserRole = 'sales'
 ): string[] {
   const cleanStage =
     currentStage === 'Follow-Up' || currentStage.toLowerCase() === 'follow-up'
@@ -6585,11 +6754,7 @@ export function getValidNextStageStatuses(
     ];
   }
 
-  return STATUS_LIST.filter((st) => {
-    if (st === cleanStage) return false;
-    if (role === 'sales' && st === 'Arrived') return false;
-    return true;
-  });
+  return STATUS_LIST.filter((st) => st !== cleanStage);
 }
 
 export interface SalesStageFollowUpFilterOptions {

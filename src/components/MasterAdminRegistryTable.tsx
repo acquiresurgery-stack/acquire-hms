@@ -23,6 +23,7 @@ import {
 } from '../types/hms';
 import {
   filterAndSortMasterAdminRows,
+  formatCurrency,
   getLocalIsoDate,
   getPatientAvatarClasses,
   getPatientInitials,
@@ -74,6 +75,16 @@ const COLUMNS: Array<{
   { key: 'source', label: 'Source', minWidthClass: 'min-w-[130px]' },
   { key: 'visitType', label: 'Visit Type', minWidthClass: 'w-[105px]' },
   { key: 'currentStatus', label: 'Current Status', minWidthClass: 'min-w-[150px]' },
+];
+
+const ARRIVED_EXTRA_SORT_COLUMNS: Array<{
+  key: MasterAdminSortField;
+  label: string;
+  minWidthClass?: string;
+}> = [
+  { key: 'surgeryName', label: 'Surgery / Procedure', minWidthClass: 'min-w-[170px]' },
+  { key: 'packageAmount', label: 'Package Amount', minWidthClass: 'min-w-[130px]' },
+  { key: 'followUpDate', label: 'Follow-up Date', minWidthClass: 'w-[125px]' },
 ];
 
 export const MasterAdminRegistryTable: React.FC<MasterAdminRegistryTableProps> = ({
@@ -339,7 +350,7 @@ export const MasterAdminRegistryTable: React.FC<MasterAdminRegistryTableProps> =
               }}
               className="h-10 bg-white border border-slate-300 rounded-lg px-2.5 text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 cursor-pointer"
             >
-              {COLUMNS.map((col) => (
+              {(isArrivedMode ? [...COLUMNS, ...ARRIVED_EXTRA_SORT_COLUMNS] : COLUMNS).map((col) => (
                 <option key={col.key} value={col.key}>
                   Sort: {col.label}
                 </option>
@@ -589,6 +600,27 @@ export const MasterAdminRegistryTable: React.FC<MasterAdminRegistryTableProps> =
                   </button>
                 </th>
               ))}
+              {isArrivedMode &&
+                ARRIVED_EXTRA_SORT_COLUMNS.map((col) => (
+                  <th
+                    key={col.key}
+                    className={`py-3.5 px-3.5 whitespace-nowrap ${col.minWidthClass || ''}`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleToggleSort(col.key)}
+                      className="inline-flex items-center gap-1.5 font-display text-xs font-bold text-slate-700 hover:text-blue-700 transition-colors cursor-pointer"
+                    >
+                      <span>{col.label}</span>
+                      {renderSortIcon(col.key)}
+                    </button>
+                  </th>
+                ))}
+              {isArrivedMode && (
+                <th className="py-3.5 px-3.5 whitespace-nowrap min-w-[200px] font-display text-xs font-bold text-slate-700">
+                  Clinical Remarks &amp; Notes
+                </th>
+              )}
               <th className="py-3.5 pl-2.5 pr-5 text-right whitespace-nowrap w-[112px] font-display text-xs font-bold text-slate-700">
                 Actions
               </th>
@@ -598,14 +630,14 @@ export const MasterAdminRegistryTable: React.FC<MasterAdminRegistryTableProps> =
             {loading ? (
               Array.from({ length: 4 }).map((_, i) => (
                 <tr key={i} className="animate-pulse">
-                  <td colSpan={COLUMNS.length + 1} className="py-4 px-5">
+                  <td colSpan={COLUMNS.length + (isArrivedMode ? 5 : 1)} className="py-4 px-5">
                     <div className="h-4 bg-slate-100 rounded w-full" />
                   </td>
                 </tr>
               ))
             ) : paginated.items.length === 0 ? (
               <tr>
-                <td colSpan={COLUMNS.length + 1} className="py-14 px-4 text-center">
+                <td colSpan={COLUMNS.length + (isArrivedMode ? 5 : 1)} className="py-14 px-4 text-center">
                   {isArrivedMode ? (
                     <UserCheck className="w-9 h-9 text-slate-300 mx-auto mb-2" />
                   ) : (
@@ -735,6 +767,49 @@ export const MasterAdminRegistryTable: React.FC<MasterAdminRegistryTableProps> =
                       renderStatusCell(row.currentStatus)
                     )}
                   </td>
+                  {isArrivedMode && (() => {
+                    const pkgAmt =
+                      row.packageAmount ??
+                      row.appointment?.packageAmount ??
+                      row.appointment?.surgeryBudget ??
+                      null;
+                    const surgName = String(
+                      row.surgeryName || row.appointment?.surgeryName || ''
+                    ).trim();
+                    const fuDate = String(
+                      row.followUpDate ||
+                        row.appointment?.nextFollowUpDate ||
+                        row.appointment?.followUpDate ||
+                        ''
+                    ).trim();
+                    const clinRemarks = String(
+                      row.clinicalRemarks ||
+                        row.appointment?.packageRemarks ||
+                        row.appointment?.remarks ||
+                        row.appointment?.followUpNotes ||
+                        ''
+                    ).trim();
+                    return (
+                      <>
+                        <td className="py-3.5 px-3.5 text-slate-800 font-medium">
+                          <div className="max-w-[180px] truncate" title={surgName || undefined}>
+                            {surgName || '—'}
+                          </div>
+                        </td>
+                        <td className="py-3.5 px-3.5 font-semibold text-violet-800 tabular-nums whitespace-nowrap">
+                          {pkgAmt != null ? formatCurrency(pkgAmt) : '—'}
+                        </td>
+                        <td className="py-3.5 px-3.5 text-slate-700 tabular-nums whitespace-nowrap">
+                          {fuDate || '—'}
+                        </td>
+                        <td className="py-3.5 px-3.5 text-slate-700">
+                          <div className="max-w-[220px] truncate" title={clinRemarks || undefined}>
+                            {clinRemarks || '—'}
+                          </div>
+                        </td>
+                      </>
+                    );
+                  })()}
                   <td className="py-3.5 pl-2.5 pr-5 text-right whitespace-nowrap">
                     <div className="inline-flex items-center justify-end gap-1.5">
                       {mode === 'global' && (Boolean(onRevisitArrived) || Boolean(onRevisitSchedule)) && (
@@ -936,6 +1011,65 @@ export const MasterAdminRegistryTable: React.FC<MasterAdminRegistryTableProps> =
                     {row.source || '—'}
                   </div>
                 </div>
+                {isArrivedMode && (() => {
+                  const pkgAmt =
+                    row.packageAmount ??
+                    row.appointment?.packageAmount ??
+                    row.appointment?.surgeryBudget ??
+                    null;
+                  const surgName = String(
+                    row.surgeryName || row.appointment?.surgeryName || ''
+                  ).trim();
+                  const fuDate = String(
+                    row.followUpDate ||
+                      row.appointment?.nextFollowUpDate ||
+                      row.appointment?.followUpDate ||
+                      ''
+                  ).trim();
+                  const clinRemarks = String(
+                    row.clinicalRemarks ||
+                      row.appointment?.packageRemarks ||
+                      row.appointment?.remarks ||
+                      row.appointment?.followUpNotes ||
+                      ''
+                  ).trim();
+                  return (
+                    <>
+                      <div>
+                        <div className="text-[11px] text-slate-400 font-medium">
+                          Surgery / Procedure
+                        </div>
+                        <div className="font-semibold text-slate-800 mt-0.5 truncate">
+                          {surgName || '—'}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[11px] text-slate-400 font-medium">
+                          Package Amount
+                        </div>
+                        <div className="font-semibold text-violet-800 tabular-nums mt-0.5">
+                          {pkgAmt != null ? formatCurrency(pkgAmt) : '—'}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[11px] text-slate-400 font-medium">
+                          Follow-up Date
+                        </div>
+                        <div className="font-medium text-slate-800 tabular-nums mt-0.5">
+                          {fuDate || '—'}
+                        </div>
+                      </div>
+                      <div className="col-span-2">
+                        <div className="text-[11px] text-slate-400 font-medium">
+                          Clinical Remarks &amp; Consultation Notes
+                        </div>
+                        <div className="font-medium text-slate-700 mt-0.5 break-words">
+                          {clinRemarks || '—'}
+                        </div>
+                      </div>
+                    </>
+                  );
+                })()}
               </div>
 
               <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-end gap-2">

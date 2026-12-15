@@ -8,6 +8,15 @@ import {
   Calendar,
   Building2,
   Check,
+  UserCheck,
+  Eye,
+  Clock,
+  CheckCircle2,
+  StickyNote,
+  History,
+  RotateCcw,
+  UserX,
+  XCircle,
 } from 'lucide-react';
 import type {
   Appointment,
@@ -19,6 +28,7 @@ import type {
 } from '../types/hms';
 import {
   FRONT_DESK_STAGE_STATUS_OPTIONS,
+  deduplicateAppointmentsById,
   filterAppointments,
   getActualAppointmentStatus,
   getAppointmentVisitType,
@@ -26,6 +36,7 @@ import {
   getLocalIsoDate,
   getPatientAvatarClasses,
   getPatientInitials,
+  getSalesTodayPendingTasks,
   paginateItems,
   resolveAppointmentBookedBy,
   resolveDateRangeBounds,
@@ -40,6 +51,7 @@ import { Pagination } from '../components/Pagination';
 import { SearchableSelect } from '../components/SearchableSelect';
 import { IconButtonWithTooltip } from '../components/IconButtonWithTooltip';
 import { UnifiedFilterPanel } from '../components/UnifiedFilterPanel';
+import { ActionMenu } from '../components/ActionMenu';
 
 const DATE_PRESET_OPTIONS: Array<{ value: DateRangePreset; label: string }> = [
   { value: 'all', label: 'All Dates' },
@@ -65,6 +77,8 @@ interface SalesAppointmentsViewProps {
   onViewPatientHistory: (patient: Patient | null) => void;
   onScheduleRevisit: (patient: Patient | null, sourceApt: Appointment | null) => void;
   onRescheduleAppointment?: (apt: Appointment) => void;
+  onQuickArrival?: (apt: Appointment) => void;
+  onMarkNotArrived?: (apt: Appointment) => void;
   onUpdateStatus: (apt: Appointment) => void;
   onCancelAppointment: (apt: Appointment) => void;
   onAddFollowUp?: (apt: Appointment) => void;
@@ -80,8 +94,14 @@ export const SalesAppointmentsView: React.FC<SalesAppointmentsViewProps> = ({
   onBookAppointment,
   onViewDetails,
   onEditAppointment,
+  onViewPatientHistory,
+  onScheduleRevisit,
   onRescheduleAppointment,
+  onQuickArrival,
+  onMarkNotArrived,
   onUpdateStatus,
+  onCancelAppointment,
+  onAddPatientNote,
 }) => {
   const [now, setNow] = useState<Date>(() => new Date());
   React.useEffect(() => {
@@ -91,22 +111,24 @@ export const SalesAppointmentsView: React.FC<SalesAppointmentsViewProps> = ({
   const todayDate = getLocalIsoDate(now);
   const [searchTerm, setSearchTerm] = useState('');
   const [hospitalFilter, setHospitalFilter] = useState('All');
-  const [dateRangePreset, setDateRangePreset] = useState<DateRangePreset>('all');
+  const [dateRangePreset, setDateRangePreset] = useState<DateRangePreset>('today');
   const [customStartDate, setCustomStartDate] = useState('');
   const [customEndDate, setCustomEndDate] = useState('');
   const [visitTypesFilter, setVisitTypesFilter] = useState<VisitType[]>([]);
   const [statusesFilter, setStatusesFilter] = useState<string[]>([]);
+  const [recentUpdateFilter, setRecentUpdateFilter] = useState('All');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
 
   // Unified Filter Panel draft state
   const [filterPanelOpen, setFilterPanelOpen] = useState(false);
   const [draftHospital, setDraftHospital] = useState('All');
-  const [draftDatePreset, setDraftDatePreset] = useState<DateRangePreset>('all');
+  const [draftDatePreset, setDraftDatePreset] = useState<DateRangePreset>('today');
   const [draftCustomStartDate, setDraftCustomStartDate] = useState('');
   const [draftCustomEndDate, setDraftCustomEndDate] = useState('');
   const [draftVisitTypes, setDraftVisitTypes] = useState<VisitType[]>([]);
   const [draftStatuses, setDraftStatuses] = useState<string[]>([]);
+  const [draftRecentUpdateFilter, setDraftRecentUpdateFilter] = useState('All');
 
   const activeDateBounds = useMemo(
     () => resolveDateRangeBounds(dateRangePreset, todayDate, customStartDate, customEndDate),
@@ -124,8 +146,18 @@ export const SalesAppointmentsView: React.FC<SalesAppointmentsViewProps> = ({
     [draftDatePreset, todayDate, draftCustomStartDate, draftCustomEndDate]
   );
 
+  const uniqueAppointments = useMemo(
+    () => deduplicateAppointmentsById(appointments),
+    [appointments]
+  );
+
+  const todayPendingTasks = useMemo(
+    () => getSalesTodayPendingTasks(uniqueAppointments, currentUser, todayDate),
+    [uniqueAppointments, currentUser, todayDate]
+  );
+
   const filtered = useMemo(() => {
-    const base = filterAppointments(appointments, {
+    const base = filterAppointments(uniqueAppointments, {
       searchTerm: '',
       statusFilter: 'All',
       statusFilters: statusesFilter,
@@ -135,10 +167,11 @@ export const SalesAppointmentsView: React.FC<SalesAppointmentsViewProps> = ({
       dateStart: activeDateBounds?.startDate,
       dateEnd: activeDateBounds?.endDate,
       hospitalFilter,
+      recentUpdateFilter,
       skipQueueDeduplication: true,
-      excludeArrivedOrPostArrival: false,
-      excludeOpdRegistered: false,
-      allAppointmentsForVisitType: appointments,
+      excludeArrivedOrPostArrival: true,
+      excludeOpdRegistered: true,
+      allAppointmentsForVisitType: uniqueAppointments,
       patientsForVisitType: patients,
     });
 
@@ -172,6 +205,7 @@ export const SalesAppointmentsView: React.FC<SalesAppointmentsViewProps> = ({
       return haystacks.some((val) => String(val || '').toLowerCase().includes(q));
     });
   }, [
+    uniqueAppointments,
     appointments,
     patients,
     hospitals,
@@ -179,6 +213,7 @@ export const SalesAppointmentsView: React.FC<SalesAppointmentsViewProps> = ({
     visitTypesFilter,
     activeDateBounds,
     hospitalFilter,
+    recentUpdateFilter,
     searchTerm,
   ]);
 
@@ -195,7 +230,8 @@ export const SalesAppointmentsView: React.FC<SalesAppointmentsViewProps> = ({
     (hospitalFilter !== 'All' ? 1 : 0) +
     (isDateActive ? 1 : 0) +
     visitTypesFilter.length +
-    statusesFilter.length;
+    statusesFilter.length +
+    (recentUpdateFilter !== 'All' ? 1 : 0);
 
   const hasActiveFilters = searchTerm.trim() !== '' || activeFilterCount > 0;
 
@@ -207,6 +243,7 @@ export const SalesAppointmentsView: React.FC<SalesAppointmentsViewProps> = ({
       setDraftCustomEndDate(customEndDate);
       setDraftVisitTypes(visitTypesFilter);
       setDraftStatuses(statusesFilter);
+      setDraftRecentUpdateFilter(recentUpdateFilter);
     }
     setFilterPanelOpen((prev) => !prev);
   };
@@ -218,22 +255,25 @@ export const SalesAppointmentsView: React.FC<SalesAppointmentsViewProps> = ({
     setCustomEndDate(draftCustomEndDate);
     setVisitTypesFilter(draftVisitTypes);
     setStatusesFilter(draftStatuses);
+    setRecentUpdateFilter(draftRecentUpdateFilter);
     setPage(1);
   };
 
   const handleClearAllFilters = () => {
     setHospitalFilter('All');
-    setDateRangePreset('all');
+    setDateRangePreset('today');
     setCustomStartDate('');
     setCustomEndDate('');
     setVisitTypesFilter([]);
     setStatusesFilter([]);
+    setRecentUpdateFilter('All');
     setDraftHospital('All');
-    setDraftDatePreset('all');
+    setDraftDatePreset('today');
     setDraftCustomStartDate('');
     setDraftCustomEndDate('');
     setDraftVisitTypes([]);
     setDraftStatuses([]);
+    setDraftRecentUpdateFilter('All');
     setPage(1);
   };
 
@@ -248,9 +288,10 @@ export const SalesAppointmentsView: React.FC<SalesAppointmentsViewProps> = ({
     : 'All historical & upcoming dates';
 
   return (
-    <div className="bg-white border border-slate-200/90 rounded-xl shadow-[0_1px_3px_rgba(15,23,42,0.04)] overflow-hidden">
-      {/* Search & Unified Filter Toolbar */}
-      <div className="p-4 sm:px-5 border-b border-slate-200 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+    <div className="space-y-5">
+      <div className="bg-white border border-slate-200/90 rounded-xl shadow-[0_1px_3px_rgba(15,23,42,0.04)] overflow-hidden">
+        {/* Search & Unified Filter Toolbar */}
+        <div className="p-4 sm:px-5 border-b border-slate-200 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="relative flex-1 min-w-0 max-w-md">
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
@@ -480,6 +521,24 @@ export const SalesAppointmentsView: React.FC<SalesAppointmentsViewProps> = ({
                   })}
                 </div>
               </div>
+
+              {/* Recent Update Filter */}
+              <div className="space-y-1.5 pt-3 border-t border-slate-200/80">
+                <label className="block text-xs font-bold text-slate-700">Recent Update</label>
+                <SearchableSelect
+                  ariaLabel="Recent Update Filter"
+                  searchable={false}
+                  value={draftRecentUpdateFilter}
+                  onChange={setDraftRecentUpdateFilter}
+                  options={[
+                    { value: 'All', label: 'All Updates' },
+                    { value: 'Today', label: 'Updated Today' },
+                    { value: 'Yesterday', label: 'Updated Yesterday' },
+                    { value: 'Last 7 Days', label: 'Updated in Last 7 Days' },
+                    { value: 'Last 30 Days', label: 'Updated in Last 30 Days' },
+                  ]}
+                />
+              </div>
             </div>
           </UnifiedFilterPanel>
         </div>
@@ -700,21 +759,25 @@ export const SalesAppointmentsView: React.FC<SalesAppointmentsViewProps> = ({
                         className="inline-flex items-center justify-end gap-1.5"
                         data-testid={`sales-apt-actions-${apt.id}`}
                       >
-                        <IconButtonWithTooltip
-                          tooltip={
-                            !canEdit
-                              ? 'You do not have permission to reschedule this appointment'
-                              : isInactive
-                                ? 'Reschedule unavailable for closed appointment'
-                                : 'Reschedule'
-                          }
-                          ariaLabel={`Reschedule ${apt.patientName}`}
-                          icon={CalendarClock}
-                          variant="blue"
-                          disabled={isInactive || !onRescheduleAppointment || !canEdit}
-                          testId={`sales-apt-reschedule-${apt.id}`}
-                          onClick={() => onRescheduleAppointment?.(apt)}
-                        />
+                        {onQuickArrival &&
+                          actualStatus !== 'Arrived' &&
+                          !apt.registrationCompleted && (
+                            <IconButtonWithTooltip
+                              tooltip={
+                                !canEdit
+                                  ? 'You do not have permission to mark arrival'
+                                  : isInactive
+                                    ? 'Arrival unavailable for closed appointment'
+                                    : 'Arrived'
+                              }
+                              ariaLabel={`Mark ${apt.patientName} as Arrived`}
+                              icon={UserCheck}
+                              variant="teal"
+                              disabled={isInactive || !canEdit}
+                              testId={`sales-apt-arrive-${apt.id}`}
+                              onClick={() => onQuickArrival(apt)}
+                            />
+                          )}
                         <IconButtonWithTooltip
                           tooltip={
                             !canEdit
@@ -740,6 +803,73 @@ export const SalesAppointmentsView: React.FC<SalesAppointmentsViewProps> = ({
                           disabled={!onEditAppointment || !canEdit}
                           testId={`sales-apt-edit-${apt.id}`}
                           onClick={() => onEditAppointment?.(apt)}
+                        />
+                        <ActionMenu
+                          ariaLabel={`More actions for ${apt.patientName}`}
+                          items={[
+                            onAddPatientNote && {
+                              label: 'Add Note',
+                              icon: StickyNote,
+                              onClick: () => onAddPatientNote(apt),
+                            },
+                            canEdit &&
+                              onQuickArrival &&
+                              actualStatus !== 'Arrived' &&
+                              !apt.registrationCompleted &&
+                              !isInactive && {
+                                label: 'Mark Arrived',
+                                icon: UserCheck,
+                                onClick: () => onQuickArrival(apt),
+                              },
+                            canEdit && {
+                              label: 'Update Status',
+                              icon: RefreshCw,
+                              onClick: () => onUpdateStatus(apt),
+                            },
+                            {
+                              label: 'View Details',
+                              icon: Eye,
+                              onClick: () => onViewDetails(apt),
+                            },
+                            {
+                              label: 'View Patient History',
+                              icon: History,
+                              onClick: () => onViewPatientHistory(pat),
+                            },
+                            canEdit &&
+                              !isInactive &&
+                              onRescheduleAppointment && {
+                                label: 'Reschedule',
+                                icon: CalendarClock,
+                                onClick: () => onRescheduleAppointment(apt),
+                              },
+                            canEdit &&
+                              onEditAppointment && {
+                                label: 'Edit Appointment',
+                                icon: Pencil,
+                                onClick: () => onEditAppointment(apt),
+                              },
+                            {
+                              label: 'Schedule Revisit',
+                              icon: RotateCcw,
+                              onClick: () => onScheduleRevisit(pat, apt),
+                            },
+                            canEdit &&
+                              onMarkNotArrived &&
+                              !isInactive && {
+                                label: 'Mark Not Arrived',
+                                icon: UserX,
+                                variant: 'danger',
+                                onClick: () => onMarkNotArrived(apt),
+                              },
+                            canEdit &&
+                              !isInactive && {
+                                label: 'Cancel Appointment',
+                                icon: XCircle,
+                                variant: 'danger',
+                                onClick: () => onCancelAppointment(apt),
+                              },
+                          ].filter(Boolean) as any[]}
                         />
                       </div>
                     </td>
@@ -848,25 +978,22 @@ export const SalesAppointmentsView: React.FC<SalesAppointmentsViewProps> = ({
                 </div>
 
                 <div
-                  className="grid grid-cols-3 gap-2 pt-2.5 border-t border-slate-100"
+                  className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2.5 border-t border-slate-100"
                   data-testid={`sales-apt-mobile-actions-${apt.id}`}
                 >
-                  <button
-                    type="button"
-                    disabled={isInactive || !onRescheduleAppointment || !canEdit}
-                    title={
-                      !canEdit
-                        ? 'You do not have permission to reschedule this appointment'
-                        : isInactive
-                          ? 'Reschedule unavailable for closed appointment'
-                          : 'Reschedule'
-                    }
-                    onClick={() => onRescheduleAppointment?.(apt)}
-                    className="inline-flex items-center justify-center gap-1.5 h-9 px-2 text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg transition-colors cursor-pointer disabled:opacity-40 disabled:pointer-events-none"
-                  >
-                    <CalendarClock className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate">Reschedule</span>
-                  </button>
+                  {onQuickArrival &&
+                    actualStatus !== 'Arrived' &&
+                    !apt.registrationCompleted && (
+                      <button
+                        type="button"
+                        disabled={isInactive || !canEdit}
+                        onClick={() => onQuickArrival(apt)}
+                        className="inline-flex items-center justify-center gap-1.5 h-9 px-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors cursor-pointer disabled:opacity-40 disabled:pointer-events-none"
+                      >
+                        <UserCheck className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">Arrived</span>
+                      </button>
+                    )}
                   <button
                     type="button"
                     disabled={!canEdit}
@@ -893,6 +1020,22 @@ export const SalesAppointmentsView: React.FC<SalesAppointmentsViewProps> = ({
                     <Pencil className="w-3.5 h-3.5 shrink-0" />
                     <span className="truncate">Edit</span>
                   </button>
+                  <button
+                    type="button"
+                    disabled={isInactive || !onRescheduleAppointment || !canEdit}
+                    title={
+                      !canEdit
+                        ? 'You do not have permission to reschedule this appointment'
+                        : isInactive
+                          ? 'Reschedule unavailable for closed appointment'
+                          : 'Reschedule'
+                    }
+                    onClick={() => onRescheduleAppointment?.(apt)}
+                    className="inline-flex items-center justify-center gap-1.5 h-9 px-2 text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg transition-colors cursor-pointer disabled:opacity-40 disabled:pointer-events-none"
+                  >
+                    <CalendarClock className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">Reschedule</span>
+                  </button>
                 </div>
               </div>
             );
@@ -914,6 +1057,7 @@ export const SalesAppointmentsView: React.FC<SalesAppointmentsViewProps> = ({
           setPage(1);
         }}
       />
+      </div>
     </div>
   );
 };

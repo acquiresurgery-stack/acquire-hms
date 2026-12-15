@@ -58,6 +58,7 @@ import {
   canExportReports,
   canManageDoctors,
   canManageTreatments,
+  canRegisterAppointmentArrival,
   canRegisterPatientArrival,
   canUserEditAppointment,
   canUserEditPatientRecord,
@@ -278,8 +279,10 @@ export default function App() {
   const [detailsModalOpen, setDetailsModalOpen] = useState(false);
   const [detailsTargetPatient, setDetailsTargetPatient] = useState<Patient | null>(null);
   const [detailsReadOnly, setDetailsReadOnly] = useState(false);
+  const [detailsEditContext, setDetailsEditContext] = useState<'arrived-patient' | 'registry'>('registry');
   const [editModalOpen, setEditModalOpen] = useState(false);
   const [editMode, setEditMode] = useState<'appointment' | 'patient'>('appointment');
+  const [editContext, setEditContext] = useState<'arrived-patient' | 'registry'>('registry');
   const [editTargetAppointment, setEditTargetAppointment] = useState<Appointment | null>(null);
   const [editTargetPatient, setEditTargetPatient] = useState<Patient | null>(null);
   const [registryRefreshKey, setRegistryRefreshKey] = useState(0);
@@ -743,7 +746,12 @@ export default function App() {
   };
 
   const handleQuickArrival = (apt: Appointment) => {
-    if (!currentUser || !canRegisterPatientArrival(currentUser.role)) {
+    const canSalesArrival =
+      currentUser?.role === 'sales' && canUserEditAppointment(currentUser, apt);
+    if (
+      !currentUser ||
+      (!canRegisterPatientArrival(currentUser.role) && !canSalesArrival)
+    ) {
       notify('error', 'Access Restricted', 'Your role cannot register patient arrivals.');
       return;
     }
@@ -835,6 +843,7 @@ export default function App() {
         }
         notify('info', 'Appointment Cancelled', `${apt.patientName} appointment cancelled.`);
         await fetchAllData();
+        setRegistryRefreshKey((k) => k + 1);
       },
     });
   };
@@ -1141,8 +1150,13 @@ export default function App() {
     setBookingModalOpen(true);
   };
 
-  const openRegistryDetails = (pat: Patient | null, apt: Appointment | null) => {
+  const openRegistryDetails = (
+    pat: Patient | null,
+    apt: Appointment | null,
+    context: 'arrived-patient' | 'registry' = 'registry'
+  ) => {
     setDetailsReadOnly(false);
+    setDetailsEditContext(context);
     setSelectedAppointment(apt);
     setDetailsTargetPatient(pat);
     setDetailsModalOpen(true);
@@ -1150,6 +1164,7 @@ export default function App() {
 
   const openGlobalDirectoryDetails = (pat: Patient, apt: Appointment | null) => {
     setDetailsReadOnly(true);
+    setDetailsEditContext('registry');
     setSelectedAppointment(apt);
     setDetailsTargetPatient(pat);
     setDetailsModalOpen(true);
@@ -1162,7 +1177,8 @@ export default function App() {
   const openEditRegistryRecord = (
     mode: 'appointment' | 'patient',
     pat: Patient | null,
-    apt: Appointment | null
+    apt: Appointment | null,
+    context: 'arrived-patient' | 'registry' = 'registry'
   ) => {
     if (!currentUser) return;
     if (mode === 'appointment' && apt) {
@@ -1191,6 +1207,7 @@ export default function App() {
       }
     }
     setEditMode(mode);
+    setEditContext(context);
     setEditTargetAppointment(apt);
     setEditTargetPatient(pat);
     setEditModalOpen(true);
@@ -1290,6 +1307,7 @@ export default function App() {
               { id: 'hospital-directory', label: 'Hospital Directory', icon: Building2 },
               { id: 'global-patient-directory', label: 'Global Patient Directory', icon: Users },
               { id: 'appointments', label: 'Appointments', icon: Calendar },
+              { id: 'arrived-patients', label: 'Arrived Patients', icon: UserCheck },
               {
                 id: 'package-followup',
                 label: 'Package Follow-up',
@@ -1930,14 +1948,14 @@ export default function App() {
         allowedStatuses={statusModalAllowedStatuses}
         role={portalMode}
         selectedHospital={selectedHospital}
-        hideArrivedOption={currentUser.role === 'sales'}
+        hideArrivedOption={false}
         onClose={() => {
           setStatusModalOpen(false);
           setStatusModalTargetStatus(null);
           setStatusModalAllowedStatuses(null);
         }}
         onRequireRegistration={
-          canRegisterPatientArrival(currentUser.role)
+          canRegisterAppointmentArrival(currentUser.role)
             ? (apt) => {
                 setStatusModalOpen(false);
                 setRegistrationTargetAppointment(apt);
@@ -1999,13 +2017,7 @@ export default function App() {
       )}
 
       {(canRegisterPatientArrival(currentUser.role) ||
-        (currentUser.role === 'sales' &&
-          Boolean(
-            registrationTargetAppointment &&
-              (registrationTargetAppointment.isRevisit ||
-                registrationTargetAppointment.visitType === 'Revisit' ||
-                String(registrationTargetAppointment.id || '').startsWith('apt-rev-'))
-          ))) && (
+        (currentUser.role === 'sales' && Boolean(registrationTargetAppointment))) && (
         <PatientRegistrationModal
           open={registrationModalOpen}
           appointment={registrationTargetAppointment}
@@ -2039,6 +2051,7 @@ export default function App() {
           setDetailsModalOpen(false);
           setDetailsTargetPatient(null);
           setDetailsReadOnly(false);
+          setDetailsEditContext('registry');
         }}
         onUpdateStatus={
           detailsReadOnly
@@ -2055,6 +2068,7 @@ export default function App() {
             ? undefined
             : ({ appointment: apt, patient: pat }) => {
                 const openedFromAppointment = !detailsTargetPatient && Boolean(apt);
+                const nextEditContext = detailsEditContext;
                 setDetailsModalOpen(false);
                 if (openedFromAppointment && apt) {
                   openEditAppointment(apt);
@@ -2062,7 +2076,8 @@ export default function App() {
                   openEditRegistryRecord(
                     apt ? 'appointment' : 'patient',
                     pat || detailsTargetPatient,
-                    apt
+                    apt,
+                    nextEditContext
                   );
                 }
               }
@@ -2072,6 +2087,8 @@ export default function App() {
       <EditRecordModal
         open={editModalOpen}
         mode={editMode}
+        editContext={editContext}
+        currentUserRole={currentUser?.role}
         appointment={editTargetAppointment}
         patient={editTargetPatient}
         hospitals={hospitals}
@@ -2079,6 +2096,7 @@ export default function App() {
         existingAppointments={appointments}
         onClose={() => {
           setEditModalOpen(false);
+          setEditContext('registry');
           setEditTargetAppointment(null);
           setEditTargetPatient(null);
         }}
@@ -2309,7 +2327,10 @@ export default function App() {
           setActionNoteModalOpen(false);
           setActionNoteTarget(null);
         }}
-        onSuccess={fetchAllData}
+        onSuccess={async () => {
+          await fetchAllData();
+          setRegistryRefreshKey((k) => k + 1);
+        }}
         onNotify={notify}
       />
 

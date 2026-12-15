@@ -77,6 +77,7 @@ export const SALES_ALLOWED_ADMIN_TABS: AdminTab[] = [
   'hospital-directory',
   'global-patient-directory',
   'appointments',
+  'arrived-patients',
   'package-followup',
   'surgery-recommended-followup',
   'followup',
@@ -122,7 +123,7 @@ export const ROLE_PERMISSION_MATRIX: RolePermissionMatrixRow[] = [
   {
     section: 'Arrived Patients',
     admin: 'Full (All Hospitals)',
-    sales: 'No',
+    sales: 'Own Leads',
     front_desk: 'Own Hospital',
     hospital_admin: 'Own Hospital',
   },
@@ -253,6 +254,14 @@ export function canBookAppointment(role: UserRole): boolean {
 
 export function canRegisterPatientArrival(role: UserRole): boolean {
   return role === 'hospital_admin' || role === 'front_desk';
+}
+
+export function canRegisterAppointmentArrival(role: UserRole): boolean {
+  return role === 'hospital_admin' || role === 'front_desk' || role === 'sales';
+}
+
+export function canEditArrivedSalesFields(role?: UserRole | string | null): boolean {
+  return role === 'sales';
 }
 
 export function getBookedByRoleLabelForUserRole(role: UserRole): string {

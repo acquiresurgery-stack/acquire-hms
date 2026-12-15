@@ -130,7 +130,9 @@ import {
   calculateDaysSinceFollowUp,
   formatDaysSinceFollowUpLabel,
   getLastFollowUpInfo,
+  getSalesTodayPendingTasks,
   getValidNextStageStatuses,
+  deduplicateAppointmentsById,
   filterSalesStageFollowUpAppointments,
   formatPatientNoteRoleLabel,
   formatPatientNoteDateTime,
@@ -142,7 +144,9 @@ import {
   resolveDepartmentOptions,
   FRONT_DESK_STAGE_STATUS_OPTIONS,
   isNonFollowUpStageStatus,
+  validateSalesArrivedEditForm,
 } from './hmsLogic';
+import { canEditArrivedSalesFields } from './rbac';
 import {
   DEMO_PRIMARY_COMPLAINTS,
   DEPARTMENTS,
@@ -6260,8 +6264,259 @@ test('Sales Global Patient Directory Revisit reuses exact Front Desk Arrived & S
     'BookingModal must support Visit Type: Revisit and keep empty Appointment Date when prefilled as blank'
   );
   assert.ok(
-    serverSrc.includes("if (user.role === 'sales' && !isRevisitRequest)") &&
+    serverSrc.includes("if (!isNewRevisitArrival && user.role === 'sales' && !canUserAccessAppointment(user, current))") &&
       serverSrc.includes("String(id || '').startsWith('apt-rev-')"),
-    'Server register-arrival route must restrict Sales strictly to revisit arrivals and persist synthetic apt-rev-* revisit records'
+    'Server register-arrival route must enforce Sales appointment ownership on scheduled arrivals and persist synthetic apt-rev-* revisit records'
   );
 });
+
+test('Sales Dashboard workflow mirrors Front Desk: Today Scheduled Pending Tasks, Scheduled -> Arrived transitions, and Arrived Patients move-out', () => {
+  const today = '2026-12-15';
+  const tomorrow = '2026-12-16';
+  const yesterday = '2026-12-14';
+  const salesUser = {
+    id: 'u-sales-1',
+    name: 'Asha Sales',
+    role: 'sales' as const,
+  };
+
+  const makeSalesApt = (overrides: Partial<Appointment>): Appointment => ({
+    ...sampleAppointments[0],
+    id: overrides.id || 'apt-s-1',
+    hospitalId: 'hosp-1',
+    patientId: overrides.patientId || 'PID-9101',
+    patientName: overrides.patientName || 'Ravi Kumar',
+    patientMobile: overrides.patientMobile || '+91 9810011223',
+    appointmentDate: overrides.appointmentDate || today,
+    appointmentTime: overrides.appointmentTime || '10:00 AM',
+    status: overrides.status || 'Scheduled',
+    bookedByUserId: overrides.bookedByUserId ?? 'u-sales-1',
+    bookedBy: overrides.bookedBy ?? 'Asha Sales',
+    bookedByRole: 'Sales Team',
+    salespersonName: 'Asha Sales',
+    registrationCompleted: overrides.registrationCompleted ?? false,
+    ...overrides,
+  });
+
+  const todayMorning = makeSalesApt({
+    id: 'apt-today-morning',
+    patientName: 'Today Morning',
+    appointmentDate: today,
+    appointmentTime: '09:30 AM',
+    status: 'Scheduled',
+  });
+  const todayAfternoon = makeSalesApt({
+    id: 'apt-today-afternoon',
+    patientName: 'Today Afternoon',
+    appointmentDate: today,
+    appointmentTime: '02:00 PM',
+    status: 'Scheduled',
+  });
+  const futureScheduled = makeSalesApt({
+    id: 'apt-future',
+    patientName: 'Future Scheduled',
+    appointmentDate: tomorrow,
+    appointmentTime: '11:00 AM',
+    status: 'Scheduled',
+  });
+  const pastScheduled = makeSalesApt({
+    id: 'apt-past',
+    patientName: 'Past Scheduled',
+    appointmentDate: yesterday,
+    appointmentTime: '11:00 AM',
+    status: 'Scheduled',
+  });
+  const todayArrived = makeSalesApt({
+    id: 'apt-today-arrived',
+    patientName: 'Today Arrived',
+    appointmentDate: today,
+    appointmentTime: '08:30 AM',
+    status: 'Arrived',
+    registrationCompleted: true,
+  });
+  const todayNoShow = makeSalesApt({
+    id: 'apt-today-noshow',
+    patientName: 'Today No Show',
+    appointmentDate: today,
+    appointmentTime: '08:00 AM',
+    status: 'No Show',
+  });
+  const todayNotArrived = makeSalesApt({
+    id: 'apt-today-notarrived',
+    patientName: 'Today Not Arrived',
+    appointmentDate: today,
+    appointmentTime: '08:15 AM',
+    status: 'Not Arrived',
+  });
+  const otherSalesToday = makeSalesApt({
+    id: 'apt-other-sales',
+    patientName: 'Other Rep Lead',
+    appointmentDate: today,
+    appointmentTime: '10:30 AM',
+    status: 'Scheduled',
+    bookedByUserId: 'u-sales-2',
+    bookedBy: 'Other Rep',
+    salespersonName: 'Other Rep',
+  });
+
+  const allApts = [
+    todayAfternoon,
+    futureScheduled,
+    pastScheduled,
+    todayArrived,
+    todayNoShow,
+    todayNotArrived,
+    otherSalesToday,
+    todayMorning,
+    todayMorning, // duplicate ID must be deduplicated
+  ];
+
+  // 1. Today's Pending Tasks includes ONLY owned today's Scheduled appointments (sorted by time), never future/past/updated
+  const pendingToday = getSalesTodayPendingTasks(allApts, salesUser, today);
+  assert.deepEqual(
+    pendingToday.map((a) => a.id),
+    ['apt-today-morning', 'apt-today-afternoon']
+  );
+
+  // 2. Updating Scheduled -> Arrived immediately removes from Pending Tasks & Scheduled Appointments and moves into Arrived Patients
+  const afterArrival = deduplicateAppointmentsById(allApts).map((a) =>
+    a.id === 'apt-today-morning'
+      ? { ...a, status: 'Arrived', registrationCompleted: true }
+      : a
+  );
+  assert.deepEqual(
+    getSalesTodayPendingTasks(afterArrival, salesUser, today).map((a) => a.id),
+    ['apt-today-afternoon']
+  );
+
+  const visibleInSalesAppointments = filterAppointments(afterArrival, {
+    searchTerm: '',
+    statusFilter: 'All',
+    dateFilter: '',
+    hospitalFilter: 'All',
+    skipQueueDeduplication: true,
+    excludeArrivedOrPostArrival: true,
+    excludeOpdRegistered: true,
+  }).filter((a) => a.bookedByUserId === 'u-sales-1');
+
+  assert.equal(
+    visibleInSalesAppointments.some((a) => a.id === 'apt-today-morning'),
+    false
+  );
+  assert.equal(
+    visibleInSalesAppointments.some((a) => a.id === 'apt-today-arrived'),
+    false
+  );
+  assert.ok(visibleInSalesAppointments.some((a) => a.id === 'apt-today-afternoon'));
+  assert.ok(visibleInSalesAppointments.some((a) => a.id === 'apt-future'));
+
+  const arrivedRows = buildMasterAdminArrivedRows(
+    afterArrival.filter((a) => a.bookedByUserId === 'u-sales-1'),
+    [],
+    sampleHospitals
+  );
+  assert.deepEqual(
+    arrivedRows.map((r) => r.appointmentId).sort(),
+    ['apt-today-arrived', 'apt-today-morning']
+  );
+
+  // 3. Updating Scheduled -> Package Proposal or No Show removes from Pending Tasks immediately
+  const afterStatusUpdates = afterArrival.map((a) =>
+    a.id === 'apt-today-afternoon' ? { ...a, status: 'Package Proposal' } : a
+  );
+  assert.deepEqual(getSalesTodayPendingTasks(afterStatusUpdates, salesUser, today), []);
+
+  // 4. Scheduled next-stage transitions for Sales match Front Desk (include Arrived & all applicable stages)
+  assert.deepEqual(
+    getValidNextStageStatuses('Scheduled', 'sales'),
+    getValidNextStageStatuses('Scheduled', 'hospital_admin')
+  );
+  assert.ok(getValidNextStageStatuses('Scheduled', 'sales').includes('Arrived'));
+  assert.ok(getValidNextStageStatuses('Scheduled', 'sales').includes('No Show'));
+  assert.ok(getValidNextStageStatuses('Scheduled', 'sales').includes('Package Proposal'));
+});
+
+test('Arrived Patient Sales-only Edit enforces RBAC, validates required/numeric fields, and propagates updated fields without duplicating records', () => {
+  // 1. Only Sales role can edit Arrived Patient package, surgery, follow-up, and clinical remark fields
+  assert.equal(canEditArrivedSalesFields('sales'), true);
+  assert.equal(canEditArrivedSalesFields('admin'), false);
+  assert.equal(canEditArrivedSalesFields('hospital_admin'), false);
+  assert.equal(canEditArrivedSalesFields('front_desk'), false);
+  assert.equal(canEditArrivedSalesFields(null), false);
+
+  // 2. Form validation requires Surgery / Procedure Name* and Clinical Remarks & Consultation Notes*
+  const missingReq = validateSalesArrivedEditForm({
+    packageAmount: '',
+    surgeryName: '   ',
+    followUpDate: '',
+    remarks: '   ',
+  });
+  assert.ok(missingReq.surgeryName);
+  assert.ok(missingReq.remarks);
+  assert.equal(missingReq.packageAmount, undefined);
+  assert.equal(missingReq.followUpDate, undefined);
+
+  // 3. Invalid Package Amount & invalid Follow-up Date are caught
+  const invalidVals = validateSalesArrivedEditForm({
+    packageAmount: '-500',
+    surgeryName: 'Laparoscopic Cholecystectomy',
+    followUpDate: '2026-02-30',
+    remarks: 'Patient evaluated for gallbladder removal.',
+  });
+  assert.ok(invalidVals.packageAmount);
+  assert.ok(invalidVals.followUpDate);
+  assert.equal(invalidVals.surgeryName, undefined);
+  assert.equal(invalidVals.remarks, undefined);
+
+  // 4. Valid submission with commas/decimals & valid ISO date succeeds
+  const validErrs = validateSalesArrivedEditForm({
+    packageAmount: '45,000.50',
+    surgeryName: 'Laparoscopic Cholecystectomy',
+    followUpDate: '2026-12-22',
+    remarks: 'Quoted all-inclusive 2-day ward package.',
+  });
+  assert.deepEqual(validErrs, {});
+
+  // 5. Arrived Patient rows expose updated fields cleanly without duplicating patient records
+  const arrivedApt: Appointment = {
+    ...sampleAppointments[0],
+    id: 'apt-sales-arrived-edit',
+    patientId: 'PID-SALE-100',
+    patientName: 'Rohan Sharma',
+    patientMobile: '+91 9876543210',
+    status: 'Arrived',
+    registrationCompleted: true,
+    packageAmount: 48500,
+    surgeryBudget: 48500,
+    surgeryName: 'Laser Piles Surgery',
+    followUpDate: '2026-12-24',
+    nextFollowUpDate: '2026-12-24',
+    remarks: 'Quoted laser procedure with same-day discharge.',
+    packageRemarks: 'Quoted laser procedure with same-day discharge.',
+  };
+  const arrivedRows = buildMasterAdminArrivedRows([arrivedApt], [], sampleHospitals);
+  assert.equal(arrivedRows.length, 1);
+  assert.equal(arrivedRows[0].surgeryName, 'Laser Piles Surgery');
+  assert.equal(arrivedRows[0].packageAmount, 48500);
+  assert.equal(arrivedRows[0].followUpDate, '2026-12-24');
+  assert.equal(arrivedRows[0].clinicalRemarks, 'Quoted laser procedure with same-day discharge.');
+
+  const searchedBySurgery = filterAndSortMasterAdminRows(arrivedRows, {
+    searchTerm: 'laser piles',
+  });
+  assert.equal(searchedBySurgery.length, 1);
+
+  // 6. Server-side RBAC safeguards are enforced in server.ts
+  const serverSource = fs.readFileSync(path.join(process.cwd(), 'server.ts'), 'utf8');
+  assert.ok(
+    serverSource.includes("'/api/appointments/:id/sales-arrived-edit'") &&
+      serverSource.includes("requireRoles(['sales'])"),
+    'Expected dedicated Sales-only endpoint protected by requireRoles([\'sales\'])'
+  );
+  assert.ok(
+    serverSource.includes("user.role !== 'sales'") &&
+      serverSource.includes("req.body?.editContext === 'arrived-patient'"),
+    'Expected /api/appointments/:id/edit to block non-Sales edits to Arrived Patient Sales fields'
+  );
+});
+

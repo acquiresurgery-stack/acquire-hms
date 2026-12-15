@@ -771,6 +771,7 @@ function persistPublicSupabaseConfig(rawUrl: string, rawAnonKey: string): boolea
   };
   setPersistedSupabaseConfig({ url: validUrl, anonKey: cleanKey });
   refreshServerSupabaseClients();
+
   saveDb();
   return true;
 }
@@ -3749,6 +3750,7 @@ function mapSupabaseAppointmentRow(row: any): any {
     bookingDate: row.booking_date ? String(row.booking_date).slice(0, 10) : (row.bookingDate ?? ''),
     statusHistory: historyArr,
     createdAt: row.created_at ?? row.createdAt ?? '',
+    updatedAt: row.updated_at ?? row.updatedAt ?? '',
   };
 }
 
@@ -8276,7 +8278,10 @@ app.get('/api/appointments', requireAuth, async (req: AuthenticatedRequest, res)
     return res.status(403).json({ error: 'Cannot view appointments belonging to another hospital.' });
   }
 
-  const allAppointments = await loadMergedAppointments(req.headers);
+  const [allAppointments, allNotes] = await Promise.all([
+    loadMergedAppointments(req.headers),
+    loadMergedPatientNotes(req.headers),
+  ]);
   let results = allAppointments.filter((a) => canUserAccessAppointment(user, a));
   if (hospitalId && !isHospitalScopedRole(user.role)) {
     results = results.filter(a => a.hospitalId === hospitalId);
@@ -8290,7 +8295,43 @@ app.get('/api/appointments', requireAuth, async (req: AuthenticatedRequest, res)
   if (date) {
     results = results.filter(a => a.appointmentDate === date);
   }
-  res.json(results);
+
+  const latestNoteByAptId = new Map<string, string>();
+  const latestNoteByPatientId = new Map<string, string>();
+  const latestNoteByMobile = new Map<string, string>();
+  const recordLatestTs = (map: Map<string, string>, key: string, ts: string) => {
+    const cleanKey = key.trim().toLowerCase();
+    if (!cleanKey || !ts) return;
+    const prev = map.get(cleanKey) || '';
+    if (!prev || ts > prev) {
+      map.set(cleanKey, ts);
+    }
+  };
+  for (const n of allNotes || []) {
+    const ts = String(n?.createdAt || '').trim();
+    if (!ts) continue;
+    if (n.appointmentId) recordLatestTs(latestNoteByAptId, String(n.appointmentId), ts);
+    if (n.patientId) recordLatestTs(latestNoteByPatientId, String(n.patientId), ts);
+    if (n.caseNumber) recordLatestTs(latestNoteByPatientId, String(n.caseNumber), ts);
+    if (n.patientMobile) recordLatestTs(latestNoteByMobile, String(n.patientMobile), ts);
+  }
+
+  const enrichedResults = results.map((apt) => {
+    const aptNoteTs =
+      latestNoteByAptId.get(String(apt.id || '').trim().toLowerCase()) ||
+      latestNoteByPatientId.get(String(apt.patientId || '').trim().toLowerCase()) ||
+      latestNoteByMobile.get(String(apt.patientMobile || '').trim().toLowerCase()) ||
+      '';
+    if (!aptNoteTs) return apt;
+    const existingLatest = String(apt.latestNoteAt || '').trim();
+    if (existingLatest && existingLatest >= aptNoteTs) return apt;
+    return {
+      ...apt,
+      latestNoteAt: aptNoteTs,
+    };
+  });
+
+  res.json(enrichedResults);
 });
 
 app.get('/api/appointments/:id', requireAuth, async (req: AuthenticatedRequest, res) => {
@@ -8885,12 +8926,6 @@ app.put('/api/appointments/:id/register-arrival', requireAuth, requireRoles(['ho
     req.body?.isRevisit === true ||
     String(req.body?.visitType || '').trim().toLowerCase() === 'revisit';
 
-  if (user.role === 'sales' && !isRevisitRequest) {
-    return res.status(403).json({
-      error: 'Sales personnel can only register revisit arrivals through the Revisit workflow.',
-    });
-  }
-
   await Promise.all([
     loadMergedAppointments(req.headers),
     loadMergedPatients(req.headers),
@@ -8989,6 +9024,9 @@ app.put('/api/appointments/:id/register-arrival', requireAuth, requireRoles(['ho
 
   if (isHospitalScopedRole(user.role) && current.hospitalId !== user.hospitalId) {
     return res.status(403).json({ error: 'Cannot register arrivals for another hospital.' });
+  }
+  if (!isNewRevisitArrival && user.role === 'sales' && !canUserAccessAppointment(user, current)) {
+    return res.status(403).json({ error: 'Cannot register arrivals for another user’s appointment.' });
   }
   if (!isNewRevisitArrival && current.registrationCompleted && current.status === 'Arrived') {
     return res.status(409).json({
@@ -9318,6 +9356,197 @@ app.put('/api/appointments/:id/register-arrival', requireAuth, requireRoles(['ho
   });
 });
 
+// Sales-only Arrived Patient edit (Package Amount, Surgery/Procedure Name, Follow-up Date, Clinical Remarks & Consultation Notes)
+app.put(
+  '/api/appointments/:id/sales-arrived-edit',
+  requireAuth,
+  requireRoles(['sales']),
+  async (req: AuthenticatedRequest, res) => {
+    const user = req.authUser!;
+    const { id } = req.params;
+    await Promise.all([
+      loadMergedAppointments(req.headers),
+      loadMergedPatients(req.headers),
+      loadMergedFollowUps(req.headers),
+    ]);
+
+    const aptIndex = (db.appointments as any[]).findIndex((a) => a.id === id);
+    if (aptIndex === -1) {
+      return res.status(404).json({ error: 'Appointment record not found.' });
+    }
+
+    const current = (db.appointments as any[])[aptIndex];
+    if (!canUserEditAppointment(user, current)) {
+      return res
+        .status(403)
+        .json({ error: 'You do not have permission to edit this arrived patient record.' });
+    }
+
+    if (!isPostScheduledClinicalStatus(current.status)) {
+      return res.status(400).json({
+        error: 'Only arrived or post-arrival patient records can be updated here.',
+      });
+    }
+
+    const rawPackageInput =
+      req.body?.packageAmount !== undefined ? req.body.packageAmount : req.body?.surgeryBudget;
+    const parsedPackage = parseCurrencyField(rawPackageInput);
+    if (!parsedPackage.valid) {
+      return res
+        .status(400)
+        .json({ error: 'Package Amount must be a valid non-negative number.' });
+    }
+
+    const cleanSurgeryName = String(req.body?.surgeryName ?? '').trim();
+    if (!cleanSurgeryName) {
+      return res.status(400).json({ error: 'Surgery / Procedure Name is required.' });
+    }
+
+    const rawFollowUpDate =
+      req.body?.followUpDate !== undefined ? String(req.body.followUpDate || '').trim() : '';
+    if (rawFollowUpDate && !isValidIsoDateString(rawFollowUpDate)) {
+      return res
+        .status(400)
+        .json({ error: 'Follow-up Date must be a valid date (YYYY-MM-DD).' });
+    }
+    const cleanFollowUpDate = rawFollowUpDate ? rawFollowUpDate.slice(0, 10) : '';
+
+    const cleanRemarks = String(
+      req.body?.remarks ?? req.body?.packageRemarks ?? ''
+    ).trim();
+    if (!cleanRemarks) {
+      return res
+        .status(400)
+        .json({ error: 'Clinical Remarks & Consultation Notes are required.' });
+    }
+
+    const nextPackageAmount =
+      parsedPackage.value !== undefined
+        ? parsedPackage.value
+        : (current.packageAmount ?? current.surgeryBudget ?? null);
+
+    const now = new Date().toISOString();
+    const preservedCreator = resolveServerAppointmentBookedBy(
+      current,
+      db.appointments,
+      db.hospitals
+    );
+    const existingHistory = Array.isArray(current.statusHistory) ? [...current.statusHistory] : [];
+    existingHistory.push({
+      status: current.status,
+      confirmationStatus: current.confirmationStatus || 'Pending Confirmation',
+      actionType: 'edit',
+      timestamp: now,
+      updatedBy: user.name,
+      updatedByRole: user.role,
+      updatedByUserId: user.id,
+      ...(nextPackageAmount !== null && nextPackageAmount !== undefined
+        ? { packageAmount: nextPackageAmount }
+        : {}),
+      remarks: `Arrived patient clinical/package details updated by ${user.name} (${cleanSurgeryName}${
+        nextPackageAmount != null ? `, Package: ₹${nextPackageAmount}` : ''
+      }${cleanFollowUpDate ? `, Follow-up: ${cleanFollowUpDate}` : ''}): ${cleanRemarks}`,
+    });
+
+    const updatedAppointment = {
+      ...current,
+      packageAmount: nextPackageAmount,
+      surgeryBudget: nextPackageAmount,
+      packageUpdatedAt: now,
+      surgeryName: cleanSurgeryName,
+      followUpDate: cleanFollowUpDate,
+      nextFollowUpDate: cleanFollowUpDate
+        ? cleanFollowUpDate
+        : current.followUpStatus === 'completed'
+          ? ''
+          : (current.nextFollowUpDate && current.nextFollowUpDate === current.followUpDate
+              ? ''
+              : current.nextFollowUpDate || ''),
+      ...(cleanFollowUpDate
+        ? {
+            followUpStatus: 'pending' as const,
+            followUpCompletedAt: '',
+            followUpCompletedBy: '',
+          }
+        : {}),
+      remarks: cleanRemarks,
+      packageRemarks: cleanRemarks,
+      bookedBy: current.bookedBy || preservedCreator,
+      bookedByUserId: current.bookedByUserId,
+      bookedByRole: current.bookedByRole,
+      originalBookedBy: current.originalBookedBy || preservedCreator,
+      originalBookedByUserId: current.originalBookedByUserId || current.bookedByUserId,
+      bookingDate: current.bookingDate || resolveServerBookingDate(current),
+      statusHistory: existingHistory,
+    };
+
+    (db.appointments as any[])[aptIndex] = updatedAppointment;
+
+    // Preserve all existing patient demographic/profile data without duplication; only sync package metadata if linked patient exists
+    const normMob = String(current.patientMobile || '').trim().toLowerCase();
+    const patIndex = (db.patients as any[]).findIndex(
+      (p) =>
+        (current.patientId &&
+          (p.patientId === current.patientId || p.caseNumber === current.patientId)) ||
+        (normMob && String(p.mobile || '').trim().toLowerCase() === normMob)
+    );
+    let updatedPatient: any = null;
+    if (patIndex !== -1) {
+      const existingPat = (db.patients as any[])[patIndex];
+      updatedPatient = {
+        ...existingPat,
+        packageAmount: nextPackageAmount,
+        packageRemarks: cleanRemarks,
+        packageUpdatedAt: now,
+      };
+      (db.patients as any[])[patIndex] = updatedPatient;
+    }
+
+    const aptSync = await syncAppointmentToSupabase(updatedAppointment, req.headers);
+    if (aptSync.error) {
+      return res.status(500).json({
+        error: `Could not update arrived patient record in database: ${String(
+          aptSync.error.message || aptSync.error
+        )}`,
+      });
+    }
+    if (updatedPatient) {
+      await syncPatientToSupabase(updatedPatient, req.headers);
+    }
+
+    // Keep any existing linked follow-up synchronized without duplicating records
+    const linkedFollowUp = ((db as any).followUps || []).find(
+      (f: any) => String(f.appointmentId || '') === String(current.id) && f.status !== 'Follow-up Done'
+    );
+    if (linkedFollowUp) {
+      if (cleanFollowUpDate) {
+        linkedFollowUp.scheduledDate = cleanFollowUpDate;
+      }
+      linkedFollowUp.latestNote = cleanRemarks;
+      linkedFollowUp.updatedAt = now;
+      linkedFollowUp.updatedBy = user.name;
+      await syncFollowUpRecordToSupabase(linkedFollowUp, req.headers);
+    } else if (
+      cleanFollowUpDate &&
+      (isStageFollowUpStatus(current.status) ||
+        current.status === 'Package Proposal' ||
+        current.status === 'Surgery Recommended' ||
+        current.status === 'Follow Up')
+    ) {
+      await upsertAppointmentDerivedFollowUp(
+        updatedAppointment,
+        { id: user.id, name: user.name },
+        'note_updated',
+        cleanRemarks,
+        req.headers
+      );
+    }
+
+    saveDb();
+    res.json({ appointment: updatedAppointment, patient: updatedPatient });
+  }
+);
+
 // Edit patient & appointment details (with strict role/ownership enforcement and history preservation)
 app.put('/api/appointments/:id/edit', requireAuth, async (req: AuthenticatedRequest, res) => {
   const user = req.authUser!;
@@ -9336,6 +9565,21 @@ app.put('/api/appointments/:id/edit', requireAuth, async (req: AuthenticatedRequ
   const current = (db.appointments as any[])[aptIndex];
   if (!canUserEditAppointment(user, current)) {
     return res.status(403).json({ error: 'You do not have permission to edit this appointment record.' });
+  }
+
+  if (
+    user.role !== 'sales' &&
+    (req.body?.packageAmount !== undefined ||
+      req.body?.surgeryBudget !== undefined ||
+      req.body?.surgeryName !== undefined ||
+      req.body?.packageRemarks !== undefined ||
+      (req.body?.editContext === 'arrived-patient' &&
+        (req.body?.followUpDate !== undefined || req.body?.remarks !== undefined)))
+  ) {
+    return res.status(403).json({
+      error:
+        'Only Sales users are permitted to edit Arrived Patient package, surgery, follow-up, and clinical remark fields.',
+    });
   }
 
   const cleanName = String(req.body?.patientName ?? req.body?.name ?? current.patientName ?? '').trim();
@@ -10898,14 +11142,9 @@ app.post('/api/patients/:patientId/revisit', requireAuth, requireRoles(['sales',
   });
 });
 
-// Arrived Patients (Admin & Sales across all hospitals; Front Desk & Hospital Admin scoped to own hospital)
+// Arrived Patients (Admin across all hospitals; Sales scoped to own leads; Front Desk & Hospital Admin scoped to own hospital)
 app.get('/api/admin/arrived-patients', requireAuth, async (req: AuthenticatedRequest, res) => {
   const user = req.authUser!;
-  if (user.role === 'sales') {
-    return res.status(403).json({
-      error: 'Sales accounts manage all leads and arrived patients in the Sales Appointments section.',
-    });
-  }
   const { search, hospitalId, appointmentDate, bookingDate, visitType } = req.query;
   if (
     isHospitalScopedRole(user.role) &&
@@ -10943,7 +11182,11 @@ app.get('/api/admin/arrived-patients', requireAuth, async (req: AuthenticatedReq
       }
       return true;
     })
-    .filter((apt) => !isHospitalScopedRole(user.role) || apt.hospitalId === user.hospitalId)
+    .filter((apt) => {
+      if (isHospitalScopedRole(user.role)) return apt.hospitalId === user.hospitalId;
+      if (user.role === 'sales') return canUserAccessAppointment(user, apt);
+      return true;
+    })
     .map((apt) => {
       const hosp = allHospitals.find((h) => h.id === apt.hospitalId);
       const normMob = String(apt.patientMobile || '').trim().toLowerCase();
@@ -10979,6 +11222,19 @@ app.get('/api/admin/arrived-patients', requireAuth, async (req: AuthenticatedReq
         bookingDate: bDate,
         appointmentDate: apt.appointmentDate || '',
         appointmentTime: apt.appointmentTime || '',
+        source: String(apt.bookingSource || pat?.howDidYouHearAboutUs || 'Direct / Walk-in').trim(),
+        doctorName: String(apt.doctorName || pat?.assignedDoctor || '').trim(),
+        department: String(apt.department || '').trim(),
+        chiefComplaint: String(apt.chiefComplaint || '').trim(),
+        surgeryName: String(apt.surgeryName || '').trim(),
+        packageAmount: apt.packageAmount ?? apt.surgeryBudget ?? null,
+        surgeryBudget: apt.surgeryBudget ?? apt.packageAmount ?? null,
+        followUpDate: String(apt.nextFollowUpDate || apt.followUpDate || '').trim(),
+        remarks: String(apt.remarks || '').trim(),
+        packageRemarks: String(apt.packageRemarks || '').trim(),
+        clinicalRemarks: String(
+          apt.packageRemarks || apt.remarks || apt.followUpNotes || ''
+        ).trim(),
         visitType: isRevisit ? 'Revisit' : 'New',
         currentStatus: apt.status || 'Arrived',
         totalVisits: Math.max(1, patientSameApts.length),
@@ -11007,6 +11263,9 @@ app.get('/api/admin/arrived-patients', requireAuth, async (req: AuthenticatedReq
           row.bookedBy,
           row.bookingDate,
           row.appointmentDate,
+          row.surgeryName,
+          row.followUpDate,
+          row.clinicalRemarks,
         ];
         if (!hay.some((v) => String(v || '').toLowerCase().includes(q))) {
           return false;
@@ -12251,6 +12510,17 @@ app.post('/api/patient-notes', requireAuth, async (req: AuthenticatedRequest, re
       matchingFu.updatedAt = createdNote.createdAt;
       matchingFu.updatedBy = user.name;
       await syncFollowUpRecordToSupabase(matchingFu, req.headers);
+    }
+  }
+
+  if (!saveRes.deduplicated && createdNote && resolvedAppointmentId) {
+    const matchedAptRecord = (db.appointments || []).find(
+      (a: any) => String(a?.id || '') === resolvedAppointmentId
+    );
+    if (matchedAptRecord) {
+      (matchedAptRecord as any).latestNoteAt = createdNote.createdAt;
+      (matchedAptRecord as any).updatedAt = createdNote.createdAt;
+      await syncAppointmentToSupabase(matchedAptRecord, req.headers);
     }
   }
 

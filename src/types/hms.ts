@@ -377,6 +377,8 @@ export interface Appointment {
   followUpHistory?: SalesFollowUpEntry[];
   statusHistory: StatusHistoryItem[];
   createdAt: string;
+  updatedAt?: string;
+  latestNoteAt?: string;
 }
 
 export type UserRole = 'admin' | 'sales' | 'front_desk' | 'hospital_admin';

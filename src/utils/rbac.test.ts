@@ -19,6 +19,7 @@ import {
   canManageDepartments,
   canManageTreatments,
   canManageUsers,
+  canRegisterAppointmentArrival,
   canRegisterPatientArrival,
   canUserEditAppointment,
   canUserEditPatientRecord,
@@ -71,13 +72,14 @@ test('enforces Role & Permission Matrix across dashboards and tabs', () => {
   assert.deepEqual(getAllowedAdminTabs('admin'), ALL_ADMIN_TABS);
   assert.deepEqual(getAllowedHospitalTabs('admin'), []);
 
-  // Sales (Hospital Directory, Global Patient Directory, Appointments & 3 Stage-Wise Follow-Up sections)
+  // Sales (Hospital Directory, Global Patient Directory, Appointments, Arrived Patients & 3 Stage-Wise Follow-Up sections)
   assert.equal(canAccessAdminDashboard('sales'), true);
   assert.equal(canAccessHospitalDashboard('sales'), false);
   assert.deepEqual(getAllowedAdminTabs('sales'), [
     'hospital-directory',
     'global-patient-directory',
     'appointments',
+    'arrived-patients',
     'package-followup',
     'surgery-recommended-followup',
     'followup',
@@ -86,10 +88,10 @@ test('enforces Role & Permission Matrix across dashboards and tabs', () => {
   assert.equal(canAccessAdminTab('sales', 'hospital-directory'), true);
   assert.equal(canAccessAdminTab('sales', 'global-patient-directory'), true);
   assert.equal(canAccessAdminTab('sales', 'appointments'), true);
+  assert.equal(canAccessAdminTab('sales', 'arrived-patients'), true);
   assert.equal(canAccessAdminTab('sales', 'package-followup'), true);
   assert.equal(canAccessAdminTab('sales', 'surgery-recommended-followup'), true);
   assert.equal(canAccessAdminTab('sales', 'followup'), true);
-  assert.equal(canAccessAdminTab('sales', 'arrived-patients'), false);
   assert.equal(canAccessAdminTab('sales', 'global-patient-registry'), false);
   assert.equal(canAccessAdminTab('sales', 'overview'), false);
   assert.equal(canAccessAdminTab('sales', 'hospitals'), false);
@@ -186,6 +188,11 @@ test('checks feature capability helpers and matrix definition', () => {
   assert.equal(canRegisterPatientArrival('front_desk'), true);
   assert.equal(canRegisterPatientArrival('sales'), false);
 
+  assert.equal(canRegisterAppointmentArrival('admin'), false);
+  assert.equal(canRegisterAppointmentArrival('hospital_admin'), true);
+  assert.equal(canRegisterAppointmentArrival('front_desk'), true);
+  assert.equal(canRegisterAppointmentArrival('sales'), true);
+
   assert.equal(getBookedByRoleLabelForUserRole('sales'), 'Sales Team');
   assert.equal(getBookedByRoleLabelForUserRole('front_desk'), 'Front Office');
   assert.equal(getBookedByRoleLabelForUserRole('hospital_admin'), 'Hospital Admin');
@@ -210,9 +217,10 @@ test('blocks unauthorized direct URL navigation and resolves permitted redirects
   assert.equal(salesToHospital.dashboard, 'admin');
   assert.equal(salesToHospital.path, '/admin/appointments');
 
-  const salesArrivedDenied = resolveAuthorizedRoute('sales', '/admin/arrived-patients');
-  assert.equal(salesArrivedDenied.denied, true);
-  assert.equal(salesArrivedDenied.path, '/admin/appointments');
+  const salesArrivedAllowed = resolveAuthorizedRoute('sales', '/admin/arrived-patients');
+  assert.equal(salesArrivedAllowed.denied, false);
+  assert.equal(salesArrivedAllowed.adminTab, 'arrived-patients');
+  assert.equal(salesArrivedAllowed.path, '/admin/arrived-patients');
 
   const salesRegistryDenied = resolveAuthorizedRoute('sales', '/admin/global-patient-registry');
   assert.equal(salesRegistryDenied.denied, true);

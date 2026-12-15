@@ -81,7 +81,43 @@ export const AdminArrivedPatientsView: React.FC<AdminArrivedPatientsViewProps> =
               p.patientId === row.patientId ||
               (row.patientMobile && p.mobile === row.patientMobile)
           ) || null;
-        const matchedApt = appointments.find((a) => a.id === row.appointmentId) || null;
+        const rawMatchedApt = appointments.find((a) => a.id === row.appointmentId) || null;
+        const freshPackageAmount =
+          row.packageAmount !== undefined
+            ? row.packageAmount
+            : (row.surgeryBudget ?? rawMatchedApt?.packageAmount ?? rawMatchedApt?.surgeryBudget ?? null);
+        const freshSurgeryName = String(
+          row.surgeryName ?? rawMatchedApt?.surgeryName ?? ''
+        ).trim();
+        const freshFollowUpDate = String(
+          row.followUpDate ?? rawMatchedApt?.nextFollowUpDate ?? rawMatchedApt?.followUpDate ?? ''
+        ).trim();
+        const freshClinicalRemarks = String(
+          row.clinicalRemarks ??
+            row.packageRemarks ??
+            row.remarks ??
+            rawMatchedApt?.packageRemarks ??
+            rawMatchedApt?.remarks ??
+            ''
+        ).trim();
+
+        const matchedApt = rawMatchedApt
+          ? {
+              ...rawMatchedApt,
+              surgeryName: freshSurgeryName,
+              packageAmount: freshPackageAmount,
+              surgeryBudget: freshPackageAmount,
+              followUpDate: freshFollowUpDate || rawMatchedApt.followUpDate,
+              nextFollowUpDate: freshFollowUpDate || rawMatchedApt.nextFollowUpDate,
+              remarks:
+                row.remarks !== undefined ? String(row.remarks) : rawMatchedApt.remarks,
+              packageRemarks:
+                row.packageRemarks !== undefined
+                  ? String(row.packageRemarks)
+                  : rawMatchedApt.packageRemarks,
+            }
+          : null;
+
         return {
           id: String(row.id || row.appointmentId || row.patientId),
           appointmentId: row.appointmentId ? String(row.appointmentId) : undefined,
@@ -97,6 +133,11 @@ export const AdminArrivedPatientsView: React.FC<AdminArrivedPatientsViewProps> =
           bookingDate: String(row.bookingDate || ''),
           appointmentDate: String(row.appointmentDate || ''),
           appointmentTime: String(row.appointmentTime || ''),
+          source: row.source ? String(row.source) : undefined,
+          surgeryName: freshSurgeryName,
+          packageAmount: freshPackageAmount,
+          followUpDate: freshFollowUpDate,
+          clinicalRemarks: freshClinicalRemarks,
           visitType: row.visitType === 'Revisit' ? 'Revisit' : 'New',
           currentStatus: String(row.currentStatus || 'Arrived'),
           totalVisits: Number(row.totalVisits ?? (row.visitType === 'Revisit' ? 2 : 1)),
@@ -145,12 +186,16 @@ export const AdminArrivedPatientsView: React.FC<AdminArrivedPatientsViewProps> =
             doctorName: '',
             appointmentDate: row.appointmentDate,
             appointmentTime: row.appointmentTime,
-            bookingSource: 'Hospital Front Office',
+            bookingSource: row.source || 'Hospital Front Office',
             chiefComplaint: '',
-            remarks: '',
-            followUpDate: '',
+            remarks: row.clinicalRemarks || '',
+            packageRemarks: row.clinicalRemarks || '',
+            packageAmount: row.packageAmount ?? null,
+            surgeryBudget: row.packageAmount ?? null,
+            followUpDate: row.followUpDate || '',
+            nextFollowUpDate: row.followUpDate || '',
             surgeryDate: '',
-            surgeryName: '',
+            surgeryName: row.surgeryName || '',
             surgeonName: '',
             status: row.currentStatus || 'Arrived',
             statusHistory: [],
@@ -234,6 +279,7 @@ export const AdminArrivedPatientsView: React.FC<AdminArrivedPatientsViewProps> =
       <MasterAdminRegistryTable
         mode="arrived"
         isFrontDesk={isFrontDesk}
+        viewerRole={currentUser.role}
         rows={arrivedRows}
         hospitals={scopedHospital ? [scopedHospital] : hospitals}
         loading={loading || (fetchingRows && serverRows === null)}
