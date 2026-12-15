@@ -39,6 +39,11 @@ import type {
 } from './types/hms';
 import {
   computePendingArrivalTasks,
+  getSalesTodayPendingTasks,
+  resolveHospitalName,
+  getAppointmentVisitType,
+  resolveRecordSource,
+  formatBookedByDisplay,
   formatAppointmentsCSV,
   getActualAppointmentStatus,
   getLocalIsoDate,
@@ -1286,14 +1291,71 @@ export default function App() {
   }, [currentUser, salesStageFollowUpCounts.total, pendingBadgeCount]);
 
   const pendingArrivalTasks = useMemo(() => {
-    return computePendingArrivalTasks(
+    const todayIso = getLocalIsoDate(nowTick);
+    const arrivedTasks = computePendingArrivalTasks(
       appointments,
       currentUser,
       hospitals,
       patients,
-      getLocalIsoDate(nowTick),
+      todayIso,
       selectedHospital?.id
     );
+
+    if (currentUser?.role === 'sales') {
+      const salesTodayScheduled = getSalesTodayPendingTasks(appointments, currentUser, todayIso);
+      const scheduledTaskItems = salesTodayScheduled.map((apt) => {
+        const hospName = resolveHospitalName(apt.hospitalId, hospitals);
+        const linkedPatient =
+          patients.find(
+            (p) =>
+              (apt.patientId && (p.patientId === apt.patientId || p.caseNumber === apt.patientId)) ||
+              (apt.patientMobile &&
+                p.mobile.trim().toLowerCase() === apt.patientMobile.trim().toLowerCase())
+          ) || null;
+        const source = resolveRecordSource(apt, linkedPatient, appointments);
+        const visitType = getAppointmentVisitType(apt, appointments, linkedPatient);
+        const bookedBy = formatBookedByDisplay(
+          apt,
+          appointments,
+          hospitals,
+          linkedPatient,
+          currentUser?.role
+        );
+        const treatment =
+          String(apt.chiefComplaint || '').trim() ||
+          String(apt.surgeryName || '').trim() ||
+          String(apt.department || '').trim() ||
+          '—';
+        return {
+          id: apt.id,
+          appointment: apt,
+          patientId: apt.patientId || linkedPatient?.caseNumber || linkedPatient?.patientId || apt.id,
+          patientName: apt.patientName || 'Unnamed Patient',
+          patientMobile: apt.patientMobile || '—',
+          hospitalId: apt.hospitalId,
+          hospitalName: hospName,
+          treatment,
+          appointmentDate: apt.appointmentDate || '—',
+          appointmentTime: apt.appointmentTime || '—',
+          source,
+          visitType,
+          bookedBy,
+          currentStatus: getActualAppointmentStatus(apt),
+        };
+      });
+
+      const seen = new Set<string>();
+      const combined: typeof arrivedTasks = [];
+      for (const t of [...scheduledTaskItems, ...arrivedTasks]) {
+        if (!seen.has(t.id)) {
+          seen.add(t.id);
+          combined.push(t);
+        }
+      }
+      return combined;
+    }
+
+    return arrivedTasks;
   }, [appointments, currentUser, hospitals, patients, nowTick, selectedHospital?.id]);
 
   const visibleSidebarGroups = useMemo(() => {

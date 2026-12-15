@@ -5252,6 +5252,7 @@ export const PENDING_ARRIVED_STATUS_OPTIONS: ReadonlyArray<{
   label: string;
   requiresPopup: boolean;
 }> = [
+  { value: 'Arrived', label: 'Arrived', requiresPopup: false },
   { value: 'Medication Done', label: 'Medication Done', requiresPopup: false },
   { value: 'Package Proposal', label: 'Package Proposal', requiresPopup: true },
   { value: 'Surgery Recommended', label: 'Surgery Recommended', requiresPopup: true },
@@ -5259,6 +5260,7 @@ export const PENDING_ARRIVED_STATUS_OPTIONS: ReadonlyArray<{
   { value: 'Follow Up', label: 'Follow-Up', requiresPopup: true },
   { value: 'Surgery Completed', label: 'Surgery Completed', requiresPopup: true },
   { value: 'Surgery Cancelled', label: 'Surgery Cancelled', requiresPopup: true },
+  { value: 'No Show', label: 'No Show', requiresPopup: false },
 ];
 
 export interface PendingTaskItem {
@@ -5320,7 +5322,7 @@ export function computePendingArrivalTasks(
     | undefined,
   hospitals: Hospital[] = [],
   patients: Patient[] = [],
-  _todayDate: string = getLocalIsoDate(),
+  todayDate: string = getLocalIsoDate(),
   scopedHospitalId?: string
 ): PendingTaskItem[] {
   const uniqueAppointments = deduplicateAppointmentsById(appointments);
@@ -5331,6 +5333,7 @@ export function computePendingArrivalTasks(
   );
 
   const tasks: PendingTaskItem[] = [];
+  const addedIds = new Set<string>();
 
   for (const apt of scoped) {
     if (!isAppointmentPendingArrivedUpdate(apt)) continue;
@@ -5373,7 +5376,7 @@ export function computePendingArrivalTasks(
       source,
       visitType,
       bookedBy,
-      currentStatus: 'Arrived',
+      currentStatus: getActualAppointmentStatus(apt),
     });
   }
 

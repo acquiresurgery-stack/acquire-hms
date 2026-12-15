@@ -17,7 +17,9 @@ import {
   RotateCcw,
   UserX,
   XCircle,
+  FileText,
 } from 'lucide-react';
+import { SalesDailyReportModal } from '../components/modals/SalesDailyReportModal';
 import type {
   Appointment,
   DateRangePreset,
@@ -122,6 +124,7 @@ export const SalesAppointmentsView: React.FC<SalesAppointmentsViewProps> = ({
 
   // Unified Filter Panel draft state
   const [filterPanelOpen, setFilterPanelOpen] = useState(false);
+  const [dailyReportModalOpen, setDailyReportModalOpen] = useState(false);
   const [draftHospital, setDraftHospital] = useState('All');
   const [draftDatePreset, setDraftDatePreset] = useState<DateRangePreset>('today');
   const [draftCustomStartDate, setDraftCustomStartDate] = useState('');
@@ -321,6 +324,15 @@ export const SalesAppointmentsView: React.FC<SalesAppointmentsViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center justify-end gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setDailyReportModalOpen(true)}
+            className="px-3.5 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg shadow-xs cursor-pointer flex items-center gap-1.5 transition-colors"
+            title="Generate Daily Calling & OPD Report"
+          >
+            <FileText className="w-3.5 h-3.5" />
+            <span>Generate Report</span>
+          </button>
           <UnifiedFilterPanel
             open={filterPanelOpen}
             onToggle={handleToggleFilterPanel}
@@ -1058,6 +1070,14 @@ export const SalesAppointmentsView: React.FC<SalesAppointmentsViewProps> = ({
         }}
       />
       </div>
+
+      <SalesDailyReportModal
+        open={dailyReportModalOpen}
+        onClose={() => setDailyReportModalOpen(false)}
+        appointments={uniqueAppointments}
+        hospitals={hospitals}
+        currentUser={currentUser}
+      />
     </div>
   );
 };
