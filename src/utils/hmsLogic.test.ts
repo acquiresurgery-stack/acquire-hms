@@ -6612,4 +6612,137 @@ test('computeOverdueScheduledPendingTasks shows all overdue Scheduled appointmen
   );
 });
 
+test('Package Follow-up Section date-driven visibility and workflow update rule', () => {
+  const today = '2026-12-18';
+  const tomorrow = '2026-12-19';
+  const yesterday = '2026-12-17';
+
+  // Patient 1: Overdue follow-up (scheduled yesterday)
+  const aptOverdue: Appointment = {
+    ...sampleAppointments[0],
+    id: 'apt-pkg-1',
+    patientId: 'PAT-PKG-1',
+    patientName: 'Aman Verma',
+    patientMobile: '9876543211',
+    hospitalId: 'hosp-1',
+    department: 'General Surgery',
+    appointmentDate: yesterday,
+    status: 'Package Proposal',
+    nextFollowUpDate: yesterday,
+    packageAmount: 45000,
+    surgeryName: 'Laparoscopic Cholecystectomy',
+    followUpNotes: 'Initial package proposal shared with patient',
+  };
+
+  // Patient 2: Due today
+  const aptDueToday: Appointment = {
+    ...sampleAppointments[0],
+    id: 'apt-pkg-2',
+    patientId: 'PAT-PKG-2',
+    patientName: 'Pooja Nair',
+    patientMobile: '9876543212',
+    hospitalId: 'hosp-1',
+    department: 'Gynaecology',
+    appointmentDate: today,
+    status: 'Package Proposal',
+    nextFollowUpDate: today,
+    packageAmount: 60000,
+    surgeryName: 'Hysterectomy Package',
+    followUpNotes: 'Follow-up call due today to confirm financing',
+  };
+
+  // Patient 3: Future follow-up scheduled for tomorrow
+  const aptFuture: Appointment = {
+    ...sampleAppointments[0],
+    id: 'apt-pkg-3',
+    patientId: 'PAT-PKG-3',
+    patientName: 'Kunal Sen',
+    patientMobile: '9876543213',
+    hospitalId: 'hosp-1',
+    department: 'Orthopaedics',
+    appointmentDate: today,
+    status: 'Package Proposal',
+    nextFollowUpDate: tomorrow,
+    packageAmount: 120000,
+    surgeryName: 'Knee Replacement Package',
+    followUpNotes: 'Patient asked for 1 day to discuss package',
+  };
+
+  const appointments = [aptOverdue, aptDueToday, aptFuture];
+
+  // 1. Resolve synchronized Package Follow-up records
+  const pkgRecords = resolveSynchronizedFollowUpRecords([], appointments, {
+    stageTab: 'package-followup',
+    todayDate: today,
+  });
+
+  const dashboard = organizeFollowUpsDashboard(pkgRecords, today);
+
+  // Important Workflow Rule: Active Package Follow-up contains ONLY due today & overdue (<= todayDate)
+  assert.equal(dashboard.activeDueAndOverdue.length, 2);
+  const activeIds = dashboard.activeDueAndOverdue.map((r) => r.id);
+  assert.ok(activeIds.includes('apt-pkg-1'), 'Overdue patient must be in active Package Follow-up');
+  assert.ok(activeIds.includes('apt-pkg-2'), 'Due Today patient must be in active Package Follow-up');
+  assert.ok(!activeIds.includes('apt-pkg-3'), 'Future follow-up patient must remain hidden from active list');
+
+  // Future patient is kept in upcoming until scheduled date arrives
+  assert.equal(dashboard.upcoming.length, 1);
+  assert.equal(dashboard.upcoming[0].id, 'apt-pkg-3');
+
+  // 2. Simulating submission: Update Pooja Nair (apt-pkg-2) with next follow-up date = tomorrow
+  const updatedAptDueToday: Appointment = {
+    ...aptDueToday,
+    nextFollowUpDate: tomorrow,
+    followUpDate: tomorrow,
+    followUpNotes: 'Patient requested callback tomorrow morning after salary credit',
+    packageRemarks: 'Patient requested callback tomorrow morning after salary credit',
+  };
+
+  const afterUpdateRecords = resolveSynchronizedFollowUpRecords(
+    [],
+    [aptOverdue, updatedAptDueToday, aptFuture],
+    {
+      stageTab: 'package-followup',
+      todayDate: today,
+    }
+  );
+  const afterUpdateDashboard = organizeFollowUpsDashboard(afterUpdateRecords, today);
+
+  // Immediately removed from active Package Follow-up list!
+  assert.equal(afterUpdateDashboard.activeDueAndOverdue.length, 1);
+  assert.equal(afterUpdateDashboard.activeDueAndOverdue[0].id, 'apt-pkg-1');
+  assert.ok(
+    !afterUpdateDashboard.activeDueAndOverdue.some((r) => r.id === 'apt-pkg-2'),
+    'Pooja Nair must be immediately removed from active Package Follow-up after rescheduling to future date'
+  );
+
+  // 3. When tomorrow arrives: Automatically display the patient in the Package Follow-up section!
+  const tomorrowRecords = resolveSynchronizedFollowUpRecords(
+    [],
+    [aptOverdue, updatedAptDueToday, aptFuture],
+    {
+      stageTab: 'package-followup',
+      todayDate: tomorrow,
+    }
+  );
+  const tomorrowDashboard = organizeFollowUpsDashboard(tomorrowRecords, tomorrow);
+
+  const tomorrowActiveIds = tomorrowDashboard.activeDueAndOverdue.map((r) => r.id);
+  assert.ok(
+    tomorrowActiveIds.includes('apt-pkg-2'),
+    'Pooja Nair automatically displays in Package Follow-up section when scheduled date arrives'
+  );
+  assert.ok(
+    tomorrowActiveIds.includes('apt-pkg-3'),
+    'Kunal Sen automatically displays when scheduled date arrives'
+  );
+
+  // Shows latest saved note and status
+  const poojaTomorrow = tomorrowDashboard.activeDueAndOverdue.find((r) => r.id === 'apt-pkg-2');
+  assert.equal(
+    poojaTomorrow?.latestNote,
+    'Patient requested callback tomorrow morning after salary credit'
+  );
+});
+
 

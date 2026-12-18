@@ -13193,6 +13193,233 @@ app.post('/api/sales/stage-followups/:appointmentId/note', requireAuth, async (r
   res.json(updated);
 });
 
+// Update Package Follow-Up: Update status, next follow-up date, and note; syncs to appointment, follow-ups, Supabase, and patient notes
+app.put('/api/sales/package-followup/:id', requireAuth, async (req: AuthenticatedRequest, res) => {
+  const user = req.authUser!;
+  if (user.role !== 'sales' && user.role !== 'admin') {
+    return res.status(403).json({ error: 'Only authorized Sales or Admin accounts can update package follow-ups.' });
+  }
+
+  const { id } = req.params;
+  await Promise.all([
+    loadMergedAppointments(req.headers),
+    loadMergedPatients(req.headers),
+    loadMergedFollowUps(req.headers),
+    loadMergedPatientNotes(req.headers),
+  ]);
+
+  const rawStatus = String(req.body?.status || '').trim();
+  const rawNextDate = String(req.body?.nextFollowUpDate || '').trim().slice(0, 10);
+  const rawNote = String(req.body?.note || req.body?.remarks || '').trim();
+
+  if (!rawStatus) {
+    return res.status(400).json({ error: 'Update Status is required.' });
+  }
+  if (!rawNote) {
+    return res.status(400).json({ error: 'Follow-up Note is required.' });
+  }
+  if (rawNextDate && !isValidIsoDateString(rawNextDate)) {
+    return res.status(400).json({ error: 'Next Follow-up Date must be valid (YYYY-MM-DD).' });
+  }
+
+  const aptList = db.appointments as any[];
+  const fuList = (db as any).followUps as any[];
+
+  // Find linked appointment by ID or appointmentId
+  let aptIndex = aptList.findIndex((a) => a.id === id);
+  let fuIndex = fuList.findIndex((f) => f.id === id);
+
+  if (aptIndex === -1 && fuIndex !== -1 && fuList[fuIndex]?.appointmentId) {
+    aptIndex = aptList.findIndex((a) => a.id === fuList[fuIndex].appointmentId);
+  }
+  if (fuIndex === -1 && aptIndex !== -1) {
+    fuIndex = fuList.findIndex((f) => String(f.appointmentId || '') === aptList[aptIndex].id);
+  }
+
+  if (aptIndex === -1 && fuIndex === -1) {
+    return res.status(404).json({ error: 'Package follow-up record not found.' });
+  }
+
+  const currentApt = aptIndex !== -1 ? aptList[aptIndex] : null;
+  const currentFu = fuIndex !== -1 ? fuList[fuIndex] : null;
+
+  if (currentApt && !canUserAccessAppointment(user, currentApt)) {
+    return res.status(403).json({ error: 'Access denied: you can only update follow-ups for your own leads.' });
+  }
+  if (!currentApt && currentFu && !canUserAccessFollowUpRecord(user, currentFu)) {
+    return res.status(403).json({ error: 'Access denied: you can only update follow-ups for your own leads.' });
+  }
+
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const todayDate = getLocalIsoDate(now);
+  const currentTime = formatLocalTimeHHMM(now);
+
+  const isCompleted = rawStatus === 'Follow-up Done';
+  const effectiveStatus = isCompleted ? (currentApt?.status || 'Package Proposal') : rawStatus;
+  const effectiveNextDate = isCompleted ? '' : rawNextDate;
+
+  // 1. Update appointment if linked
+  let updatedApt: any = null;
+  if (currentApt) {
+    const prevFollowUpHistory = Array.isArray(currentApt.followUpHistory)
+      ? closeOpenFollowUpHistoryEntries(currentApt.followUpHistory, nowIso, user.name)
+      : [];
+
+    const followUpEntry = {
+      id: `sfu-${crypto.randomUUID()}`,
+      appointmentId: currentApt.id,
+      followUpType: normalizeFollowUpTypeValue(currentApt.followUpType, effectiveStatus),
+      followUpDate: todayDate,
+      followUpTime: currentTime,
+      remarks: rawNote,
+      conversationNotes: '',
+      nextFollowUpDate: effectiveNextDate,
+      nextFollowUpTime: '',
+      status: isCompleted ? ('completed' as const) : ('pending' as const),
+      completedAt: isCompleted ? nowIso : '',
+      completedBy: isCompleted ? user.name : '',
+      createdAt: nowIso,
+      createdBy: user.name,
+      createdByUserId: user.id,
+    };
+    prevFollowUpHistory.push(followUpEntry);
+
+    const prevStatusHistory = Array.isArray(currentApt.statusHistory)
+      ? [...currentApt.statusHistory]
+      : [];
+    prevStatusHistory.push({
+      previousStatus: currentApt.status || 'Package Proposal',
+      status: effectiveStatus,
+      confirmationStatus: currentApt.confirmationStatus || 'Pending Confirmation',
+      actionType: 'package_followup_update',
+      timestamp: nowIso,
+      updatedBy: user.name,
+      updatedByRole: user.role,
+      updatedByUserId: user.id,
+      remarks: effectiveNextDate
+        ? `Package Follow-up Update (${effectiveStatus}): ${rawNote} — Next: ${effectiveNextDate}`
+        : `Package Follow-up Update (${effectiveStatus}): ${rawNote}`,
+    });
+
+    const isSurgeryCompleted = effectiveStatus === 'Surgery Completed';
+
+    updatedApt = {
+      ...currentApt,
+      status: effectiveStatus,
+      followUpType: normalizeFollowUpTypeValue(currentApt.followUpType, effectiveStatus),
+      lastFollowUpDate: todayDate,
+      lastFollowUpTime: currentTime,
+      followUpRemarks: rawNote,
+      followUpNotes: rawNote,
+      ...(effectiveStatus === 'Package Proposal' ? { packageRemarks: rawNote, packageUpdatedAt: nowIso } : {}),
+      nextFollowUpDate: effectiveNextDate,
+      nextFollowUpTime: '',
+      followUpDate: effectiveNextDate,
+      followUpTime: '',
+      followUpStatus: isCompleted || isSurgeryCompleted ? ('completed' as const) : ('pending' as const),
+      followUpCompletedAt: isCompleted || isSurgeryCompleted ? nowIso : '',
+      followUpCompletedBy: isCompleted || isSurgeryCompleted ? user.name : '',
+      ...(isSurgeryCompleted
+        ? {
+            leadStatus: 'Closed',
+            leadClosedAt: nowIso,
+            leadClosedBy: user.name,
+            surgeryCompletedDate: todayDate,
+          }
+        : {}),
+      followUpHistory: prevFollowUpHistory,
+      statusHistory: prevStatusHistory,
+    };
+
+    aptList[aptIndex] = updatedApt;
+    await syncAppointmentToSupabase(updatedApt, req.headers);
+  }
+
+  // 2. Update or Upsert Follow-Up record
+  let updatedFu: any = null;
+  if (currentFu) {
+    const prevNotes = normalizeNotesHistoryArray(currentFu.notesHistory);
+    prevNotes.push({
+      id: `fnh-${crypto.randomUUID()}`,
+      note: rawNote,
+      createdAt: nowIso,
+      createdBy: user.name,
+      createdByUserId: user.id,
+      action: isCompleted ? 'completed' : effectiveNextDate ? 'rescheduled' : 'note_updated',
+      scheduledDate: effectiveNextDate || currentFu.scheduledDate,
+      status: isCompleted ? 'Follow-up Done' : (effectiveNextDate > todayDate ? 'Rescheduled' : 'Pending'),
+    });
+
+    updatedFu = {
+      ...currentFu,
+      followUpType: normalizeFollowUpTypeValue(currentFu.followUpType, effectiveStatus),
+      scheduledDate: effectiveNextDate || (isCompleted ? currentFu.scheduledDate : todayDate),
+      status: isCompleted ? 'Follow-up Done' : (effectiveNextDate > todayDate ? 'Rescheduled' : 'Pending'),
+      latestNote: rawNote,
+      notesHistory: prevNotes,
+      ...(isCompleted
+        ? {
+            completedAt: nowIso,
+            completedDate: todayDate,
+            completedTime: currentTime,
+            completedBy: user.name,
+            completedByUserId: user.id,
+            completedNotes: rawNote,
+          }
+        : {
+            completedAt: '',
+            completedDate: '',
+            completedTime: '',
+            completedBy: '',
+            completedByUserId: '',
+            completedNotes: '',
+          }),
+      updatedAt: nowIso,
+      updatedBy: user.name,
+    };
+    fuList[fuIndex] = updatedFu;
+    await syncFollowUpRecordToSupabase(updatedFu, req.headers);
+  } else if (updatedApt) {
+    updatedFu = await upsertAppointmentDerivedFollowUp(
+      updatedApt,
+      user,
+      isCompleted ? 'completed' : effectiveNextDate ? 'rescheduled' : 'note_updated',
+      rawNote,
+      req.headers
+    );
+  }
+
+  // 3. Save shared note in hms_patient_notes table
+  const patTarget = (db.patients as any[]).find(
+    (p) =>
+      (updatedApt?.patientId && (p.patientId === updatedApt.patientId || p.id === updatedApt.patientId)) ||
+      (currentFu?.patientId && (p.patientId === currentFu.patientId || p.id === currentFu.patientId)) ||
+      (updatedApt?.patientMobile &&
+        normalizeServerPatientNoteMobile(p.mobile) === normalizeServerPatientNoteMobile(updatedApt.patientMobile))
+  );
+
+  await createAndSyncPatientNoteRecord({
+    user,
+    noteText: rawNote,
+    patientId: String(updatedApt?.patientId || currentFu?.patientId || patTarget?.patientId || '').trim(),
+    caseNumber: String(patTarget?.caseNumber || '').trim(),
+    patientRecordId: String(patTarget?.id || currentFu?.patientRecordId || '').trim(),
+    appointmentId: String(updatedApt?.id || currentFu?.appointmentId || '').trim(),
+    patientName: String(updatedApt?.patientName || currentFu?.patientName || patTarget?.name || 'Patient').trim(),
+    patientMobile: String(updatedApt?.patientMobile || currentFu?.patientMobile || patTarget?.mobile || '').trim(),
+    hospitalId: String(updatedApt?.hospitalId || currentFu?.hospitalId || patTarget?.hospitalId || '').trim(),
+    reqHeaders: req.headers,
+  });
+
+  saveDb();
+  res.json({
+    success: true,
+    appointment: updatedApt,
+    followUp: updatedFu,
+  });
+});
+
 // Edit Follow-Up entry for a Sales-owned (or Admin) appointment
 app.put('/api/sales/follow-ups/:appointmentId', requireAuth, async (req: AuthenticatedRequest, res) => {
   const user = req.authUser!;

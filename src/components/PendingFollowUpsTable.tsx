@@ -161,6 +161,7 @@ export const PendingFollowUpsTable: React.FC<PendingFollowUpsTableProps> = ({
     ? STAGE_TAB_TO_FOLLOW_UP_TYPE[lockedStageTab]
     : null;
   const lockedMeta = lockedStageTab ? LOCKED_STAGE_META[lockedStageTab] : null;
+  const isPackageFollowUp = lockedStageTab === 'package-followup';
 
   const [now, setNow] = useState<Date>(() => new Date());
   const [activeTab, setActiveTab] = useState<FollowUpDashboardTab>('actionable');
@@ -209,11 +210,19 @@ export const PendingFollowUpsTable: React.FC<PendingFollowUpsTableProps> = ({
   // Notes History Modal State
   const [historyTarget, setHistoryTarget] = useState<FollowUpRecord | null>(null);
 
+  // Package Follow-up Update Modal State (Package Follow-up Section)
+  const [packageUpdateTarget, setPackageUpdateTarget] = useState<FollowUpRecord | null>(null);
+  const [packageUpdateStatus, setPackageUpdateStatus] = useState<string>('Package Proposal');
+  const [packageUpdateNextDate, setPackageUpdateNextDate] = useState('');
+  const [packageUpdateNote, setPackageUpdateNote] = useState('');
+  const [packageUpdateError, setPackageUpdateError] = useState<string | null>(null);
+  const [packageUpdateSubmitting, setPackageUpdateSubmitting] = useState(false);
+
   // Unified Supabase Patient Notes (shared between Sales & Front Desk) for Note / History modals
   const [unifiedNotes, setUnifiedNotes] = useState<PatientNote[]>([]);
   const [unifiedNotesLoading, setUnifiedNotesLoading] = useState(false);
 
-  const activeNotesModalTarget = noteTarget || historyTarget;
+  const activeNotesModalTarget = noteTarget || historyTarget || packageUpdateTarget;
 
   useEffect(() => {
     if (!activeNotesModalTarget) {
@@ -291,6 +300,9 @@ export const PendingFollowUpsTable: React.FC<PendingFollowUpsTableProps> = ({
   );
 
   const activeBucketRecords = useMemo(() => {
+    if (isPackageFollowUp) {
+      return buckets.activeDueAndOverdue;
+    }
     switch (activeTab) {
       case 'due_today':
         return buckets.dueToday;
@@ -304,7 +316,7 @@ export const PendingFollowUpsTable: React.FC<PendingFollowUpsTableProps> = ({
       default:
         return buckets.activeDueAndOverdue;
     }
-  }, [activeTab, buckets]);
+  }, [isPackageFollowUp, activeTab, buckets]);
 
   const filteredRecords = useMemo(() => {
     return filterFollowUpRecords(activeBucketRecords, {
@@ -614,6 +626,92 @@ export const PendingFollowUpsTable: React.FC<PendingFollowUpsTableProps> = ({
     }
   };
 
+  const openPackageUpdateModal = (rec: FollowUpRecord) => {
+    const linkedApt =
+      (rec.appointmentId && appointments.find((a) => a.id === rec.appointmentId)) ||
+      appointments.find(
+        (a) =>
+          (rec.patientId && a.patientId === rec.patientId) ||
+          (rec.patientMobile &&
+            String(a.patientMobile || '').replace(/\D/g, '').slice(-10) ===
+              String(rec.patientMobile || '').replace(/\D/g, '').slice(-10))
+      ) ||
+      null;
+    const currentStatus = linkedApt
+      ? getActualAppointmentStatus(linkedApt)
+      : rec.status !== 'Pending'
+        ? rec.status
+        : 'Package Proposal';
+
+    setPackageUpdateTarget(rec);
+    setPackageUpdateStatus(currentStatus);
+    setPackageUpdateNextDate(rec.scheduledDate && rec.scheduledDate > todayDate ? rec.scheduledDate : '');
+    setPackageUpdateNote('');
+    setPackageUpdateError(null);
+  };
+
+  const handleSavePackageUpdate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!packageUpdateTarget || packageUpdateSubmitting) return;
+
+    const cleanStatus = packageUpdateStatus.trim();
+    const cleanNote = packageUpdateNote.trim();
+    const cleanNextDate = packageUpdateNextDate.trim();
+
+    if (!cleanStatus) {
+      setPackageUpdateError('Please select a Status.');
+      return;
+    }
+    if (!cleanNote) {
+      setPackageUpdateError('Follow-up Note is required.');
+      return;
+    }
+    if (cleanNextDate && !/^\d{4}-\d{2}-\d{2}$/.test(cleanNextDate)) {
+      setPackageUpdateError('Please enter a valid Next Follow-up Date (YYYY-MM-DD).');
+      return;
+    }
+
+    setPackageUpdateSubmitting(true);
+    setPackageUpdateError(null);
+
+    try {
+      const res = await apiFetch(`/api/sales/package-followup/${encodeURIComponent(packageUpdateTarget.id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          appointmentId: packageUpdateTarget.appointmentId,
+          status: cleanStatus,
+          nextFollowUpDate: cleanNextDate,
+          note: cleanNote,
+        }),
+      });
+
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(data?.error || 'Could not update package follow-up.');
+      }
+
+      const patName = packageUpdateTarget.patientName;
+      setPackageUpdateTarget(null);
+      await onSuccess();
+      setNow(new Date());
+
+      if (cleanStatus === 'Follow-up Done') {
+        onNotify('success', 'Follow-up Completed', `${patName} marked as Follow-up Done and removed from active Package Follow-up.`);
+      } else if (cleanNextDate && cleanNextDate > todayDate) {
+        onNotify('info', 'Package Follow-up Scheduled', `${patName} follow-up scheduled for ${cleanNextDate}. Will automatically reappear on ${cleanNextDate}.`);
+      } else if (cleanStatus !== 'Package Proposal') {
+        onNotify('success', 'Status Updated', `${patName} status updated to ${cleanStatus}.`);
+      } else {
+        onNotify('success', 'Follow-up Updated', `Package follow-up note saved for ${patName}.`);
+      }
+    } catch (err) {
+      setPackageUpdateError(err instanceof Error ? err.message : 'Unable to update package follow-up.');
+    } finally {
+      setPackageUpdateSubmitting(false);
+    }
+  };
+
   const handleOpenPatientProfile = (rec: FollowUpRecord) => {
     const matchedPatient =
       patients.find(
@@ -850,28 +948,34 @@ export const PendingFollowUpsTable: React.FC<PendingFollowUpsTableProps> = ({
                 {showHospitalColumn && (
                   <th className="py-3.5 px-4 whitespace-nowrap min-w-[160px]">Hospital</th>
                 )}
-                <th className="py-3.5 px-4 whitespace-nowrap min-w-[195px]">Follow-up Type</th>
+                {!isPackageFollowUp && (
+                  <th className="py-3.5 px-4 whitespace-nowrap min-w-[195px]">Follow-up Type</th>
+                )}
                 <th className="py-3.5 px-4 whitespace-nowrap w-[155px]">
                   Scheduled Follow-up Date
                 </th>
-                <th className="py-3.5 px-4 whitespace-nowrap min-w-[235px]">
-                  Latest Follow-up Note
-                </th>
+                {!isPackageFollowUp && (
+                  <th className="py-3.5 px-4 whitespace-nowrap min-w-[235px]">
+                    Latest Follow-up Note
+                  </th>
+                )}
                 <th className="py-3.5 px-4 whitespace-nowrap min-w-[140px]">Current Status</th>
                 <th className="py-3.5 px-4 whitespace-nowrap min-w-[140px]">Assigned Staff</th>
-                <th className="py-3.5 px-4 text-right whitespace-nowrap w-[235px]">Actions</th>
+                <th className={`py-3.5 px-4 text-right whitespace-nowrap ${isPackageFollowUp ? 'w-[120px]' : 'w-[235px]'}`}>
+                  Actions
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-[13px]">
               {loading && filteredRecords.length === 0 ? (
                 <tr>
-                  <td colSpan={showHospitalColumn ? 9 : 8} className="py-12 text-center text-xs text-slate-500">
+                  <td colSpan={isPackageFollowUp ? (showHospitalColumn ? 7 : 6) : (showHospitalColumn ? 9 : 8)} className="py-12 text-center text-xs text-slate-500">
                     Loading follow-up records...
                   </td>
                 </tr>
               ) : filteredRecords.length === 0 ? (
                 <tr>
-                  <td colSpan={showHospitalColumn ? 9 : 8} className="py-12 text-center text-xs text-slate-500">
+                  <td colSpan={isPackageFollowUp ? (showHospitalColumn ? 7 : 6) : (showHospitalColumn ? 9 : 8)} className="py-12 text-center text-xs text-slate-500">
                     <div className="flex flex-col items-center gap-2">
                       <span>
                         {searchTerm.trim() || typeFilter !== 'All' || statusFilter !== 'All'
@@ -886,7 +990,8 @@ export const PendingFollowUpsTable: React.FC<PendingFollowUpsTableProps> = ({
                                   ? 'No follow-ups due today.'
                                   : 'No due or overdue follow-ups right now.'}
                       </span>
-                      {activeTab === 'actionable' &&
+                      {!isPackageFollowUp &&
+                        activeTab === 'actionable' &&
                         !searchTerm.trim() &&
                         statusFilter === 'All' &&
                         buckets.counts.upcoming > 0 && (
@@ -984,23 +1089,25 @@ export const PendingFollowUpsTable: React.FC<PendingFollowUpsTableProps> = ({
                         </td>
                       )}
 
-                      <td className="py-3.5 px-4 align-middle whitespace-nowrap">
-                        <div className="flex flex-col items-start gap-1">
-                          <span
-                            className={`inline-flex items-center px-2.5 py-1 rounded-md text-[11.5px] font-semibold border ${getFollowUpTypeBadgeClass(
-                              rec.followUpType
-                            )}`}
-                          >
-                            {rec.followUpType}
-                          </span>
-                          {linkedStage && (
-                            <div className="flex items-center gap-1">
-                              <span className="text-[10.5px] font-medium text-slate-400">Stage:</span>
-                              <StatusBadge status={linkedStage} />
-                            </div>
-                          )}
-                        </div>
-                      </td>
+                      {!isPackageFollowUp && (
+                        <td className="py-3.5 px-4 align-middle whitespace-nowrap">
+                          <div className="flex flex-col items-start gap-1">
+                            <span
+                              className={`inline-flex items-center px-2.5 py-1 rounded-md text-[11.5px] font-semibold border ${getFollowUpTypeBadgeClass(
+                                rec.followUpType
+                              )}`}
+                            >
+                              {rec.followUpType}
+                            </span>
+                            {linkedStage && (
+                              <div className="flex items-center gap-1">
+                                <span className="text-[10.5px] font-medium text-slate-400">Stage:</span>
+                                <StatusBadge status={linkedStage} />
+                              </div>
+                            )}
+                          </div>
+                        </td>
+                      )}
 
                       <td className="py-3.5 px-4 align-middle whitespace-nowrap tabular-nums">
                         <div className="font-semibold text-slate-900">
@@ -1034,41 +1141,49 @@ export const PendingFollowUpsTable: React.FC<PendingFollowUpsTableProps> = ({
                         </div>
                       </td>
 
-                      <td className="py-3.5 px-4 align-middle text-slate-700">
-                        <div className="max-w-[260px] space-y-1">
-                          <p
-                            className="line-clamp-2 text-xs leading-relaxed text-slate-700"
-                            title={rec.latestNote || 'No note added yet'}
-                          >
-                            {rec.latestNote || (
-                              <span className="text-slate-400 italic">No notes added yet</span>
-                            )}
-                          </p>
-                          <button
-                            type="button"
-                            onClick={() => setHistoryTarget(rec)}
-                            className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-700 hover:text-blue-800 cursor-pointer"
-                          >
-                            <History className="w-3 h-3" />
-                            <span>{noteCount > 0 ? `History (${noteCount})` : 'View Notes'}</span>
-                          </button>
-                        </div>
-                      </td>
+                      {!isPackageFollowUp && (
+                        <td className="py-3.5 px-4 align-middle text-slate-700">
+                          <div className="max-w-[260px] space-y-1">
+                            <p
+                              className="line-clamp-2 text-xs leading-relaxed text-slate-700"
+                              title={rec.latestNote || 'No note added yet'}
+                            >
+                              {rec.latestNote || (
+                                <span className="text-slate-400 italic">No notes added yet</span>
+                              )}
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => setHistoryTarget(rec)}
+                              className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-700 hover:text-blue-800 cursor-pointer"
+                            >
+                              <History className="w-3 h-3" />
+                              <span>{noteCount > 0 ? `History (${noteCount})` : 'View Notes'}</span>
+                            </button>
+                          </div>
+                        </td>
+                      )}
 
                       <td className="py-3.5 px-4 align-middle whitespace-nowrap">
-                        <span
-                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11.5px] font-semibold border ${getFollowUpStatusBadgeClass(
-                            rec.status
-                          )}`}
-                        >
-                          {rec.status}
-                        </span>
-                        {rec.status === 'Follow-up Done' && (rec.completedDate || rec.completedBy) && (
-                          <div className="text-[11px] text-slate-500 mt-1 tabular-nums">
-                            {rec.completedDate}
-                            {rec.completedTime ? ` · ${formatFollowUpTimeDisplay(rec.completedTime)}` : ''}
-                            {rec.completedBy ? ` · ${rec.completedBy}` : ''}
-                          </div>
+                        {isPackageFollowUp ? (
+                          <StatusBadge status={linkedStage || (rec.status !== 'Pending' ? rec.status : 'Package Proposal')} />
+                        ) : (
+                          <>
+                            <span
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11.5px] font-semibold border ${getFollowUpStatusBadgeClass(
+                                rec.status
+                              )}`}
+                            >
+                              {rec.status}
+                            </span>
+                            {rec.status === 'Follow-up Done' && (rec.completedDate || rec.completedBy) && (
+                              <div className="text-[11px] text-slate-500 mt-1 tabular-nums">
+                                {rec.completedDate}
+                                {rec.completedTime ? ` · ${formatFollowUpTimeDisplay(rec.completedTime)}` : ''}
+                                {rec.completedBy ? ` · ${rec.completedBy}` : ''}
+                              </div>
+                            )}
+                          </>
                         )}
                       </td>
 
@@ -1080,73 +1195,84 @@ export const PendingFollowUpsTable: React.FC<PendingFollowUpsTableProps> = ({
                       </td>
 
                       <td className="py-3.5 px-4 align-middle text-right whitespace-nowrap">
-                        <div className="inline-flex items-center justify-end gap-1.5">
+                        {isPackageFollowUp ? (
                           <button
                             type="button"
-                            onClick={() => openNoteModal(rec)}
-                            data-testid={`update-note-btn-${rec.id}`}
-                            className="inline-flex items-center gap-1 h-8 px-2.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 hover:text-blue-700 rounded-lg transition-colors cursor-pointer"
+                            onClick={() => openPackageUpdateModal(rec)}
+                            data-testid={`package-followup-update-btn-${rec.id}`}
+                            className="inline-flex items-center justify-center gap-1.5 h-8 px-4 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors cursor-pointer shadow-xs"
                           >
-                            <MessageSquarePlus className="w-3.5 h-3.5 text-blue-600" />
-                            <span>Update Note</span>
+                            Update
                           </button>
-
-                          <button
-                            type="button"
-                            onClick={() => openStatusModal(rec)}
-                            data-testid={`update-status-btn-${rec.id}`}
-                            className="inline-flex items-center gap-1 h-8 px-2.5 text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg transition-colors cursor-pointer"
-                          >
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            <span>Update Status</span>
-                          </button>
-
-                          {onUpdatePatientStage && linkedApt && (
+                        ) : (
+                          <div className="inline-flex items-center justify-end gap-1.5">
                             <button
                               type="button"
-                              onClick={() => onUpdatePatientStage(linkedApt)}
-                              data-testid={`update-stage-btn-${rec.id}`}
-                              className="inline-flex items-center gap-1 h-8 px-2.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors cursor-pointer shadow-xs"
+                              onClick={() => openNoteModal(rec)}
+                              data-testid={`update-note-btn-${rec.id}`}
+                              className="inline-flex items-center gap-1 h-8 px-2.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 hover:text-blue-700 rounded-lg transition-colors cursor-pointer"
                             >
-                              <ArrowRightLeft className="w-3.5 h-3.5" />
-                              <span>Update Stage</span>
+                              <MessageSquarePlus className="w-3.5 h-3.5 text-blue-600" />
+                              <span>Update Note</span>
                             </button>
-                          )}
 
-                          <ActionMenu
-                            ariaLabel={`More actions for ${rec.patientName}`}
-                            items={[
-                              ...(onUpdatePatientStage && linkedApt
-                                ? [
-                                    {
-                                      label: 'Update Stage',
-                                      icon: ArrowRightLeft,
-                                      onClick: () => onUpdatePatientStage(linkedApt),
-                                    },
-                                  ]
-                                : []),
-                              ...(onAddPatientNote
-                                ? [
-                                    {
-                                      label: 'Add Note',
-                                      icon: StickyNote,
-                                      onClick: () => onAddPatientNote(rec),
-                                    },
-                                  ]
-                                : []),
-                              {
-                                label: 'Update Note',
-                                icon: MessageSquarePlus,
-                                onClick: () => openNoteModal(rec),
-                              },
-                              {
-                                label: 'Update Status',
-                                icon: CheckCircle2,
-                                onClick: () => openStatusModal(rec),
-                              },
-                            ]}
-                          />
-                        </div>
+                            <button
+                              type="button"
+                              onClick={() => openStatusModal(rec)}
+                              data-testid={`update-status-btn-${rec.id}`}
+                              className="inline-flex items-center gap-1 h-8 px-2.5 text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg transition-colors cursor-pointer"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>Update Status</span>
+                            </button>
+
+                            {onUpdatePatientStage && linkedApt && (
+                              <button
+                                type="button"
+                                onClick={() => onUpdatePatientStage(linkedApt)}
+                                data-testid={`update-stage-btn-${rec.id}`}
+                                className="inline-flex items-center gap-1 h-8 px-2.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors cursor-pointer shadow-xs"
+                              >
+                                <ArrowRightLeft className="w-3.5 h-3.5" />
+                                <span>Update Stage</span>
+                              </button>
+                            )}
+
+                            <ActionMenu
+                              ariaLabel={`More actions for ${rec.patientName}`}
+                              items={[
+                                ...(onUpdatePatientStage && linkedApt
+                                  ? [
+                                      {
+                                        label: 'Update Stage',
+                                        icon: ArrowRightLeft,
+                                        onClick: () => onUpdatePatientStage(linkedApt),
+                                      },
+                                    ]
+                                  : []),
+                                ...(onAddPatientNote
+                                  ? [
+                                      {
+                                        label: 'Add Note',
+                                        icon: StickyNote,
+                                        onClick: () => onAddPatientNote(rec),
+                                      },
+                                    ]
+                                  : []),
+                                {
+                                  label: 'Update Note',
+                                  icon: MessageSquarePlus,
+                                  onClick: () => openNoteModal(rec),
+                                },
+                                {
+                                  label: 'Update Status',
+                                  icon: CheckCircle2,
+                                  onClick: () => openStatusModal(rec),
+                                },
+                              ]}
+                            />
+                          </div>
+                        )}
                       </td>
                     </tr>
                   );
@@ -1963,6 +2089,233 @@ export const PendingFollowUpsTable: React.FC<PendingFollowUpsTableProps> = ({
                 Close
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Package Follow-up Update Modal (Sales Package Follow-up Section) */}
+      {packageUpdateTarget && (
+        <div
+          className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-900/50 backdrop-blur-[1px] p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="package-update-modal-title"
+        >
+          <div className="bg-white border border-slate-200 rounded-2xl shadow-2xl max-w-lg w-full max-h-[92vh] flex flex-col overflow-hidden">
+            <div className="flex items-center justify-between gap-3 px-5 sm:px-6 py-4 border-b border-slate-200 bg-white shrink-0">
+              <div className="min-w-0">
+                <h2
+                  id="package-update-modal-title"
+                  className="font-display text-base font-bold text-slate-900"
+                >
+                  Update Package Follow-up
+                </h2>
+                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 mt-0.5 truncate">
+                  <span className="font-semibold text-slate-800">{packageUpdateTarget.patientName}</span>
+                  {packageUpdateTarget.patientMobile && <span>· {packageUpdateTarget.patientMobile}</span>}
+                  <span className="inline-flex items-center gap-1">
+                    <span>· Current:</span>
+                    <StatusBadge status={packageUpdateStatus} />
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={packageUpdateSubmitting}
+                onClick={() => setPackageUpdateTarget(null)}
+                aria-label="Close update modal"
+                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer disabled:opacity-50"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSavePackageUpdate} className="flex-1 min-h-0 flex flex-col" noValidate>
+              <div className="overflow-y-auto p-5 sm:p-6 space-y-4">
+                {packageUpdateError && (
+                  <div
+                    role="alert"
+                    className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-start gap-2"
+                  >
+                    <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                    <span>{packageUpdateError}</span>
+                  </div>
+                )}
+
+                {/* 1. Update Status (Status Dropdown) */}
+                <div>
+                  <label
+                    htmlFor="package-update-status"
+                    className="block text-xs font-semibold text-slate-700 mb-1.5"
+                  >
+                    Update Status <span className="text-rose-600">*</span>
+                  </label>
+                  <select
+                    id="package-update-status"
+                    data-testid="package-update-status-select"
+                    value={packageUpdateStatus}
+                    onChange={(e) => {
+                      setPackageUpdateStatus(e.target.value);
+                      setPackageUpdateError(null);
+                    }}
+                    className="w-full h-10 px-3 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                  >
+                    <option value="Package Proposal">Package Proposal</option>
+                    <option value="Surgery Recommended">Surgery Recommended</option>
+                    <option value="Surgery Scheduled">Surgery Scheduled</option>
+                    <option value="Follow Up">Follow Up</option>
+                    <option value="Medication Done">Medication Done</option>
+                    <option value="Surgery Completed">Surgery Completed</option>
+                    <option value="Surgery Cancelled">Surgery Cancelled</option>
+                    <option value="Follow-up Done">Follow-up Done</option>
+                  </select>
+                </div>
+
+                {/* 2. Next Follow-up Date */}
+                <div>
+                  <label
+                    htmlFor="package-update-next-date"
+                    className="block text-xs font-semibold text-slate-700 mb-1.5"
+                  >
+                    Next Follow-up Date
+                  </label>
+                  <input
+                    id="package-update-next-date"
+                    data-testid="package-update-next-date-input"
+                    type="date"
+                    value={packageUpdateNextDate}
+                    onChange={(e) => {
+                      setPackageUpdateNextDate(e.target.value);
+                      setPackageUpdateError(null);
+                    }}
+                    className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums"
+                  />
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    Patients with future follow-up dates will remain hidden until their scheduled date arrives.
+                  </p>
+                </div>
+
+                {/* 3. Follow-up Note */}
+                <div>
+                  <label
+                    htmlFor="package-update-note"
+                    className="block text-xs font-semibold text-slate-700 mb-1.5"
+                  >
+                    Follow-up Note <span className="text-rose-600">*</span>
+                  </label>
+                  <textarea
+                    id="package-update-note"
+                    data-testid="package-update-note-input"
+                    rows={3}
+                    required
+                    value={packageUpdateNote}
+                    onChange={(e) => {
+                      setPackageUpdateNote(e.target.value);
+                      setPackageUpdateError(null);
+                    }}
+                    placeholder="Enter follow-up conversation notes, patient remarks, or package details discussed..."
+                    className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                  />
+                  <div className="flex flex-wrap gap-1.5 mt-2">
+                    {[
+                      'Patient requested callback in 2 days.',
+                      'Discussed package pricing and inclusions.',
+                      'Patient interested in surgery package, discussing with family.',
+                      'Patient requested a quote breakdown.',
+                      'Patient agreed to proceed with surgery.',
+                    ].map((sample) => (
+                      <button
+                        key={sample}
+                        type="button"
+                        onClick={() => {
+                          setPackageUpdateNote(sample);
+                          setPackageUpdateError(null);
+                        }}
+                        className="px-2 py-1 text-[11px] font-medium text-slate-600 bg-slate-100 hover:bg-blue-50 hover:text-blue-700 rounded-md border border-slate-200 transition-colors cursor-pointer"
+                      >
+                        {sample}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Previous Note History (if available) */}
+                {(unifiedNotesLoading ||
+                  unifiedNotes.length > 0 ||
+                  (Array.isArray(packageUpdateTarget.notesHistory) && packageUpdateTarget.notesHistory.length > 0)) && (
+                  <div className="pt-3 border-t border-slate-200 space-y-2">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+                      <History className="w-3.5 h-3.5 text-slate-400" />
+                      <span>
+                        Previous Notes History (
+                        {unifiedNotes.length > 0
+                          ? unifiedNotes.length
+                          : Array.isArray(packageUpdateTarget.notesHistory)
+                            ? packageUpdateTarget.notesHistory.length
+                            : 0}
+                        )
+                      </span>
+                    </div>
+                    {unifiedNotesLoading && unifiedNotes.length === 0 ? (
+                      <p className="text-xs text-slate-500 py-1">Loading shared notes...</p>
+                    ) : unifiedNotes.length > 0 ? (
+                      <div className="max-h-36 overflow-y-auto space-y-1.5 pr-1">
+                        {unifiedNotes.map((item) => (
+                          <div
+                            key={item.id}
+                            className="p-2 rounded-lg bg-slate-50 border border-slate-200/80 text-xs space-y-0.5"
+                          >
+                            <p className="text-slate-800 font-medium whitespace-pre-wrap break-words">{item.note}</p>
+                            <div className="flex items-center justify-between gap-2 text-[10.5px] text-slate-500 tabular-nums">
+                              <span>
+                                {item.createdByName || 'Staff'}
+                                {item.createdByRole ? ` · ${formatPatientNoteRoleLabel(item.createdByRole)}` : ''}
+                              </span>
+                              <span>{formatDateTimeDisplay(item.createdAt)}</span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="max-h-36 overflow-y-auto space-y-1.5 pr-1">
+                        {[...packageUpdateTarget.notesHistory].reverse().map((item) => (
+                          <div
+                            key={item.id}
+                            className="p-2 rounded-lg bg-slate-50 border border-slate-200/80 text-xs space-y-0.5"
+                          >
+                            <p className="text-slate-800 font-medium whitespace-pre-wrap break-words">{item.note}</p>
+                            <div className="flex items-center justify-between gap-2 text-[10.5px] text-slate-500 tabular-nums">
+                              <span>{item.createdBy}</span>
+                              <span>{formatDateTimeDisplay(item.createdAt)}</span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* 4. Actions Footer with Submit button */}
+              <div className="flex items-center justify-end gap-2.5 px-5 sm:px-6 py-3.5 border-t border-slate-200 bg-slate-50/80 shrink-0">
+                <button
+                  type="button"
+                  disabled={packageUpdateSubmitting}
+                  onClick={() => setPackageUpdateTarget(null)}
+                  className="h-9 px-4 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={packageUpdateSubmitting}
+                  data-testid="package-update-submit-btn"
+                  className="h-9 px-5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg disabled:opacity-60 cursor-pointer shadow-xs"
+                >
+                  {packageUpdateSubmitting ? 'Submitting...' : 'Submit'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
