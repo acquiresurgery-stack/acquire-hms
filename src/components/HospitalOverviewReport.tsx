@@ -25,6 +25,7 @@ import {
   classifyAppointmentSource,
   computeDashboardSummaryCards,
   computeSourceReportSummary,
+  computeSourceWiseReportRows,
   computeTreatmentReportSummary,
   filterAppointmentsByDateRange,
   filterHospitalQueue,
@@ -170,17 +171,9 @@ export const HospitalOverviewReport: React.FC<HospitalOverviewReportProps> = ({
     theme: KpiTheme;
   }> = [
     {
-      key: 'today',
-      label: "Today's Total Bookings",
-      description: 'All visits scheduled for today',
-      value: cardCounts.today,
-      icon: CalendarDays,
-      theme: 'blue',
-    },
-    {
       key: 'Scheduled',
       label: 'Scheduled Appointments',
-      description: 'Confirmed upcoming patient visits',
+      description: 'Total booked appointments across all stages',
       value: cardCounts.Scheduled,
       icon: Clock,
       theme: 'violet',
@@ -188,50 +181,58 @@ export const HospitalOverviewReport: React.FC<HospitalOverviewReportProps> = ({
     {
       key: 'Arrived',
       label: 'Arrived Patients',
-      description: 'Checked in at front desk',
+      description: 'Reached arrived stage and subsequent stages',
       value: cardCounts.Arrived,
       icon: UserCheck,
       theme: 'green',
     },
     {
+      key: 'No Show',
+      label: 'No-Show Patients',
+      description: 'Patients in No-Show status',
+      value: cardCounts['No Show'],
+      icon: XCircle,
+      theme: 'red',
+    },
+    {
       key: 'Medication Done',
-      label: 'Medication Done',
-      description: 'Consultation & Rx completed',
+      label: 'Total Medication',
+      description: 'Patients marked as Medication Done',
       value: cardCounts['Medication Done'],
       icon: ClipboardCheck,
       theme: 'teal',
     },
     {
-      key: 'Follow Up',
-      label: 'Follow-up Cases',
-      description: 'Scheduled post-visit reviews',
-      value: cardCounts['Follow Up'],
-      icon: RefreshCw,
+      key: 'Surgery Recommended',
+      label: 'Total Surgery Recommended',
+      description: 'Surgery recommended including subsequent stages',
+      value: cardCounts['Surgery Recommended'],
+      icon: Stethoscope,
       theme: 'orange',
     },
     {
-      key: 'Surgery Scheduled',
-      label: 'Surgery Scheduled',
-      description: 'Confirmed operative theater cases',
-      value: cardCounts['Surgery Scheduled'],
-      icon: Scissors,
+      key: 'Package Proposal',
+      label: 'Total Package Proposal',
+      description: 'Package proposal including subsequent stages',
+      value: cardCounts['Package Proposal'],
+      icon: RefreshCw,
       theme: 'indigo',
     },
     {
+      key: 'Surgery Scheduled',
+      label: 'Total Surgery Scheduled',
+      description: 'Confirmed operative theater cases',
+      value: cardCounts['Surgery Scheduled'],
+      icon: Scissors,
+      theme: 'cyan',
+    },
+    {
       key: 'Surgery Completed',
-      label: 'Surgery Completed',
-      description: 'Post-op procedures concluded',
+      label: 'Total Surgery',
+      description: 'Surgery completed cases',
       value: cardCounts['Surgery Completed'],
       icon: ShieldCheck,
       theme: 'emerald',
-    },
-    {
-      key: 'Cancelled',
-      label: 'Cancelled Appointments',
-      description: 'Closed or withdrawn bookings',
-      value: cardCounts.Cancelled,
-      icon: XCircle,
-      theme: 'red',
     },
   ];
 
@@ -471,459 +472,214 @@ export const HospitalOverviewReport: React.FC<HospitalOverviewReportProps> = ({
         onOpenBooking={onOpenBooking}
       />
 
-      {/* Online & Offline Revenue + Source-Wise Report */}
-      <div className="space-y-6 pt-2">
-        <section aria-labelledby="summary-cards-heading" className="space-y-3.5">
+      {/* Online & Offline Revenue Section */}
+      <section aria-labelledby="revenue-section-heading" className="space-y-3.5">
+        <div>
+          <h2 id="revenue-section-heading" className="font-display text-base font-bold tracking-tight text-slate-900">
+            Online &amp; Offline Revenue
+          </h2>
+          <p className="text-xs text-slate-600 mt-0.5">
+            Realized revenue separated by online and offline payment channels
+          </p>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="bg-white border border-slate-200/90 rounded-xl p-4 sm:p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+            <div className="text-xs font-bold uppercase tracking-wider text-slate-500">Total Online Revenue</div>
+            <div className="font-display text-2xl sm:text-[28px] font-bold text-emerald-700 tabular-nums mt-1.5">
+              {formatCurrency(summaryCards.revenue.online)}
+            </div>
+            <p className="text-xs text-slate-500 mt-1">{summaryCards.revenue.onlineApts.length} completed surgical cases</p>
+          </div>
+          <div className="bg-white border border-slate-200/90 rounded-xl p-4 sm:p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+            <div className="text-xs font-bold uppercase tracking-wider text-slate-500">Total Offline Revenue</div>
+            <div className="font-display text-2xl sm:text-[28px] font-bold text-blue-700 tabular-nums mt-1.5">
+              {formatCurrency(summaryCards.revenue.offline)}
+            </div>
+            <p className="text-xs text-slate-500 mt-1">{summaryCards.revenue.offlineApts.length} completed surgical cases</p>
+          </div>
+          <div className="bg-white border border-slate-200/90 rounded-xl p-4 sm:p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] border-l-4 border-l-blue-600">
+            <div className="text-xs font-bold uppercase tracking-wider text-slate-500">Total Revenue</div>
+            <div className="font-display text-2xl sm:text-[28px] font-bold text-slate-900 tabular-nums mt-1.5">
+              {formatCurrency(summaryCards.revenue.total)}
+            </div>
+            <p className="text-xs text-slate-500 mt-1">Combined online &amp; offline revenue</p>
+          </div>
+        </div>
+      </section>
+
+      {/* Source-Wise Report Section */}
+      <section aria-labelledby="source-wise-report-heading" className="space-y-3.5">
+        <div className="flex items-center justify-between gap-2">
           <div>
-            <h2
-              id="summary-cards-heading"
-              className="font-display text-base font-bold tracking-tight text-slate-900"
-            >
-              Online &amp; Offline Revenue
+            <h2 id="source-wise-report-heading" className="font-display text-base font-bold tracking-tight text-slate-900">
+              Source-Wise Report
             </h2>
             <p className="text-xs text-slate-600 mt-0.5">
-              Realized revenue and surgical metrics by acquisition channel
+              Patient enquiries, arrivals, and surgical progression by lead source
             </p>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
-            {/* 1. Package Proposals Card */}
-            <button
-              type="button"
-              onClick={() =>
-                setActiveSourceModal({
-                  title: 'Package Proposals',
-                  subtitle: 'Showing all active package proposal cases',
-                  records: summaryCards.packageProposals.apts,
-                })
-              }
-              className="group text-left bg-white border border-slate-200/90 hover:border-violet-300 rounded-xl p-4 sm:p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:shadow-[0_8px_20px_-6px_rgba(139,92,246,0.15)] transition-all cursor-pointer flex flex-col justify-between gap-4"
-            >
-              <div>
-                <div className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                  Package Proposals
-                </div>
-                <div className="font-display text-2xl sm:text-[28px] font-bold text-violet-800 tabular-nums mt-1.5 leading-none">
-                  {formatCurrency(summaryCards.packageProposals.totalAmount)}
-                </div>
-              </div>
-
-              <div className="pt-3 border-t border-slate-100 w-full space-y-1.5 text-xs">
-                <div className="flex items-center justify-between text-slate-600">
-                  <span className="font-medium">Online Amount:</span>
-                  <span className="font-bold text-violet-900 tabular-nums">
-                    {formatCurrency(summaryCards.packageProposals.onlineAmount)}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between text-slate-600">
-                  <span className="font-medium">Offline Amount:</span>
-                  <span className="font-bold text-slate-900 tabular-nums">
-                    {formatCurrency(summaryCards.packageProposals.offlineAmount)}
-                  </span>
-                </div>
-              </div>
-            </button>
-
-            {/* 2. Total Surgeries Completed Card */}
-            <button
-              type="button"
-              onClick={() =>
-                setActiveSourceModal({
-                  title: 'Total Surgeries Completed',
-                  subtitle: 'Showing all completed operative cases contributing to revenue',
-                  records: summaryCards.surgeriesCompleted.apts,
-                })
-              }
-              className="group text-left bg-white border border-slate-200/90 hover:border-teal-300 rounded-xl p-4 sm:p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:shadow-[0_8px_20px_-6px_rgba(20,184,166,0.15)] transition-all cursor-pointer flex flex-col justify-between gap-4"
-            >
-              <div>
-                <div className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                  Total Surgeries Completed
-                </div>
-                <div className="font-display text-2xl sm:text-[28px] font-bold text-teal-700 tabular-nums mt-1.5 leading-none">
-                  {formatCurrency(summaryCards.surgeriesCompleted.totalAmount)}
-                </div>
-              </div>
-
-              <div className="pt-3 border-t border-slate-100 w-full space-y-1.5 text-xs">
-                <div className="flex items-center justify-between text-slate-600">
-                  <span className="font-medium">Online Amount:</span>
-                  <span className="font-bold text-teal-800 tabular-nums">
-                    {formatCurrency(summaryCards.surgeriesCompleted.onlineAmount)}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between text-slate-600">
-                  <span className="font-medium">Offline Amount:</span>
-                  <span className="font-bold text-blue-800 tabular-nums">
-                    {formatCurrency(summaryCards.surgeriesCompleted.offlineAmount)}
-                  </span>
-                </div>
-              </div>
-            </button>
-
-            {/* 3. Total Surgeries Cancelled Card */}
-            <button
-              type="button"
-              onClick={() =>
-                setActiveSourceModal({
-                  title: 'Total Surgeries Cancelled',
-                  subtitle: 'Showing all cancelled or lost surgical cases',
-                  records: summaryCards.surgeriesCancelled.apts,
-                })
-              }
-              className="group text-left bg-white border border-slate-200/90 hover:border-rose-300 rounded-xl p-4 sm:p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:shadow-[0_8px_20px_-6px_rgba(244,63,94,0.15)] transition-all cursor-pointer flex flex-col justify-between gap-4"
-            >
-              <div>
-                <div className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                  Total Surgeries Cancelled
-                </div>
-                <div className="font-display text-2xl sm:text-[28px] font-bold text-rose-700 tabular-nums mt-1.5 leading-none">
-                  {formatCurrency(summaryCards.surgeriesCancelled.totalAmount)}
-                </div>
-              </div>
-
-              <div className="pt-3 border-t border-slate-100 w-full space-y-1.5 text-xs">
-                <div className="flex items-center justify-between text-slate-600">
-                  <span className="font-medium">Online Amount:</span>
-                  <span className="font-bold text-rose-800 tabular-nums">
-                    {formatCurrency(summaryCards.surgeriesCancelled.onlineAmount)}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between text-slate-600">
-                  <span className="font-medium">Offline Amount:</span>
-                  <span className="font-bold text-slate-900 tabular-nums">
-                    {formatCurrency(summaryCards.surgeriesCancelled.offlineAmount)}
-                  </span>
-                </div>
-              </div>
-            </button>
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-semibold text-slate-700 bg-slate-100 border border-slate-200 rounded-lg px-2.5 py-1 tabular-nums">
+              Total Sources: {sourceSummary.totalSources}
+            </span>
           </div>
-        </section>
+        </div>
 
-        {/* Source-Wise Report Section */}
-        <section aria-labelledby="source-wise-report-heading" className="space-y-3.5">
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <h2
-                id="source-wise-report-heading"
-                className="font-display text-base font-bold tracking-tight text-slate-900"
-              >
-                Source-Wise Report
-              </h2>
-              <p className="text-xs text-slate-600 mt-0.5">
-                Patient acquisition channels breakdown across offline and online sources
-              </p>
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-semibold text-slate-700 bg-slate-100 border border-slate-200 rounded-lg px-2.5 py-1 tabular-nums">
-                Total Sources: {sourceSummary.totalSources}
-              </span>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            {/* Offline Sources Card */}
-            <div className="bg-white border border-slate-200/90 rounded-xl p-4 sm:p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] flex flex-col justify-between">
-              <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100 mb-3">
-                <h3 className="font-display text-sm font-bold text-slate-900 flex items-center gap-2">
-                  <span className="w-2.5 h-2.5 rounded-full bg-blue-600" />
-                  <span>Offline Sources</span>
-                </h3>
-                <span className="text-xs font-bold text-blue-700 bg-blue-50 border border-blue-200/80 rounded-md px-2 py-0.5 tabular-nums">
-                  Total Offline: {sourceSummary.totalOffline}
-                </span>
-              </div>
-
-              <div className="space-y-2">
-                {sourceSummary.offlineSources.map((item) => (
-                  <button
-                    key={item.label}
-                    type="button"
-                    onClick={() =>
-                      setActiveSourceModal({
-                        title: `Offline Source: ${item.label}`,
-                        subtitle: `Showing appointments attributed to offline channel "${item.label}"`,
-                        records: item.appointments,
-                      })
-                    }
-                    className="w-full flex items-center justify-between p-2.5 rounded-lg border border-slate-100 hover:border-blue-200 hover:bg-blue-50/40 transition-all text-left cursor-pointer group"
-                  >
-                    <span className="text-xs font-semibold text-slate-800 group-hover:text-blue-700 transition-colors">
-                      {item.label}
-                    </span>
-                    <span className="text-xs font-bold text-slate-900 bg-slate-100 group-hover:bg-blue-100/70 group-hover:text-blue-800 px-2.5 py-1 rounded-md tabular-nums transition-colors">
-                      {item.count}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Online Sources Card */}
-            <div className="bg-white border border-slate-200/90 rounded-xl p-4 sm:p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] flex flex-col justify-between">
-              <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100 mb-3">
-                <h3 className="font-display text-sm font-bold text-slate-900 flex items-center gap-2">
-                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
-                  <span>Online Sources</span>
-                </h3>
-                <span className="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200/80 rounded-md px-2 py-0.5 tabular-nums">
-                  Total Online: {sourceSummary.totalOnline}
-                </span>
-              </div>
-
-              <div className="space-y-2">
-                {sourceSummary.onlineSources.map((item) => (
-                  <button
-                    key={item.label}
-                    type="button"
-                    onClick={() =>
-                      setActiveSourceModal({
-                        title: `Online Source: ${item.label}`,
-                        subtitle: `Showing appointments attributed to online channel "${item.label}"`,
-                        records: item.appointments,
-                      })
-                    }
-                    className="w-full flex items-center justify-between p-2.5 rounded-lg border border-slate-100 hover:border-emerald-200 hover:bg-emerald-50/40 transition-all text-left cursor-pointer group"
-                  >
-                    <span className="text-xs font-semibold text-slate-800 group-hover:text-emerald-700 transition-colors">
-                      {item.label}
-                    </span>
-                    <span className="text-xs font-bold text-slate-900 bg-slate-100 group-hover:bg-emerald-100/70 group-hover:text-emerald-800 px-2.5 py-1 rounded-md tabular-nums transition-colors">
-                      {item.count}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <SourceReportModal
-          open={activeSourceModal !== null}
-          title={activeSourceModal?.title || ''}
-          subtitle={activeSourceModal?.subtitle}
-          records={activeSourceModal?.records || []}
-          allAppointments={resolvedAllAppointments}
-          patients={patients}
-          hospitals={hospitals}
-          currentUserRole={currentUserRole}
-          activeDateRangeLabel={activeDateRangeLabel}
-          onClose={() => setActiveSourceModal(null)}
-          onViewDetails={onViewAppointmentDetails}
-          onAddPatientNote={onAddPatientNote}
-        />
-
-        {/* Treatment-Wise Report Section */}
-        <section
-          aria-labelledby="treatment-wise-report-heading"
-          data-testid="treatment-wise-report-section"
-          className="space-y-3.5 pt-2"
-        >
-          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
-            <div>
-              <h2
-                id="treatment-wise-report-heading"
-                className="font-display text-base font-bold tracking-tight text-slate-900"
-              >
-                Treatment-Wise Report
-              </h2>
-              <p className="text-xs text-slate-600 mt-0.5">
-                Treatment volume, workflow progression, and completed surgical revenue across this
-                hospital
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 shrink-0 tabular-nums">
-              <span>
-                Treatments:{' '}
-                <strong className="text-slate-900">{treatmentSummary.treatments.length}</strong>
-              </span>
-              <span aria-hidden="true" className="text-slate-300">
-                ·
-              </span>
-              <span>
-                Completed Revenue:{' '}
-                <strong className="text-emerald-700">
-                  {formatCurrency(treatmentSummary.totalRevenue)}
-                </strong>
-              </span>
-            </div>
-          </div>
-
-          {treatmentSummary.treatments.length === 0 ? (
-            <div className="bg-white border border-slate-200/90 rounded-xl p-8 text-center">
-              <div className="w-10 h-10 mx-auto rounded-lg bg-slate-50 border border-slate-200 text-slate-400 flex items-center justify-center mb-2.5">
-                <Stethoscope className="w-5 h-5" />
-              </div>
-              <p className="font-display text-sm font-bold text-slate-800">
-                No treatments configured or recorded yet
-              </p>
-              <p className="text-xs text-slate-500 mt-1">
-                Configure treatments for this hospital or book appointments to view treatment-wise
-                analytics.
-              </p>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-              {treatmentSummary.treatments.map((item) => {
-                const arrivalPct =
-                  item.totalVisits > 0
-                    ? Math.round((item.arrivedCount / item.totalVisits) * 100)
-                    : 0;
-                const completionPct =
-                  item.totalVisits > 0
-                    ? Math.round((item.surgeryCompletedCount / item.totalVisits) * 100)
-                    : 0;
-
-                const stageMetrics: Array<{
-                  filter: TreatmentMetricFilter;
-                  label: string;
-                  count: number;
-                  accentClass: string;
-                }> = [
-                  {
-                    filter: 'scheduled',
-                    label: 'Total Scheduled',
-                    count: item.scheduledCount,
-                    accentClass: 'text-violet-700',
-                  },
-                  {
-                    filter: 'arrived',
-                    label: 'Total Arrived',
-                    count: item.arrivedCount,
-                    accentClass: 'text-blue-700',
-                  },
-                  {
-                    filter: 'surgery_recommended',
-                    label: 'Total Surgery Recommended',
-                    count: item.surgeryRecommendedCount,
-                    accentClass: 'text-amber-700',
-                  },
-                  {
-                    filter: 'package_proposal',
-                    label: 'Total Package Proposal',
-                    count: item.packageProposalCount,
-                    accentClass: 'text-indigo-700',
-                  },
-                  {
-                    filter: 'surgery_scheduled',
-                    label: 'Total Surgery Scheduled',
-                    count: item.surgeryScheduledCount,
-                    accentClass: 'text-cyan-700',
-                  },
-                  {
-                    filter: 'surgery_completed',
-                    label: 'Total Surgery Completed',
-                    count: item.surgeryCompletedCount,
-                    accentClass: 'text-emerald-700',
-                  },
-                ];
-
-                return (
-                  <article
-                    key={item.key}
-                    data-testid={`treatment-card-${item.key}`}
-                    className="bg-white border border-slate-200/90 hover:border-blue-300 rounded-xl p-4 sm:p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:shadow-[0_8px_20px_-6px_rgba(37,99,235,0.12)] transition-all flex flex-col justify-between gap-3.5"
-                  >
-                    {/* Card Header: Treatment Name + Total Revenue */}
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setActiveTreatmentModal({ key: item.key, metricFilter: 'all' })
-                          }
-                          className="text-left font-display text-[15px] font-bold text-slate-900 hover:text-blue-700 transition-colors cursor-pointer leading-snug break-words"
-                        >
-                          {item.treatmentName}
-                        </button>
-                        <div className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                          {item.department ? `${item.department} · ` : ''}
-                          {item.totalVisits} {item.totalVisits === 1 ? 'visit' : 'visits'}
-                        </div>
-                      </div>
-
+        <div className="bg-white border border-slate-200/90 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-200 text-slate-700 font-bold uppercase tracking-wider text-[11px]">
+                  <th className="py-3 px-4">Source Name</th>
+                  <th className="py-3 px-4 text-center">Total Patients / Enquiries</th>
+                  <th className="py-3 px-4 text-center">Arrived Patients</th>
+                  <th className="py-3 px-4 text-center">Surgery Recommended</th>
+                  <th className="py-3 px-4 text-center">Surgery Completed</th>
+                  <th className="py-3 px-4 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-slate-800">
+                {computeSourceWiseReportRows(overviewAppointments).map((row) => (
+                  <tr key={row.sourceName} className="hover:bg-slate-50/70 transition-colors">
+                    <td className="py-3 px-4 font-semibold text-slate-900 flex items-center gap-2">
+                      <span className={`w-2 h-2 rounded-full ${row.category === 'online' ? 'bg-emerald-500' : 'bg-blue-600'}`} />
+                      <span>{row.sourceName}</span>
+                    </td>
+                    <td className="py-3 px-4 text-center font-bold text-slate-900 tabular-nums">{row.totalPatients}</td>
+                    <td className="py-3 px-4 text-center font-semibold text-blue-700 tabular-nums">{row.arrivedCount}</td>
+                    <td className="py-3 px-4 text-center font-semibold text-amber-700 tabular-nums">{row.surgeryRecommendedCount}</td>
+                    <td className="py-3 px-4 text-center font-semibold text-emerald-700 tabular-nums">{row.surgeryCompletedCount}</td>
+                    <td className="py-3 px-4 text-right">
                       <button
                         type="button"
                         onClick={() =>
-                          setActiveTreatmentModal({
-                            key: item.key,
-                            metricFilter: 'surgery_completed',
+                          setActiveSourceModal({
+                            title: `Source: ${row.sourceName}`,
+                            subtitle: `Showing ${row.appointments.length} appointments for source "${row.sourceName}"`,
+                            records: row.appointments,
                           })
                         }
-                        title="View completed surgeries contributing to revenue"
-                        className="text-right shrink-0 group cursor-pointer rounded-lg px-2 py-1 -mx-2 -my-1 hover:bg-emerald-50/70 transition-colors"
+                        className="h-7 px-3 rounded-md bg-blue-50 hover:bg-blue-100 text-blue-700 font-semibold transition-colors cursor-pointer"
                       >
-                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 group-hover:text-emerald-700">
-                          Total Revenue
-                        </div>
-                        <div className="font-display text-base font-bold text-emerald-700 tabular-nums mt-0.5">
-                          {formatCurrency(item.totalRevenue)}
-                        </div>
+                        View Records
                       </button>
-                    </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
 
-                    {/* Workflow Stage Metrics */}
-                    <div className="pt-3 border-t border-slate-100 grid grid-cols-2 gap-x-3 gap-y-2">
-                      {stageMetrics.map((metric) => (
-                        <button
-                          key={metric.filter}
-                          type="button"
-                          onClick={() =>
-                            setActiveTreatmentModal({
-                              key: item.key,
-                              metricFilter: metric.filter,
-                            })
-                          }
-                          className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left hover:bg-slate-50 transition-colors cursor-pointer group"
-                        >
-                          <span className="text-[11.5px] font-medium text-slate-600 group-hover:text-slate-900 truncate">
-                            {metric.label}
-                          </span>
-                          <span
-                            className={`text-xs font-bold tabular-nums shrink-0 ${
-                              metric.count > 0 ? metric.accentClass : 'text-slate-400'
-                            }`}
-                          >
-                            {metric.count}
-                          </span>
-                        </button>
-                      ))}
-                    </div>
+      <SourceReportModal
+        open={activeSourceModal !== null}
+        title={activeSourceModal?.title || ''}
+        subtitle={activeSourceModal?.subtitle}
+        records={activeSourceModal?.records || []}
+        allAppointments={resolvedAllAppointments}
+        patients={patients}
+        hospitals={hospitals}
+        currentUserRole={currentUserRole}
+        activeDateRangeLabel={activeDateRangeLabel}
+        onClose={() => setActiveSourceModal(null)}
+        onViewDetails={onViewAppointmentDetails}
+        onAddPatientNote={onAddPatientNote}
+      />
 
-                    {/* Interactive Progress Chart Footer */}
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setActiveTreatmentModal({ key: item.key, metricFilter: 'all' })
-                      }
-                      aria-label={`View all ${item.treatmentName} records and stage distribution`}
-                      className="pt-2.5 border-t border-slate-100 w-full text-left group cursor-pointer space-y-1.5"
-                    >
-                      <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden relative">
-                        <div
-                          className="h-full bg-blue-200 transition-all duration-300"
-                          style={{ width: `${arrivalPct}%` }}
-                        />
-                        <div
-                          className="h-full bg-emerald-500 absolute inset-y-0 left-0 transition-all duration-300"
-                          style={{ width: `${completionPct}%` }}
-                        />
-                      </div>
-                      <div className="flex items-center justify-between text-[11px] text-slate-500 tabular-nums">
-                        <span>
-                          {arrivalPct}% arrived · {completionPct}% completed
-                        </span>
-                        <span className="font-semibold text-blue-600 group-hover:text-blue-700 inline-flex items-center gap-1">
-                          <span>View Records</span>
-                          <ArrowRight className="w-3 h-3" />
-                        </span>
-                      </div>
-                    </button>
-                  </article>
-                );
-              })}
+      {/* Treatment-Wise Report Section */}
+      <section
+        aria-labelledby="treatment-wise-report-heading"
+        data-testid="treatment-wise-report-section"
+        className="space-y-3.5 pt-2"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
+          <div>
+            <h2
+              id="treatment-wise-report-heading"
+              className="font-display text-base font-bold tracking-tight text-slate-900"
+            >
+              Treatment-Wise Report
+            </h2>
+            <p className="text-xs text-slate-600 mt-0.5">
+              Treatment volume, workflow progression, and completed surgical revenue across this
+              hospital
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 shrink-0 tabular-nums">
+            <span>
+              Treatments:{' '}
+              <strong className="text-slate-900">{treatmentSummary.treatments.length}</strong>
+            </span>
+            <span aria-hidden="true" className="text-slate-300">
+              ·
+            </span>
+            <span>
+              Completed Revenue:{' '}
+              <strong className="text-emerald-700">
+                {formatCurrency(treatmentSummary.totalRevenue)}
+              </strong>
+            </span>
+          </div>
+        </div>
+
+        {treatmentSummary.treatments.length === 0 ? (
+          <div className="bg-white border border-slate-200/90 rounded-xl p-8 text-center">
+            <div className="w-10 h-10 mx-auto rounded-lg bg-slate-50 border border-slate-200 text-slate-400 flex items-center justify-center mb-2.5">
+              <Stethoscope className="w-5 h-5" />
             </div>
-          )}
-        </section>
+            <p className="font-display text-sm font-bold text-slate-800">
+              No treatments configured or recorded yet
+            </p>
+            <p className="text-xs text-slate-500 mt-1">
+              Configure treatments for this hospital or book appointments to view treatment-wise
+              analytics.
+            </p>
+          </div>
+        ) : (
+          <div className="bg-white border border-slate-200/90 rounded-xl overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-700 font-bold uppercase tracking-wider text-[11px]">
+                    <th className="py-3 px-4">Treatment Name</th>
+                    <th className="py-3 px-4 text-center">Total Patients</th>
+                    <th className="py-3 px-4 text-center">Arrived</th>
+                    <th className="py-3 px-4 text-center">Surgery Recommended</th>
+                    <th className="py-3 px-4 text-center">Surgery Completed</th>
+                    <th className="py-3 px-4 text-right">Revenue</th>
+                    <th className="py-3 px-4 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-slate-800">
+                  {treatmentSummary.treatments.map((item) => (
+                    <tr key={item.key} className="hover:bg-slate-50/70 transition-colors">
+                      <td className="py-3 px-4 font-semibold text-slate-900">
+                        <div>{item.treatmentName}</div>
+                        {item.department && <div className="text-[11px] text-slate-500 font-normal">{item.department}</div>}
+                      </td>
+                      <td className="py-3 px-4 text-center font-bold text-slate-900 tabular-nums">{item.totalVisits}</td>
+                      <td className="py-3 px-4 text-center font-semibold text-blue-700 tabular-nums">{item.arrivedCount}</td>
+                      <td className="py-3 px-4 text-center font-semibold text-amber-700 tabular-nums">{item.surgeryRecommendedCount}</td>
+                      <td className="py-3 px-4 text-center font-semibold text-emerald-700 tabular-nums">{item.surgeryCompletedCount}</td>
+                      <td className="py-3 px-4 text-right font-bold text-emerald-700 tabular-nums">{formatCurrency(item.totalRevenue)}</td>
+                      <td className="py-3 px-4 text-right">
+                        <button
+                          type="button"
+                          onClick={() => setActiveTreatmentModal({ key: item.key, metricFilter: 'all' })}
+                          className="h-7 px-3 rounded-md bg-blue-50 hover:bg-blue-100 text-blue-700 font-semibold transition-colors cursor-pointer"
+                        >
+                          View Records
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </section>
 
         <TreatmentReportModal
           open={activeTreatmentItem !== null}
@@ -941,12 +697,10 @@ export const HospitalOverviewReport: React.FC<HospitalOverviewReportProps> = ({
           onViewDetails={onViewAppointmentDetails}
           onAddPatientNote={onAddPatientNote}
         />
-      </div>
 
-      <OverviewCardModal
-        open={selectedOverviewCard !== null}
-        mode="appointments"
-        cardTitle={selectedCardMeta?.label || 'Overview Records'}
+        <OverviewCardModal
+          open={selectedOverviewCard !== null}
+          cardTitle={selectedCardMeta?.label || 'Overview Records'}
         cardDescription={selectedCardMeta?.description}
         records={selectedCardRecords}
         allAppointments={resolvedAllAppointments}

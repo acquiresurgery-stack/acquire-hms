@@ -1481,6 +1481,18 @@ export const HospitalStaffManagementView: React.FC<HospitalStaffManagementViewPr
                   </>
                 )}
 
+                {staffModalMode === 'reset_password' && (
+                  <div className="p-3 rounded-lg bg-blue-50 border border-blue-200 text-xs text-blue-900 space-y-1">
+                    <div className="font-semibold">Password Management Notice</div>
+                    <p className="text-slate-600">
+                      Current Password: <span className="font-mono font-medium text-slate-800">Password not available (Supabase Auth security)</span>
+                    </p>
+                    <p className="text-[11px] text-slate-500">
+                      Enter a new secure password below to securely reset credentials for {editingStaffUser?.name}.
+                    </p>
+                  </div>
+                )}
+
                 <div>
                   <label htmlFor="staff-password-input" className="block text-xs font-semibold text-slate-700 mb-1.5">
                     {staffModalMode === 'create'

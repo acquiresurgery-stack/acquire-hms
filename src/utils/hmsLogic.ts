@@ -1339,8 +1339,11 @@ export type HospitalQueueCardFilter =
   | 'today'
   | 'Scheduled'
   | 'Arrived'
+  | 'No Show'
   | 'Medication Done'
   | 'Follow Up'
+  | 'Surgery Recommended'
+  | 'Package Proposal'
   | 'Surgery Scheduled'
   | 'Surgery Completed'
   | 'Cancelled';
@@ -1350,10 +1353,13 @@ export const HOSPITAL_CARD_FILTER_LABELS: Record<HospitalQueueCardFilter, string
   today: "Today's Total Bookings",
   Scheduled: 'Scheduled Appointments',
   Arrived: 'Arrived Patients',
-  'Medication Done': 'Medication Done',
+  'No Show': 'No-Show Patients',
+  'Medication Done': 'Total Medication',
   'Follow Up': 'Follow-up Cases',
-  'Surgery Scheduled': 'Surgery Scheduled',
-  'Surgery Completed': 'Surgery Completed',
+  'Surgery Recommended': 'Total Surgery Recommended',
+  'Package Proposal': 'Total Package Proposal',
+  'Surgery Scheduled': 'Total Surgery Scheduled',
+  'Surgery Completed': 'Total Surgery',
   Cancelled: 'Cancelled Appointments',
 };
 
@@ -1361,8 +1367,11 @@ export interface HospitalCardCounts {
   today: number;
   Scheduled: number;
   Arrived: number;
+  'No Show': number;
   'Medication Done': number;
   'Follow Up': number;
+  'Surgery Recommended': number;
+  'Package Proposal': number;
   'Surgery Scheduled': number;
   'Surgery Completed': number;
   Cancelled: number;
@@ -1373,15 +1382,21 @@ export function getHospitalCardCounts(
   todayDate: string
 ): HospitalCardCounts {
   const currentQueue = deduplicateActivePatientQueue(hospitalAppointments);
+  const validBookings = currentQueue.filter(
+    (a) => a.status !== 'Cancelled' && a.status !== 'Surgery Cancelled' && a.status !== 'Surgery Lost'
+  );
   return {
     today: currentQueue.filter((a) => a.appointmentDate === todayDate).length,
-    Scheduled: currentQueue.filter((a) => a.status === 'Scheduled').length,
-    Arrived: currentQueue.filter((a) => a.status === 'Arrived').length,
-    'Medication Done': currentQueue.filter((a) => a.status === 'Medication Done').length,
+    Scheduled: validBookings.length,
+    Arrived: currentQueue.filter((a) => hasAppointmentReachedArrived(a)).length,
+    'No Show': currentQueue.filter((a) => getActualAppointmentStatus(a) === 'No Show' || a.status === 'No Show').length,
+    'Medication Done': currentQueue.filter((a) => hasAppointmentReachedStage(a, 'Medication Done')).length,
     'Follow Up': currentQueue.filter((a) => a.status === 'Follow Up').length,
-    'Surgery Scheduled': currentQueue.filter((a) => a.status === 'Surgery Scheduled').length,
-    'Surgery Completed': currentQueue.filter((a) => a.status === 'Surgery Completed').length,
-    Cancelled: currentQueue.filter((a) => a.status === 'Cancelled').length,
+    'Surgery Recommended': currentQueue.filter((a) => hasAppointmentReachedStage(a, 'Surgery Recommended')).length,
+    'Package Proposal': currentQueue.filter((a) => hasAppointmentReachedStage(a, 'Package Proposal')).length,
+    'Surgery Scheduled': currentQueue.filter((a) => hasAppointmentReachedStage(a, 'Surgery Scheduled')).length,
+    'Surgery Completed': currentQueue.filter((a) => hasAppointmentReachedStage(a, 'Surgery Completed')).length,
+    Cancelled: currentQueue.filter((a) => a.status === 'Cancelled' || a.status === 'Surgery Cancelled').length,
   };
 }
 
@@ -1413,6 +1428,26 @@ export function filterHospitalQueue(
   return currentQueue.filter((apt) => {
     if (cardFilter === 'today') {
       if (apt.appointmentDate !== todayDate) return false;
+    } else if (cardFilter === 'Scheduled') {
+      if (apt.status === 'Cancelled' || apt.status === 'Surgery Cancelled' || apt.status === 'Surgery Lost') return false;
+    } else if (cardFilter === 'Arrived') {
+      if (!hasAppointmentReachedArrived(apt)) return false;
+    } else if (cardFilter === 'No Show') {
+      if (getActualAppointmentStatus(apt) !== 'No Show' && apt.status !== 'No Show') return false;
+    } else if (cardFilter === 'Medication Done') {
+      if (!hasAppointmentReachedStage(apt, 'Medication Done')) return false;
+    } else if (cardFilter === 'Follow Up') {
+      if (apt.status !== 'Follow Up') return false;
+    } else if (cardFilter === 'Surgery Recommended') {
+      if (!hasAppointmentReachedStage(apt, 'Surgery Recommended')) return false;
+    } else if (cardFilter === 'Package Proposal') {
+      if (!hasAppointmentReachedStage(apt, 'Package Proposal')) return false;
+    } else if (cardFilter === 'Surgery Scheduled') {
+      if (!hasAppointmentReachedStage(apt, 'Surgery Scheduled')) return false;
+    } else if (cardFilter === 'Surgery Completed') {
+      if (!hasAppointmentReachedStage(apt, 'Surgery Completed')) return false;
+    } else if (cardFilter === 'Cancelled') {
+      if (apt.status !== 'Cancelled' && apt.status !== 'Surgery Cancelled') return false;
     } else if (cardFilter === 'all') {
       if (apt.status === 'Cancelled') return false;
     } else {
@@ -5061,6 +5096,73 @@ export function computeSourceReportSummary(appointments: Appointment[]): SourceR
     completedSurgeriesOffline,
     completedSurgeriesOnline,
   };
+}
+
+export interface SourceWiseReportRow {
+  sourceName: string;
+  category: 'offline' | 'online';
+  totalPatients: number;
+  arrivedCount: number;
+  surgeryRecommendedCount: number;
+  surgeryCompletedCount: number;
+  appointments: Appointment[];
+}
+
+export function computeSourceWiseReportRows(appointments: Appointment[]): SourceWiseReportRow[] {
+  const sourceMap = new Map<string, { category: 'offline' | 'online'; apts: Appointment[] }>();
+  const defaultSources = [
+    'Self / Old Patient / Relative',
+    'Hospital Billboards',
+    'Doctor Recommended',
+    'Others',
+    'Friend + Online',
+    'Google / YouTube / Website',
+    'FB / Insta / WhatsApp',
+  ];
+
+  for (const s of defaultSources) {
+    const cls = classifyAppointmentSource({ bookingSource: s } as Appointment);
+    sourceMap.set(s, { category: cls.category, apts: [] });
+  }
+
+  for (const apt of appointments) {
+    const src = resolveRecordSource(apt, null, appointments);
+    const cls = classifyAppointmentSource(apt);
+    let entry = sourceMap.get(src);
+    if (!entry) {
+      entry = { category: cls.category, apts: [] };
+      sourceMap.set(src, entry);
+    }
+    entry.apts.push(apt);
+  }
+
+  const rows: SourceWiseReportRow[] = [];
+  for (const [sourceName, entry] of sourceMap.entries()) {
+    const groupApts = deduplicateAppointmentsById(entry.apts);
+    let arrivedCount = 0;
+    let surgeryRecommendedCount = 0;
+    let surgeryCompletedCount = 0;
+
+    for (const apt of groupApts) {
+      if (hasAppointmentReachedArrived(apt)) arrivedCount += 1;
+      if (hasAppointmentReachedStage(apt, 'Surgery Recommended')) surgeryRecommendedCount += 1;
+      if (hasAppointmentReachedStage(apt, 'Surgery Completed')) surgeryCompletedCount += 1;
+    }
+
+    if (groupApts.length > 0 || defaultSources.includes(sourceName)) {
+      rows.push({
+        sourceName,
+        category: entry.category,
+        totalPatients: groupApts.length,
+        arrivedCount,
+        surgeryRecommendedCount,
+        surgeryCompletedCount,
+        appointments: groupApts,
+      });
+    }
+  }
+
+  return rows.sort((a, b) => b.totalPatients - a.totalPatients || a.sourceName.localeCompare(b.sourceName));
 }
 
 export interface DashboardSummaryCardsData {
