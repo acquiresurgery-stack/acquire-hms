@@ -13752,7 +13752,11 @@ app.get('/api/reports', requireAuth, requireRoles(['admin', 'hospital_admin']), 
   const start = typeof startDate === 'string' ? startDate.trim() : '';
   const end = typeof endDate === 'string' ? endDate.trim() : '';
 
-  let apts: any[] = await loadMergedAppointments(req.headers);
+  const [allAppointments, allNotes] = await Promise.all([
+    loadMergedAppointments(req.headers),
+    loadMergedPatientNotes(req.headers),
+  ]);
+  let apts: any[] = allAppointments;
   if (effectiveHospitalId) {
     apts = apts.filter((a) => a.hospitalId === effectiveHospitalId);
   }
@@ -13762,7 +13766,43 @@ app.get('/api/reports', requireAuth, requireRoles(['admin', 'hospital_admin']), 
   if (end) {
     apts = apts.filter((a) => String(a.appointmentDate || '') <= end);
   }
-  res.json(apts);
+
+  const latestNoteByAptId = new Map<string, string>();
+  const latestNoteByPatientId = new Map<string, string>();
+  const latestNoteByMobile = new Map<string, string>();
+  const recordLatestTs = (map: Map<string, string>, key: string, ts: string) => {
+    const cleanKey = key.trim().toLowerCase();
+    if (!cleanKey || !ts) return;
+    const prev = map.get(cleanKey) || '';
+    if (!prev || ts > prev) {
+      map.set(cleanKey, ts);
+    }
+  };
+  for (const n of allNotes || []) {
+    const ts = String(n?.createdAt || '').trim();
+    if (!ts) continue;
+    if (n.appointmentId) recordLatestTs(latestNoteByAptId, String(n.appointmentId), ts);
+    if (n.patientId) recordLatestTs(latestNoteByPatientId, String(n.patientId), ts);
+    if (n.caseNumber) recordLatestTs(latestNoteByPatientId, String(n.caseNumber), ts);
+    if (n.patientMobile) recordLatestTs(latestNoteByMobile, String(n.patientMobile), ts);
+  }
+
+  const enrichedApts = apts.map((apt) => {
+    const aptNoteTs =
+      latestNoteByAptId.get(String(apt.id || '').trim().toLowerCase()) ||
+      latestNoteByPatientId.get(String(apt.patientId || '').trim().toLowerCase()) ||
+      latestNoteByMobile.get(String(apt.patientMobile || '').trim().toLowerCase()) ||
+      '';
+    if (!aptNoteTs) return apt;
+    const existingLatest = String(apt.latestNoteAt || '').trim();
+    if (existingLatest && existingLatest >= aptNoteTs) return apt;
+    return {
+      ...apt,
+      latestNoteAt: aptNoteTs,
+    };
+  });
+
+  res.json(enrichedApts);
 });
 
 // Start standalone HTTP server outside Vercel serverless runtime

@@ -59,6 +59,7 @@ interface HospitalOverviewReportProps {
   onOpenBooking?: () => void;
   onViewAppointmentDetails?: (apt: Appointment) => void;
   onAddPatientNote?: (apt: Appointment) => void;
+  onFilteredAppointmentsChange?: (filtered: Appointment[], dateRangeLabel?: string) => void;
 }
 
 export const HospitalOverviewReport: React.FC<HospitalOverviewReportProps> = ({
@@ -76,6 +77,7 @@ export const HospitalOverviewReport: React.FC<HospitalOverviewReportProps> = ({
   onOpenBooking,
   onViewAppointmentDetails,
   onAddPatientNote,
+  onFilteredAppointmentsChange,
 }) => {
   const [overviewStartDate, setOverviewStartDate] = useState('');
   const [overviewEndDate, setOverviewEndDate] = useState('');
@@ -250,6 +252,10 @@ export const HospitalOverviewReport: React.FC<HospitalOverviewReportProps> = ({
         ? `From ${overviewStartDate}`
         : `Until ${overviewEndDate}`
     : undefined;
+
+  useEffect(() => {
+    onFilteredAppointmentsChange?.(overviewAppointments, activeDateRangeLabel);
+  }, [onFilteredAppointmentsChange, overviewAppointments, activeDateRangeLabel]);
 
   const handleToggleOverviewFilter = () => {
     if (!overviewFilterOpen) {

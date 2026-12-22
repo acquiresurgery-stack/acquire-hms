@@ -92,8 +92,8 @@ export const HospitalReportSelectorModal: React.FC<HospitalReportSelectorModalPr
                 Select Hospital for Reports
               </h2>
               <p className="text-xs text-slate-600 mt-1">
-                Choose any registered hospital to open its Dashboard Overview, Source-Wise Report,
-                and Revenue Analytics.
+                Choose any registered hospital to open its Hospital Overview, Revenue,
+                Source-Wise, and Treatment-Wise reports.
               </p>
             </div>
           </div>

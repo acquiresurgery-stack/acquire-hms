@@ -2,8 +2,10 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeftRight,
   Building2,
+  Download,
   MapPin,
   Phone,
+  Printer,
   RefreshCw,
 } from 'lucide-react';
 import type {
@@ -16,8 +18,8 @@ import type {
 } from '../types/hms';
 import { apiFetch } from '../utils/api';
 import { HospitalOverviewReport } from '../components/HospitalOverviewReport';
+import { SearchableSelect } from '../components/SearchableSelect';
 import { HospitalReportSelectorModal } from '../components/modals/HospitalReportSelectorModal';
-import { ReportsView } from './ReportsView';
 
 interface MasterAdminReportsViewProps {
   currentUser: UserAccount;
@@ -56,6 +58,11 @@ export const MasterAdminReportsView: React.FC<MasterAdminReportsViewProps> = ({
   } | null>(null);
   const [fetchingReport, setFetchingReport] = useState<boolean>(false);
   const [fetchError, setFetchError] = useState<string>('');
+  const [filteredOverviewState, setFilteredOverviewState] = useState<{
+    hospitalId: string;
+    records: Appointment[];
+    dateRangeLabel?: string;
+  } | null>(null);
   const requestSeqRef = useRef(0);
   const prevTriggerKeyRef = useRef(selectorTriggerKey);
 
@@ -73,6 +80,18 @@ export const MasterAdminReportsView: React.FC<MasterAdminReportsViewProps> = ({
         ? hospitals.find((h) => h.id === selectedHospitalId) || null
         : null,
     [hospitals, selectedHospitalId]
+  );
+
+  const hospitalOptions = useMemo(
+    () =>
+      [...hospitals]
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .map((h) => ({
+          value: h.id,
+          label: h.name,
+          sublabel: [h.code, h.address].filter(Boolean).join(' · '),
+        })),
+    [hospitals]
   );
 
   const fetchHospitalReportRecords = useCallback(async (hospitalId: string, silent = false) => {
@@ -151,8 +170,21 @@ export const MasterAdminReportsView: React.FC<MasterAdminReportsViewProps> = ({
     setSelectedHospitalId(hospitalId);
     setSelectorOpen(false);
     setLiveAppointmentsByHospital(null);
+    setFilteredOverviewState(null);
     void fetchHospitalReportRecords(hospitalId);
   };
+
+  const handleFilteredAppointmentsChange = useCallback(
+    (filtered: Appointment[], dateRangeLabel?: string) => {
+      if (!selectedHospitalId) return;
+      setFilteredOverviewState({
+        hospitalId: selectedHospitalId,
+        records: filtered.filter((a) => a.hospitalId === selectedHospitalId),
+        dateRangeLabel,
+      });
+    },
+    [selectedHospitalId]
+  );
 
   const handleRefreshHospitalReport = useCallback(async () => {
     if (!selectedHospitalId) return;
@@ -196,6 +228,19 @@ export const MasterAdminReportsView: React.FC<MasterAdminReportsViewProps> = ({
     );
   }, [patients, scopedAppointments, selectedHospital]);
 
+  const exportRecords = useMemo(() => {
+    if (!selectedHospital) return [];
+    if (filteredOverviewState && filteredOverviewState.hospitalId === selectedHospital.id) {
+      return filteredOverviewState.records;
+    }
+    return scopedAppointments;
+  }, [selectedHospital, filteredOverviewState, scopedAppointments]);
+
+  const activeDateRangeLabel =
+    selectedHospital && filteredOverviewState?.hospitalId === selectedHospital.id
+      ? filteredOverviewState.dateRangeLabel
+      : undefined;
+
   return (
     <div className="space-y-5">
       {!selectedHospital ? (
@@ -211,8 +256,8 @@ export const MasterAdminReportsView: React.FC<MasterAdminReportsViewProps> = ({
               Select a Hospital to View Reports
             </h2>
             <p className="text-xs sm:text-sm text-slate-600 max-w-md mx-auto">
-              Choose a registered hospital from the popup to open its complete Dashboard Overview,
-              source breakdown, online/offline revenue, and analytics reports.
+              Choose a registered hospital to open its Hospital Overview, Revenue, Source-Wise,
+              and Treatment-Wise reports.
             </p>
           </div>
           <div>
@@ -230,7 +275,7 @@ export const MasterAdminReportsView: React.FC<MasterAdminReportsViewProps> = ({
       ) : (
         <div className="space-y-5" data-testid="master-admin-hospital-report-content">
           {/* Selected Hospital Header & Switch Bar */}
-          <div className="bg-white border border-slate-200/90 rounded-xl shadow-[0_1px_3px_rgba(15,23,42,0.04)] p-4 sm:px-6 sm:py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="bg-white border border-slate-200/90 rounded-xl shadow-[0_1px_3px_rgba(15,23,42,0.04)] p-4 sm:px-6 sm:py-4 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
             <div className="flex items-start sm:items-center gap-3.5 min-w-0">
               <div className="w-11 h-11 rounded-xl bg-blue-50 border border-blue-200/80 text-blue-600 flex items-center justify-center shrink-0">
                 <Building2 className="w-5 h-5" />
@@ -274,14 +319,35 @@ export const MasterAdminReportsView: React.FC<MasterAdminReportsViewProps> = ({
                     </span>
                   )}
                   <span className="font-medium text-slate-700 tabular-nums">
-                    {scopedAppointments.length}{' '}
-                    {scopedAppointments.length === 1 ? 'record' : 'records'}
+                    {exportRecords.length}{' '}
+                    {exportRecords.length === 1 ? 'record' : 'records'}
                   </span>
+                  {activeDateRangeLabel && (
+                    <span className="font-medium text-blue-700 tabular-nums">
+                      ({activeDateRangeLabel})
+                    </span>
+                  )}
                 </div>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <div className="no-print flex flex-wrap items-center gap-2.5 shrink-0">
+              <div className="w-full sm:w-56">
+                <SearchableSelect
+                  searchable={true}
+                  ariaLabel="Switch Hospital"
+                  placeholder="Select hospital..."
+                  searchPlaceholder="Search hospital..."
+                  options={hospitalOptions}
+                  value={selectedHospital.id}
+                  onChange={(nextId) => {
+                    if (nextId && nextId !== selectedHospital.id) {
+                      handleConfirmHospital(nextId);
+                    }
+                  }}
+                />
+              </div>
+
               <button
                 type="button"
                 onClick={() => void handleRefreshHospitalReport()}
@@ -296,9 +362,31 @@ export const MasterAdminReportsView: React.FC<MasterAdminReportsViewProps> = ({
 
               <button
                 type="button"
+                onClick={() => onExportCSV(exportRecords)}
+                disabled={fetchingReport || exportRecords.length === 0}
+                data-testid="master-admin-export-csv-button"
+                className="h-10 px-3.5 rounded-lg text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Export CSV</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => window.print()}
+                disabled={fetchingReport}
+                data-testid="master-admin-print-pdf-button"
+                className="h-10 px-3.5 rounded-lg text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>Print / PDF</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setSelectorOpen(true)}
                 data-testid="change-hospital-reports-button"
-                className="h-10 px-4 rounded-lg text-xs sm:text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 inline-flex items-center gap-2 shadow-xs transition-colors cursor-pointer whitespace-nowrap"
+                className="h-10 px-3.5 rounded-lg text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 inline-flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer whitespace-nowrap"
               >
                 <ArrowLeftRight className="w-3.5 h-3.5" />
                 <span>Change Hospital</span>
@@ -312,7 +400,7 @@ export const MasterAdminReportsView: React.FC<MasterAdminReportsViewProps> = ({
             </div>
           )}
 
-          {/* Selected Hospital Dashboard Overview Report */}
+          {/* Selected Hospital Dashboard Overview Report — Exact parity with Hospital Admin */}
           <HospitalOverviewReport
             key={`overview-${selectedHospital.id}`}
             hospital={selectedHospital}
@@ -326,23 +414,7 @@ export const MasterAdminReportsView: React.FC<MasterAdminReportsViewProps> = ({
             showBanner={false}
             onViewAppointmentDetails={onViewAppointmentDetails}
             onAddPatientNote={onAddPatientNote}
-          />
-
-          {/* Selected Hospital Total Revenue, Workflow Stage Reports & Volume Breakdown */}
-          <ReportsView
-            key={`analytics-${selectedHospital.id}`}
-            appointments={scopedAppointments}
-            hospitals={hospitals}
-            departments={departments}
-            doctors={hospitalDoctors}
-            patients={hospitalPatients}
-            isAdmin={false}
-            scopedHospitalId={selectedHospital.id}
-            currentUserRole={currentUser.role}
-            onExportCSV={onExportCSV}
-            onRefreshData={handleRefreshHospitalReport}
-            onViewDetails={onViewAppointmentDetails}
-            onAddPatientNote={onAddPatientNote}
+            onFilteredAppointmentsChange={handleFilteredAppointmentsChange}
           />
         </div>
       )}
