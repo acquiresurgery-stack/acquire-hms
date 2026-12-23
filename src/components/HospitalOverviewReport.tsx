@@ -28,10 +28,12 @@ import {
   computeSourceWiseReportRows,
   computeTreatmentReportSummary,
   filterAppointmentsByDateRange,
+  filterExactStatusQueue,
   filterHospitalQueue,
   formatCurrency,
   getHospitalCardCounts,
   getLocalIsoDate,
+  isExactStatusMetricKey,
   type HospitalQueueCardFilter,
   type TreatmentMetricFilter,
 } from '../utils/hmsLogic';
@@ -54,6 +56,7 @@ interface HospitalOverviewReportProps {
   allAppointmentsContext?: Appointment[];
   currentUserRole: UserRole;
   showBanner?: boolean;
+  exactStatusMetrics?: boolean;
   onViewAppointments?: () => void;
   onChangeTab?: (tab: HospitalTab) => void;
   onOpenBooking?: () => void;
@@ -72,6 +75,7 @@ export const HospitalOverviewReport: React.FC<HospitalOverviewReportProps> = ({
   allAppointmentsContext,
   currentUserRole,
   showBanner = true,
+  exactStatusMetrics = false,
   onViewAppointments,
   onChangeTab,
   onOpenBooking,
@@ -159,14 +163,31 @@ export const HospitalOverviewReport: React.FC<HospitalOverviewReportProps> = ({
     [hospitalAppointments, overviewStartDate, overviewEndDate]
   );
 
+  const getCardRecords = useMemo(() => {
+    return (key: HospitalQueueCardFilter): Appointment[] => {
+      if (key === 'today') {
+        return overviewAppointments.filter((a) => a.appointmentDate === todayDate);
+      }
+      if (exactStatusMetrics && isExactStatusMetricKey(key)) {
+        return filterExactStatusQueue(overviewAppointments, key);
+      }
+      return filterHospitalQueue(overviewAppointments, key, todayDate);
+    };
+  }, [exactStatusMetrics, overviewAppointments, todayDate]);
+
   const cardCounts = useMemo(
     () => getHospitalCardCounts(overviewAppointments, todayDate),
     [overviewAppointments, todayDate]
   );
 
+  const exactCardValue = (key: HospitalQueueCardFilter, fallback: number) =>
+    exactStatusMetrics && isExactStatusMetricKey(key) ? getCardRecords(key).length : fallback;
+
   const kpiCards: Array<{
     key: HospitalQueueCardFilter;
     label: string;
+    modalTitle?: string;
+    statusHeading?: string;
     description: string;
     value: number;
     icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
@@ -199,40 +220,60 @@ export const HospitalOverviewReport: React.FC<HospitalOverviewReportProps> = ({
     {
       key: 'Medication Done',
       label: 'Total Medication',
-      description: 'Patients marked as Medication Done',
-      value: cardCounts['Medication Done'],
+      modalTitle: exactStatusMetrics ? 'Total Medication — Medication Done' : undefined,
+      statusHeading: exactStatusMetrics ? 'Medication Done' : undefined,
+      description: exactStatusMetrics
+        ? 'Showing only patients currently in Medication Done status'
+        : 'Patients marked as Medication Done',
+      value: exactCardValue('Medication Done', cardCounts['Medication Done']),
       icon: ClipboardCheck,
       theme: 'teal',
     },
     {
       key: 'Surgery Recommended',
       label: 'Total Surgery Recommended',
-      description: 'Surgery recommended including subsequent stages',
-      value: cardCounts['Surgery Recommended'],
+      modalTitle: exactStatusMetrics ? 'Total Surgery Recommended' : undefined,
+      statusHeading: exactStatusMetrics ? 'Surgery Recommended' : undefined,
+      description: exactStatusMetrics
+        ? 'Showing only patients currently in Surgery Recommended status'
+        : 'Surgery recommended including subsequent stages',
+      value: exactCardValue('Surgery Recommended', cardCounts['Surgery Recommended']),
       icon: Stethoscope,
       theme: 'orange',
     },
     {
       key: 'Package Proposal',
       label: 'Total Package Proposal',
-      description: 'Package proposal including subsequent stages',
-      value: cardCounts['Package Proposal'],
+      modalTitle: exactStatusMetrics ? 'Total Package Proposal — Package Done' : undefined,
+      statusHeading: exactStatusMetrics ? 'Package Done / Package Proposal' : undefined,
+      description: exactStatusMetrics
+        ? 'Showing only patients currently in Package Proposal / Package Done status'
+        : 'Package proposal including subsequent stages',
+      value: exactCardValue('Package Proposal', cardCounts['Package Proposal']),
       icon: RefreshCw,
       theme: 'indigo',
     },
     {
       key: 'Surgery Scheduled',
       label: 'Total Surgery Scheduled',
-      description: 'Confirmed operative theater cases',
-      value: cardCounts['Surgery Scheduled'],
+      modalTitle: exactStatusMetrics ? 'Total Surgery Scheduled' : undefined,
+      statusHeading: exactStatusMetrics ? 'Surgery Scheduled' : undefined,
+      description: exactStatusMetrics
+        ? 'Showing only patients currently in Surgery Scheduled status'
+        : 'Confirmed operative theater cases',
+      value: exactCardValue('Surgery Scheduled', cardCounts['Surgery Scheduled']),
       icon: Scissors,
       theme: 'cyan',
     },
     {
       key: 'Surgery Completed',
       label: 'Total Surgery',
-      description: 'Surgery completed cases',
-      value: cardCounts['Surgery Completed'],
+      modalTitle: exactStatusMetrics ? 'Total Surgery Completed' : undefined,
+      statusHeading: exactStatusMetrics ? 'Surgery Completed' : undefined,
+      description: exactStatusMetrics
+        ? 'Showing only patients currently in Surgery Completed status'
+        : 'Surgery completed cases',
+      value: exactCardValue('Surgery Completed', cardCounts['Surgery Completed']),
       icon: ShieldCheck,
       theme: 'emerald',
     },
@@ -289,7 +330,7 @@ export const HospitalOverviewReport: React.FC<HospitalOverviewReportProps> = ({
     : null;
 
   const selectedCardRecords = selectedOverviewCard
-    ? filterHospitalQueue(overviewAppointments, selectedOverviewCard, todayDate)
+    ? getCardRecords(selectedOverviewCard)
     : [];
 
   const summaryCards = useMemo(
@@ -443,10 +484,7 @@ export const HospitalOverviewReport: React.FC<HospitalOverviewReportProps> = ({
 
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
           {kpiCards.map((card) => {
-            const cardRecords =
-              card.key === 'today'
-                ? overviewAppointments.filter((a) => a.appointmentDate === todayDate)
-                : filterHospitalQueue(overviewAppointments, card.key, todayDate);
+            const cardRecords = getCardRecords(card.key);
             const onlineCount = cardRecords.filter(
               (a) => classifyAppointmentSource(a).category === 'online'
             ).length;
@@ -706,9 +744,10 @@ export const HospitalOverviewReport: React.FC<HospitalOverviewReportProps> = ({
 
         <OverviewCardModal
           open={selectedOverviewCard !== null}
-          cardTitle={selectedCardMeta?.label || 'Overview Records'}
-        cardDescription={selectedCardMeta?.description}
-        records={selectedCardRecords}
+          cardTitle={selectedCardMeta?.modalTitle || selectedCardMeta?.label || 'Overview Records'}
+          cardDescription={selectedCardMeta?.description}
+          statusHeading={selectedCardMeta?.statusHeading}
+          records={selectedCardRecords}
         allAppointments={resolvedAllAppointments}
         patients={patients}
         hospitals={hospitals}

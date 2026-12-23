@@ -44,6 +44,7 @@ interface OverviewCardModalProps {
   mode?: 'appointments' | 'hospitals';
   cardTitle: string;
   cardDescription?: string;
+  statusHeading?: string;
   records: Appointment[];
   allAppointments: Appointment[];
   patients: Patient[];
@@ -63,6 +64,7 @@ export const OverviewCardModal: React.FC<OverviewCardModalProps> = ({
   mode = 'appointments',
   cardTitle,
   cardDescription,
+  statusHeading,
   records,
   allAppointments,
   patients,
@@ -122,7 +124,7 @@ export const OverviewCardModal: React.FC<OverviewCardModalProps> = ({
     setDraftDate('');
     setDraftHospStatus('All');
     setCurrentPage(1);
-  }, [open, cardTitle, mode]);
+  }, [open, cardTitle, statusHeading, mode]);
 
   useEffect(() => {
     if (!open) return;
@@ -403,7 +405,7 @@ export const OverviewCardModal: React.FC<OverviewCardModalProps> = ({
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mt-1 text-xs text-slate-500">
                 <span className="inline-flex items-center gap-1 font-semibold text-blue-700">
                   <Lock className="w-3 h-3 shrink-0" />
-                  <span>Card Filter: {cardTitle}</span>
+                  <span>{statusHeading ? `Status: ${statusHeading}` : `Card Filter: ${cardTitle}`}</span>
                 </span>
                 <span aria-hidden="true">·</span>
                 <span className="tabular-nums font-medium text-slate-700">

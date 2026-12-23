@@ -1400,6 +1400,55 @@ export function getHospitalCardCounts(
   };
 }
 
+export const EXACT_STATUS_METRIC_KEYS: ReadonlySet<HospitalQueueCardFilter> = new Set([
+  'Medication Done',
+  'Surgery Recommended',
+  'Package Proposal',
+  'Surgery Scheduled',
+  'Surgery Completed',
+]);
+
+export function isExactStatusMetricKey(cardFilter: HospitalQueueCardFilter): boolean {
+  return EXACT_STATUS_METRIC_KEYS.has(cardFilter);
+}
+
+export function matchesExactCurrentStatus(
+  apt: Appointment,
+  targetFilter: HospitalQueueCardFilter
+): boolean {
+  if (!apt) return false;
+  const rawLower = String(apt.status || '').trim().toLowerCase();
+  const actualLower = String(getActualAppointmentStatus(apt) || '').trim().toLowerCase();
+
+  switch (targetFilter) {
+    case 'Medication Done':
+      return rawLower === 'medication done' || actualLower === 'medication done';
+    case 'Surgery Recommended':
+      return rawLower === 'surgery recommended' || actualLower === 'surgery recommended';
+    case 'Package Proposal':
+      return (
+        rawLower === 'package proposal' ||
+        rawLower === 'package done' ||
+        actualLower === 'package proposal' ||
+        actualLower === 'package done'
+      );
+    case 'Surgery Scheduled':
+      return rawLower === 'surgery scheduled' || actualLower === 'surgery scheduled';
+    case 'Surgery Completed':
+      return rawLower === 'surgery completed' || actualLower === 'surgery completed';
+    default:
+      return false;
+  }
+}
+
+export function filterExactStatusQueue(
+  hospitalAppointments: Appointment[],
+  targetFilter: HospitalQueueCardFilter
+): Appointment[] {
+  const currentQueue = deduplicateActivePatientQueue(hospitalAppointments);
+  return currentQueue.filter((apt) => matchesExactCurrentStatus(apt, targetFilter));
+}
+
 export function filterHospitalQueue(
   hospitalAppointments: Appointment[],
   cardFilter: HospitalQueueCardFilter,

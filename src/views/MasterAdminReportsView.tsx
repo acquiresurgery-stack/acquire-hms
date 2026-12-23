@@ -412,6 +412,7 @@ export const MasterAdminReportsView: React.FC<MasterAdminReportsViewProps> = ({
             allAppointmentsContext={scopedAppointments}
             currentUserRole={currentUser.role}
             showBanner={false}
+            exactStatusMetrics={true}
             onViewAppointmentDetails={onViewAppointmentDetails}
             onAddPatientNote={onAddPatientNote}
             onFilteredAppointmentsChange={handleFilteredAppointmentsChange}
