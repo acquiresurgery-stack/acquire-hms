@@ -1353,6 +1353,7 @@ export type HospitalQueueCardFilter =
   | 'Package Proposal'
   | 'Surgery Scheduled'
   | 'Surgery Completed'
+  | 'Surgery Cancelled'
   | 'Surgery Lost'
   | 'Cancelled';
 
@@ -1368,6 +1369,7 @@ export const HOSPITAL_CARD_FILTER_LABELS: Record<HospitalQueueCardFilter, string
   'Package Proposal': 'Total Package Proposal',
   'Surgery Scheduled': 'Total Surgery Scheduled',
   'Surgery Completed': 'Total Surgery',
+  'Surgery Cancelled': 'Surgery Cancelled',
   'Surgery Lost': 'Total Surgery Lost',
   Cancelled: 'Cancelled Appointments',
 };
@@ -1383,6 +1385,7 @@ export interface HospitalCardCounts {
   'Package Proposal': number;
   'Surgery Scheduled': number;
   'Surgery Completed': number;
+  'Surgery Cancelled': number;
   'Surgery Lost': number;
   Cancelled: number;
 }
@@ -1406,6 +1409,7 @@ export function getHospitalCardCounts(
     'Package Proposal': currentQueue.filter((a) => hasAppointmentReachedStage(a, 'Package Proposal')).length,
     'Surgery Scheduled': currentQueue.filter((a) => hasAppointmentReachedStage(a, 'Surgery Scheduled')).length,
     'Surgery Completed': currentQueue.filter((a) => hasAppointmentReachedStage(a, 'Surgery Completed')).length,
+    'Surgery Cancelled': currentQueue.filter((a) => matchesExactCurrentStatus(a, 'Surgery Cancelled')).length,
     'Surgery Lost': currentQueue.filter((a) => matchesExactCurrentStatus(a, 'Surgery Lost')).length,
     Cancelled: currentQueue.filter((a) => a.status === 'Cancelled' || a.status === 'Surgery Cancelled').length,
   };
@@ -1417,7 +1421,7 @@ export const EXACT_STATUS_METRIC_KEYS: ReadonlySet<HospitalQueueCardFilter> = ne
   'Package Proposal',
   'Surgery Scheduled',
   'Surgery Completed',
-  'Surgery Lost',
+  'Surgery Cancelled',
 ]);
 
 export function isExactStatusMetricKey(cardFilter: HospitalQueueCardFilter): boolean {
@@ -1448,6 +1452,8 @@ export function matchesExactCurrentStatus(
       return rawLower === 'surgery scheduled' || actualLower === 'surgery scheduled';
     case 'Surgery Completed':
       return rawLower === 'surgery completed' || actualLower === 'surgery completed';
+    case 'Surgery Cancelled':
+      return rawLower === 'surgery cancelled';
     case 'Surgery Lost':
       return rawLower === 'surgery lost' || actualLower === 'surgery lost';
     default:
@@ -1509,6 +1515,8 @@ export function filterHospitalQueue(
       if (!hasAppointmentReachedStage(apt, 'Surgery Scheduled')) return false;
     } else if (cardFilter === 'Surgery Completed') {
       if (!hasAppointmentReachedStage(apt, 'Surgery Completed')) return false;
+    } else if (cardFilter === 'Surgery Cancelled') {
+      if (!matchesExactCurrentStatus(apt, 'Surgery Cancelled')) return false;
     } else if (cardFilter === 'Surgery Lost') {
       if (!matchesExactCurrentStatus(apt, 'Surgery Lost')) return false;
     } else if (cardFilter === 'Cancelled') {

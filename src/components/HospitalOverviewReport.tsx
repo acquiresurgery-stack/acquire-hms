@@ -9,7 +9,6 @@ import {
   ShieldCheck,
   Stethoscope,
   UserCheck,
-  UserX,
   XCircle,
 } from 'lucide-react';
 import type {
@@ -283,13 +282,13 @@ export const HospitalOverviewReport: React.FC<HospitalOverviewReportProps> = ({
     ...(exactStatusMetrics
       ? [
           {
-            key: 'Surgery Lost' as HospitalQueueCardFilter,
-            label: 'Total Surgery Lost',
-            modalTitle: 'Total Surgery Lost',
-            statusHeading: 'Surgery Lost',
-            description: 'Showing only patients currently in Surgery Lost status',
-            value: exactCardValue('Surgery Lost', cardCounts['Surgery Lost']),
-            icon: UserX,
+            key: 'Surgery Cancelled' as HospitalQueueCardFilter,
+            label: 'Surgery Cancelled',
+            modalTitle: 'Surgery Cancelled',
+            statusHeading: 'Surgery Cancelled',
+            description: 'Showing only patients currently in Surgery Cancelled status',
+            value: exactCardValue('Surgery Cancelled', cardCounts['Surgery Cancelled']),
+            icon: XCircle,
             theme: 'red' as KpiTheme,
           },
         ]
