@@ -121,6 +121,7 @@ const DIRECTORY_STATUS_OPTIONS: string[] = [
   'Follow Up',
   'Surgery Completed',
   'Surgery Cancelled',
+  'Surgery Lost',
   'Not Arrived',
   'No Show',
 ];
@@ -409,7 +410,10 @@ export const SalesGlobalPatientDirectoryView: React.FC<SalesGlobalPatientDirecto
     const targetTreatment = treatmentFilter !== 'All' ? treatmentFilter.trim().toLowerCase() : '';
 
     const filtered = rows.filter((row) => {
-      if (hospitalFilter !== 'All' && row.hospitalId !== hospitalFilter) {
+      if (
+        hospitalFilter !== 'All' &&
+        String(row.hospitalId || '').trim() !== String(hospitalFilter).trim()
+      ) {
         return false;
       }
 
@@ -422,12 +426,19 @@ export const SalesGlobalPatientDirectoryView: React.FC<SalesGlobalPatientDirecto
       }
 
       if (statusesFilter.length > 0) {
+        const lower = String(row.currentStatus || '').trim().toLowerCase();
         const normalized =
-          row.currentStatus === 'Cancelled'
+          lower === 'cancelled' || lower === 'surgery cancelled'
             ? 'Surgery Cancelled'
-            : row.currentStatus === 'Follow-Up'
+            : lower === 'follow-up' || lower === 'follow up'
               ? 'Follow Up'
-              : row.currentStatus;
+              : lower === 'package done' || lower === 'package proposal'
+                ? 'Package Proposal'
+                : lower === 'surgery lost'
+                  ? 'Surgery Lost'
+                  : lower === 'no-show' || lower === 'no show'
+                    ? 'No Show'
+                    : row.currentStatus;
         if (!statusesFilter.includes(row.currentStatus) && !statusesFilter.includes(normalized)) {
           return false;
         }

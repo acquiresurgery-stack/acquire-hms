@@ -25,13 +25,20 @@ export function normalizeClinicalPatientStatus(status: string): string {
   if (ALLOWED_CLINICAL_STATUSES.has(clean)) {
     return clean;
   }
-  if (clean.toLowerCase() === 'no show' || clean.toLowerCase() === 'no-show') {
+  const lower = clean.toLowerCase();
+  if (lower === 'no show' || lower === 'no-show') {
     return 'No Show';
   }
-  if (clean === 'Follow-Up' || clean.toLowerCase() === 'follow-up') {
+  if (lower === 'follow-up' || lower === 'follow up') {
     return 'Follow Up';
   }
-  if (clean === 'Cancelled' || clean === 'Surgery Lost') {
+  if (lower === 'package done') {
+    return 'Package Proposal';
+  }
+  if (lower === 'surgery lost') {
+    return 'Surgery Lost';
+  }
+  if (lower === 'cancelled' || lower === 'surgery cancelled') {
     return 'Surgery Cancelled';
   }
   return 'Scheduled';
@@ -68,6 +75,10 @@ const STATUS_STYLE_MAP: Record<
   'Surgery Cancelled': {
     classes: 'bg-rose-50 text-rose-800 border-rose-200/90',
     Icon: XCircle,
+  },
+  'Surgery Lost': {
+    classes: 'bg-rose-50 text-rose-800 border-rose-200/90',
+    Icon: UserX,
   },
   'Surgery Completed': {
     classes: 'bg-emerald-50 text-emerald-800 border-emerald-200/90',

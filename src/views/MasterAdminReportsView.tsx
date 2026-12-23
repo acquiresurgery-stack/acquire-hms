@@ -111,11 +111,12 @@ export const MasterAdminReportsView: React.FC<MasterAdminReportsViewProps> = ({
       }
       const data = (await res.json()) as Appointment[];
       if (seq !== requestSeqRef.current) return;
+      const trimmedTargetHospitalId = String(hospitalId || '').trim();
       const strictlyScoped = Array.isArray(data)
-        ? data.filter((a) => a.hospitalId === hospitalId)
+        ? data.filter((a) => String(a.hospitalId || '').trim() === trimmedTargetHospitalId)
         : [];
       setLiveAppointmentsByHospital({
-        hospitalId,
+        hospitalId: trimmedTargetHospitalId,
         records: strictlyScoped,
       });
     } catch (err) {
@@ -134,8 +135,9 @@ export const MasterAdminReportsView: React.FC<MasterAdminReportsViewProps> = ({
 
   const selectedHospitalAppointmentsSignature = useMemo(() => {
     if (!selectedHospitalId) return '';
+    const targetId = String(selectedHospitalId).trim();
     return appointments
-      .filter((a) => a.hospitalId === selectedHospitalId)
+      .filter((a) => String(a.hospitalId || '').trim() === targetId)
       .map(
         (a) =>
           `${a.id}:${a.status}:${a.confirmationStatus || ''}:${a.appointmentDate}:${a.finalSurgeryAmount ?? ''}:${a.packageAmount ?? ''}:${a.leadStatus || ''}:${a.statusHistory?.length ?? 0}`
@@ -177,9 +179,10 @@ export const MasterAdminReportsView: React.FC<MasterAdminReportsViewProps> = ({
   const handleFilteredAppointmentsChange = useCallback(
     (filtered: Appointment[], dateRangeLabel?: string) => {
       if (!selectedHospitalId) return;
+      const targetId = String(selectedHospitalId).trim();
       setFilteredOverviewState({
-        hospitalId: selectedHospitalId,
-        records: filtered.filter((a) => a.hospitalId === selectedHospitalId),
+        hospitalId: targetId,
+        records: filtered.filter((a) => String(a.hospitalId || '').trim() === targetId),
         dateRangeLabel,
       });
     },
@@ -197,23 +200,28 @@ export const MasterAdminReportsView: React.FC<MasterAdminReportsViewProps> = ({
   // Strictly scope appointments, doctors, and patients to selectedHospital.id
   const scopedAppointments = useMemo(() => {
     if (!selectedHospital) return [];
+    const targetId = String(selectedHospital.id || '').trim();
     const base =
-      liveAppointmentsByHospital && liveAppointmentsByHospital.hospitalId === selectedHospital.id
+      liveAppointmentsByHospital &&
+      String(liveAppointmentsByHospital.hospitalId || '').trim() === targetId
         ? liveAppointmentsByHospital.records
         : appointments;
-    return base.filter((a) => a.hospitalId === selectedHospital.id);
+    return base.filter((a) => String(a.hospitalId || '').trim() === targetId);
   }, [selectedHospital, liveAppointmentsByHospital, appointments]);
 
   const hospitalDoctors = useMemo(
     () =>
       selectedHospital
-        ? doctors.filter((d) => d.hospitalId === selectedHospital.id)
+        ? doctors.filter(
+            (d) => String(d.hospitalId || '').trim() === String(selectedHospital.id || '').trim()
+          )
         : [],
     [doctors, selectedHospital]
   );
 
   const hospitalPatients = useMemo(() => {
     if (!selectedHospital) return [];
+    const targetId = String(selectedHospital.id || '').trim();
     const ids = new Set(scopedAppointments.map((a) => a.patientId));
     const mobiles = new Set(
       scopedAppointments
@@ -222,7 +230,7 @@ export const MasterAdminReportsView: React.FC<MasterAdminReportsViewProps> = ({
     );
     return patients.filter(
       (p) =>
-        p.hospitalId === selectedHospital.id ||
+        String(p.hospitalId || '').trim() === targetId ||
         ids.has(p.patientId) ||
         (p.mobile && mobiles.has(String(p.mobile).trim().toLowerCase()))
     );

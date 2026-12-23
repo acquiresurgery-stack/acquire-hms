@@ -45,11 +45,13 @@ import {
 import {
   filterAppointmentsByDateRange,
   formatCurrency,
+  getActualAppointmentStatus,
   getLeadStatus,
   getLocalIsoDate,
   getPatientAvatarClasses,
   getPatientInitials,
   getRegisteredPatientId,
+  normalizeIsoDateKey,
   paginateItems,
   resolveRecordSource,
   type BookingFormValues,
@@ -273,6 +275,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     [appointments, overviewStartDate, overviewEndDate]
   );
 
+  const getOverviewCardRecords = (key: AdminOverviewCardKey): Appointment[] => {
+    switch (key) {
+      case 'hospitals':
+      case 'total_appointments':
+        return overviewAppointments;
+      case 'today':
+        return overviewAppointments.filter(
+          (a) => normalizeIsoDateKey(a.appointmentDate) === todayDate
+        );
+      case 'Scheduled':
+      case 'Arrived':
+      case 'Package Proposal':
+      case 'Surgery Scheduled':
+      case 'Follow Up':
+        return overviewAppointments.filter(
+          (a) => getActualAppointmentStatus(a) === key
+        );
+      default:
+        return [];
+    }
+  };
+
   const kpiCards: Array<{
     key: AdminOverviewCardKey;
     label: string;
@@ -285,7 +309,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       key: 'hospitals',
       label: 'Total Hospitals',
       description: 'Active network facilities',
-      value: stats.totalHospitals ?? hospitals.length,
+      value: hospitals.length || stats.totalHospitals || 0,
       icon: Building2,
       theme: 'teal',
     },
@@ -293,9 +317,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       key: 'total_appointments',
       label: 'Total Appointments',
       description: 'All scheduled & completed visits',
-      value: hasOverviewDateFilter
-        ? overviewAppointments.length
-        : (stats.totalAppointments ?? overviewAppointments.length),
+      value: overviewAppointments.length,
       icon: Calendar,
       theme: 'blue',
     },
@@ -303,10 +325,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       key: 'today',
       label: "Today's Appointments",
       description: 'Appointments scheduled for today',
-      value: hasOverviewDateFilter
-        ? overviewAppointments.filter((a) => a.appointmentDate === todayDate).length
-        : (stats.todaysAppointments ??
-          overviewAppointments.filter((a) => a.appointmentDate === todayDate).length),
+      value: getOverviewCardRecords('today').length,
       icon: Clock,
       theme: 'cyan',
     },
@@ -314,10 +333,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       key: 'Scheduled',
       label: 'Scheduled / Pending',
       description: 'Awaiting arrival at hospital',
-      value: hasOverviewDateFilter
-        ? overviewAppointments.filter((a) => a.status === 'Scheduled').length
-        : (stats.scheduled ??
-          overviewAppointments.filter((a) => a.status === 'Scheduled').length),
+      value: getOverviewCardRecords('Scheduled').length,
       icon: AlertCircle,
       theme: 'purple',
     },
@@ -325,10 +341,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       key: 'Arrived',
       label: 'Arrived Patients',
       description: 'Checked in for consultation',
-      value: hasOverviewDateFilter
-        ? overviewAppointments.filter((a) => a.status === 'Arrived').length
-        : (stats.arrived ??
-          overviewAppointments.filter((a) => a.status === 'Arrived').length),
+      value: getOverviewCardRecords('Arrived').length,
       icon: Users,
       theme: 'green',
     },
@@ -336,10 +349,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       key: 'Package Proposal',
       label: 'Package Proposal',
       description: 'Surgical package quotes shared',
-      value: hasOverviewDateFilter
-        ? overviewAppointments.filter((a) => a.status === 'Package Proposal').length
-        : (stats.packageProposal ??
-          overviewAppointments.filter((a) => a.status === 'Package Proposal').length),
+      value: getOverviewCardRecords('Package Proposal').length,
       icon: Stethoscope,
       theme: 'purple',
     },
@@ -347,10 +357,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       key: 'Surgery Scheduled',
       label: 'Surgery Scheduled',
       description: 'Confirmed operative cases',
-      value: hasOverviewDateFilter
-        ? overviewAppointments.filter((a) => a.status === 'Surgery Scheduled').length
-        : (stats.surgeryScheduled ??
-          overviewAppointments.filter((a) => a.status === 'Surgery Scheduled').length),
+      value: getOverviewCardRecords('Surgery Scheduled').length,
       icon: CalendarCheck,
       theme: 'indigo',
     },
@@ -358,10 +365,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       key: 'Follow Up',
       label: 'Follow-up Visits',
       description: 'Scheduled post-visit reviews',
-      value: hasOverviewDateFilter
-        ? overviewAppointments.filter((a) => a.status === 'Follow Up').length
-        : (stats.followUp ??
-          overviewAppointments.filter((a) => a.status === 'Follow Up').length),
+      value: getOverviewCardRecords('Follow Up').length,
       icon: RefreshCw,
       theme: 'orange',
     },
@@ -431,23 +435,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       ? kpiCards.find((card) => card.key === selectedOverviewCard) || null
       : null;
 
-    const selectedCardRecords: Appointment[] = (() => {
-      switch (selectedOverviewCard) {
-        case 'hospitals':
-        case 'total_appointments':
-          return overviewAppointments;
-        case 'today':
-          return overviewAppointments.filter((a) => a.appointmentDate === todayDate);
-        case 'Scheduled':
-        case 'Arrived':
-        case 'Package Proposal':
-        case 'Surgery Scheduled':
-        case 'Follow Up':
-          return overviewAppointments.filter((a) => a.status === selectedOverviewCard);
-        default:
-          return [];
-      }
-    })();
+    const selectedCardRecords: Appointment[] = selectedOverviewCard
+      ? getOverviewCardRecords(selectedOverviewCard)
+      : [];
 
     return (
       <div className="space-y-6">

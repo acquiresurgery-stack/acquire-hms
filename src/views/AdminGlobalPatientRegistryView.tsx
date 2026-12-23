@@ -89,7 +89,7 @@ export const AdminGlobalPatientRegistryView: React.FC<AdminGlobalPatientRegistry
           patientId: String(row.patientId || ''),
           patientName: String(row.patientName || ''),
           patientMobile: String(row.patientMobile || ''),
-          hospitalId: String(row.hospitalId || ''),
+          hospitalId: String(row.hospitalId || '').trim(),
           hospitalName: String(row.hospitalName || 'Unassigned'),
           bookedBy: String(row.bookedBy || 'Front Office'),
           bookedByUserId: row.bookedByUserId ? String(row.bookedByUserId) : undefined,
@@ -117,10 +117,12 @@ export const AdminGlobalPatientRegistryView: React.FC<AdminGlobalPatientRegistry
     loadServerGlobalRows();
   }, [loadServerGlobalRows, refreshVersion]);
 
-  const fallbackRows = useMemo(
-    () => buildGlobalPatientRegistryRows(patients, appointments, hospitals),
-    [patients, appointments, hospitals]
-  );
+  const fallbackRows = useMemo(() => {
+    const built = buildGlobalPatientRegistryRows(patients, appointments, hospitals);
+    if (!scopedHospital) return built;
+    const targetHospitalId = String(scopedHospital.id || '').trim();
+    return built.filter((row) => String(row.hospitalId || '').trim() === targetHospitalId);
+  }, [patients, appointments, hospitals, scopedHospital]);
 
   const registryRows = serverRows ?? fallbackRows;
 

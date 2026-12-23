@@ -87,13 +87,20 @@ export function getActualAppointmentStatus(apt: Appointment): string {
   if (ALLOWED_CLINICAL_STATUS_SET.has(rawStatus)) {
     return rawStatus;
   }
-  if (rawStatus.toLowerCase() === 'no show' || rawStatus.toLowerCase() === 'no-show') {
+  const lower = rawStatus.toLowerCase();
+  if (lower === 'no show' || lower === 'no-show') {
     return 'No Show';
   }
-  if (rawStatus === 'Follow-Up' || rawStatus.toLowerCase() === 'follow-up') {
+  if (lower === 'follow-up' || lower === 'follow up') {
     return 'Follow Up';
   }
-  if (rawStatus === 'Cancelled' || rawStatus === 'Surgery Lost') {
+  if (lower === 'package done') {
+    return 'Package Proposal';
+  }
+  if (lower === 'surgery lost') {
+    return 'Surgery Lost';
+  }
+  if (lower === 'cancelled' || lower === 'surgery cancelled') {
     return 'Surgery Cancelled';
   }
   if (apt.registrationCompleted) {
@@ -475,7 +482,7 @@ export function filterAppointments(
     if (
       filters.hospitalFilter &&
       filters.hospitalFilter !== 'All' &&
-      apt.hospitalId !== filters.hospitalFilter
+      String(apt.hospitalId || '').trim() !== String(filters.hospitalFilter).trim()
     ) {
       return false;
     }
@@ -1346,6 +1353,7 @@ export type HospitalQueueCardFilter =
   | 'Package Proposal'
   | 'Surgery Scheduled'
   | 'Surgery Completed'
+  | 'Surgery Lost'
   | 'Cancelled';
 
 export const HOSPITAL_CARD_FILTER_LABELS: Record<HospitalQueueCardFilter, string> = {
@@ -1360,6 +1368,7 @@ export const HOSPITAL_CARD_FILTER_LABELS: Record<HospitalQueueCardFilter, string
   'Package Proposal': 'Total Package Proposal',
   'Surgery Scheduled': 'Total Surgery Scheduled',
   'Surgery Completed': 'Total Surgery',
+  'Surgery Lost': 'Total Surgery Lost',
   Cancelled: 'Cancelled Appointments',
 };
 
@@ -1374,6 +1383,7 @@ export interface HospitalCardCounts {
   'Package Proposal': number;
   'Surgery Scheduled': number;
   'Surgery Completed': number;
+  'Surgery Lost': number;
   Cancelled: number;
 }
 
@@ -1386,16 +1396,17 @@ export function getHospitalCardCounts(
     (a) => a.status !== 'Cancelled' && a.status !== 'Surgery Cancelled' && a.status !== 'Surgery Lost'
   );
   return {
-    today: currentQueue.filter((a) => a.appointmentDate === todayDate).length,
+    today: currentQueue.filter((a) => normalizeIsoDateKey(a.appointmentDate) === todayDate).length,
     Scheduled: validBookings.length,
     Arrived: currentQueue.filter((a) => hasAppointmentReachedArrived(a)).length,
     'No Show': currentQueue.filter((a) => getActualAppointmentStatus(a) === 'No Show' || a.status === 'No Show').length,
     'Medication Done': currentQueue.filter((a) => hasAppointmentReachedStage(a, 'Medication Done')).length,
-    'Follow Up': currentQueue.filter((a) => a.status === 'Follow Up').length,
+    'Follow Up': currentQueue.filter((a) => getActualAppointmentStatus(a) === 'Follow Up' || a.status === 'Follow Up').length,
     'Surgery Recommended': currentQueue.filter((a) => hasAppointmentReachedStage(a, 'Surgery Recommended')).length,
     'Package Proposal': currentQueue.filter((a) => hasAppointmentReachedStage(a, 'Package Proposal')).length,
     'Surgery Scheduled': currentQueue.filter((a) => hasAppointmentReachedStage(a, 'Surgery Scheduled')).length,
     'Surgery Completed': currentQueue.filter((a) => hasAppointmentReachedStage(a, 'Surgery Completed')).length,
+    'Surgery Lost': currentQueue.filter((a) => matchesExactCurrentStatus(a, 'Surgery Lost')).length,
     Cancelled: currentQueue.filter((a) => a.status === 'Cancelled' || a.status === 'Surgery Cancelled').length,
   };
 }
@@ -1406,6 +1417,7 @@ export const EXACT_STATUS_METRIC_KEYS: ReadonlySet<HospitalQueueCardFilter> = ne
   'Package Proposal',
   'Surgery Scheduled',
   'Surgery Completed',
+  'Surgery Lost',
 ]);
 
 export function isExactStatusMetricKey(cardFilter: HospitalQueueCardFilter): boolean {
@@ -1436,6 +1448,8 @@ export function matchesExactCurrentStatus(
       return rawLower === 'surgery scheduled' || actualLower === 'surgery scheduled';
     case 'Surgery Completed':
       return rawLower === 'surgery completed' || actualLower === 'surgery completed';
+    case 'Surgery Lost':
+      return rawLower === 'surgery lost' || actualLower === 'surgery lost';
     default:
       return false;
   }
@@ -1476,7 +1490,7 @@ export function filterHospitalQueue(
 
   return currentQueue.filter((apt) => {
     if (cardFilter === 'today') {
-      if (apt.appointmentDate !== todayDate) return false;
+      if (normalizeIsoDateKey(apt.appointmentDate) !== todayDate) return false;
     } else if (cardFilter === 'Scheduled') {
       if (apt.status === 'Cancelled' || apt.status === 'Surgery Cancelled' || apt.status === 'Surgery Lost') return false;
     } else if (cardFilter === 'Arrived') {
@@ -1486,7 +1500,7 @@ export function filterHospitalQueue(
     } else if (cardFilter === 'Medication Done') {
       if (!hasAppointmentReachedStage(apt, 'Medication Done')) return false;
     } else if (cardFilter === 'Follow Up') {
-      if (apt.status !== 'Follow Up') return false;
+      if (getActualAppointmentStatus(apt) !== 'Follow Up' && apt.status !== 'Follow Up') return false;
     } else if (cardFilter === 'Surgery Recommended') {
       if (!hasAppointmentReachedStage(apt, 'Surgery Recommended')) return false;
     } else if (cardFilter === 'Package Proposal') {
@@ -1495,6 +1509,8 @@ export function filterHospitalQueue(
       if (!hasAppointmentReachedStage(apt, 'Surgery Scheduled')) return false;
     } else if (cardFilter === 'Surgery Completed') {
       if (!hasAppointmentReachedStage(apt, 'Surgery Completed')) return false;
+    } else if (cardFilter === 'Surgery Lost') {
+      if (!matchesExactCurrentStatus(apt, 'Surgery Lost')) return false;
     } else if (cardFilter === 'Cancelled') {
       if (apt.status !== 'Cancelled' && apt.status !== 'Surgery Cancelled') return false;
     } else if (cardFilter === 'all') {
@@ -1943,6 +1959,48 @@ export function getLocalIsoDate(date: Date = new Date()): string {
   return `${y}-${m}-${d}`;
 }
 
+export function normalizeIsoDateKey(val?: string | null): string {
+  const raw = String(val || '').trim();
+  if (!raw) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+    return raw;
+  }
+  const isoTimestampMatch = /^(\d{4})-(\d{2})-(\d{2})[T\s]/.exec(raw);
+  if (isoTimestampMatch) {
+    if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw)) {
+      const parsed = new Date(raw);
+      if (!Number.isNaN(parsed.getTime())) {
+        return getLocalIsoDate(parsed);
+      }
+    }
+    return `${isoTimestampMatch[1]}-${isoTimestampMatch[2]}-${isoTimestampMatch[3]}`;
+  }
+  const ymdSlash = /^(\d{4})\/(\d{2})\/(\d{2})$/.exec(raw);
+  if (ymdSlash) {
+    return `${ymdSlash[1]}-${ymdSlash[2]}-${ymdSlash[3]}`;
+  }
+  const dmyMatch = /^(\d{1,2})[\/-](\d{1,2})[\/-](\d{4})$/.exec(raw);
+  if (dmyMatch) {
+    const first = Number(dmyMatch[1]);
+    const second = Number(dmyMatch[2]);
+    const year = dmyMatch[3];
+    let day = first;
+    let month = second;
+    if (month > 12 && day <= 12) {
+      day = second;
+      month = first;
+    }
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    }
+  }
+  const parsed = new Date(raw);
+  if (!Number.isNaN(parsed.getTime())) {
+    return getLocalIsoDate(parsed);
+  }
+  return '';
+}
+
 export const FRONT_DESK_STAGE_STATUS_OPTIONS = [
   'Scheduled',
   'Arrived',
@@ -2006,8 +2064,8 @@ export function resolveDateRangeBounds(
     }
     return { startDate: `${todayIso.slice(0, 7)}-01`, endDate: todayIso };
   }
-  const start = String(customStart || '').trim().slice(0, 10);
-  const end = String(customEnd || '').trim().slice(0, 10);
+  const start = normalizeIsoDateKey(customStart);
+  const end = normalizeIsoDateKey(customEnd);
   if (!start && !end) return null;
   if (start && end && start > end) {
     return { startDate: end, endDate: start };
@@ -2020,11 +2078,15 @@ export function matchesDateRange(
   bounds: DateRangeBounds | null
 ): boolean {
   if (!bounds) return true;
-  if (!bounds.startDate && !bounds.endDate) return true;
-  const clean = String(targetDate || '').trim().slice(0, 10);
+  const start = normalizeIsoDateKey(bounds.startDate);
+  const end = normalizeIsoDateKey(bounds.endDate);
+  if (!start && !end) return true;
+  const clean = normalizeIsoDateKey(targetDate);
   if (!clean) return false;
-  if (bounds.startDate && clean < bounds.startDate) return false;
-  if (bounds.endDate && clean > bounds.endDate) return false;
+  const [effectiveStart, effectiveEnd] =
+    start && end && start > end ? [end, start] : [start, end];
+  if (effectiveStart && clean < effectiveStart) return false;
+  if (effectiveEnd && clean > effectiveEnd) return false;
   return true;
 }
 
@@ -2033,8 +2095,8 @@ export function filterAppointmentsByDateRange(
   startDate?: string,
   endDate?: string
 ): Appointment[] {
-  const cleanStart = String(startDate || '').trim().slice(0, 10);
-  const cleanEnd = String(endDate || '').trim().slice(0, 10);
+  const cleanStart = normalizeIsoDateKey(startDate);
+  const cleanEnd = normalizeIsoDateKey(endDate);
   if (!cleanStart && !cleanEnd) {
     return appointments;
   }
@@ -2045,9 +2107,7 @@ export function filterAppointmentsByDateRange(
       : [cleanStart, cleanEnd];
 
   return appointments.filter((apt) => {
-    const targetDate = String(apt.appointmentDate || resolveBookingDate(apt) || '')
-      .trim()
-      .slice(0, 10);
+    const targetDate = normalizeIsoDateKey(apt.appointmentDate || resolveBookingDate(apt));
     if (!targetDate) return false;
     if (effectiveStart && targetDate < effectiveStart) return false;
     if (effectiveEnd && targetDate > effectiveEnd) return false;
@@ -3366,9 +3426,26 @@ export function filterAndSortMasterAdminRows(
   const sortDir = options.sortDir || 'desc';
   const dirFactor = sortDir === 'asc' ? 1 : -1;
 
+  const normalizeRegistryStatusForFilter = (status?: string | null): string => {
+    const clean = String(status || '').trim();
+    const lower = clean.toLowerCase();
+    if (lower === 'cancelled' || lower === 'surgery cancelled') return 'Surgery Cancelled';
+    if (lower === 'follow-up' || lower === 'follow up') return 'Follow Up';
+    if (lower === 'no-show' || lower === 'no show') return 'No Show';
+    if (lower === 'package done' || lower === 'package proposal') return 'Package Proposal';
+    if (lower === 'surgery lost') return 'Surgery Lost';
+    return clean;
+  };
+
+  const targetHospitalId = String(options.hospitalFilter || '').trim();
+  const targetAptDate = normalizeIsoDateKey(options.appointmentDateFilter);
+  const targetBookingDate = normalizeIsoDateKey(options.bookingDateFilter);
+  const targetStatusFilter = options.statusFilter ? normalizeRegistryStatusForFilter(options.statusFilter) : '';
+  const targetStatusFilters = options.statusFilters?.map((s) => normalizeRegistryStatusForFilter(s)) || [];
+
   const filtered = rows.filter((row) => {
-    if (options.hospitalFilter && options.hospitalFilter !== 'All') {
-      if (row.hospitalId !== options.hospitalFilter) return false;
+    if (targetHospitalId && targetHospitalId !== 'All') {
+      if (String(row.hospitalId || '').trim() !== targetHospitalId) return false;
     }
 
     if (options.dateStart || options.dateEnd) {
@@ -3383,12 +3460,12 @@ export function filterAndSortMasterAdminRows(
       ) {
         return false;
       }
-    } else if (options.appointmentDateFilter) {
-      if (row.appointmentDate !== options.appointmentDateFilter) return false;
+    } else if (targetAptDate) {
+      if (normalizeIsoDateKey(row.appointmentDate) !== targetAptDate) return false;
     }
 
-    if (options.bookingDateFilter) {
-      if (row.bookingDate !== options.bookingDateFilter) return false;
+    if (targetBookingDate) {
+      if (normalizeIsoDateKey(row.bookingDate) !== targetBookingDate) return false;
     }
 
     if (options.visitTypeFilters && options.visitTypeFilters.length > 0) {
@@ -3397,17 +3474,19 @@ export function filterAndSortMasterAdminRows(
       if (row.visitType !== options.visitTypeFilter) return false;
     }
 
-    if (options.statusFilters && options.statusFilters.length > 0) {
-      const normalizedStatus =
-        row.currentStatus === 'Cancelled' ? 'Surgery Cancelled' : row.currentStatus;
+    if (targetStatusFilters.length > 0) {
+      const normalizedStatus = normalizeRegistryStatusForFilter(row.currentStatus);
       if (
-        !options.statusFilters.includes(row.currentStatus) &&
-        !options.statusFilters.includes(normalizedStatus)
+        !options.statusFilters!.includes(row.currentStatus) &&
+        !targetStatusFilters.includes(normalizedStatus)
       ) {
         return false;
       }
-    } else if (options.statusFilter && options.statusFilter !== 'All') {
-      if (row.currentStatus !== options.statusFilter) return false;
+    } else if (targetStatusFilter && targetStatusFilter !== 'All') {
+      const normalizedStatus = normalizeRegistryStatusForFilter(row.currentStatus);
+      if (row.currentStatus !== options.statusFilter && normalizedStatus !== targetStatusFilter) {
+        return false;
+      }
     }
 
     if (q) {

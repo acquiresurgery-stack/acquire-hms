@@ -143,9 +143,9 @@ export const MasterAdminRegistryTable: React.FC<MasterAdminRegistryTableProps> =
   const [draftStatuses, setDraftStatuses] = useState<string[]>([]);
 
   const activeDateBounds = useMemo(() => {
-    if (!isFrontDesk) return null;
+    if (!isFrontDesk && mode !== 'global') return null;
     return resolveDateRangeBounds(dateRangePreset, todayDate, customStartDate, customEndDate);
-  }, [isFrontDesk, dateRangePreset, todayDate, customStartDate, customEndDate]);
+  }, [isFrontDesk, mode, dateRangePreset, todayDate, customStartDate, customEndDate]);
 
   const filteredAndSorted = useMemo(() => {
     if (isFrontDesk) {
@@ -164,7 +164,10 @@ export const MasterAdminRegistryTable: React.FC<MasterAdminRegistryTableProps> =
     return filterAndSortMasterAdminRows(rows, {
       searchTerm,
       hospitalFilter,
-      appointmentDateFilter,
+      dateStart: mode === 'global' ? activeDateBounds?.startDate : undefined,
+      dateEnd: mode === 'global' ? activeDateBounds?.endDate : undefined,
+      dateMatchFallbackToBooking: mode === 'global',
+      appointmentDateFilter: activeDateBounds ? '' : appointmentDateFilter,
       bookingDateFilter,
       visitTypeFilter,
       statusFilter: isArrivedMode ? 'All' : statusFilter,
@@ -194,17 +197,17 @@ export const MasterAdminRegistryTable: React.FC<MasterAdminRegistryTableProps> =
     [filteredAndSorted, page, pageSize]
   );
 
-  const isFrontDeskDateActive =
+  const isDateRangeActive =
     dateRangePreset !== 'all' &&
     (dateRangePreset !== 'custom' || Boolean(customStartDate || customEndDate));
 
   const activeFilterCount = isFrontDesk
-    ? (isFrontDeskDateActive ? 1 : 0) +
+    ? (isDateRangeActive ? 1 : 0) +
       visitTypesFilter.length +
       statusesFilter.length +
       (hospitalFilter !== 'All' ? 1 : 0)
     : (hospitalFilter !== 'All' ? 1 : 0) +
-      (appointmentDateFilter !== '' ? 1 : 0) +
+      (mode === 'global' && isDateRangeActive ? 1 : appointmentDateFilter !== '' ? 1 : 0) +
       (bookingDateFilter !== '' ? 1 : 0) +
       (visitTypeFilter !== 'All' ? 1 : 0) +
       (!isArrivedMode && statusFilter !== 'All' ? 1 : 0);
@@ -462,6 +465,77 @@ export const MasterAdminRegistryTable: React.FC<MasterAdminRegistryTableProps> =
                   </div>
                 )}
 
+                {mode === 'global' && (
+                  <div className="space-y-2.5 sm:col-span-2 pb-2 border-b border-slate-100">
+                    <label className="block text-xs font-bold text-slate-700">
+                      Date Range Preset
+                    </label>
+                    <div className="flex flex-wrap gap-1.5">
+                      {(
+                        [
+                          { value: 'all', label: 'All Dates' },
+                          { value: 'today', label: 'Today' },
+                          { value: 'yesterday', label: 'Yesterday' },
+                          { value: 'last_7_days', label: 'Last 7 Days' },
+                          { value: 'last_30_days', label: 'Last 30 Days' },
+                          { value: 'this_month', label: 'This Month' },
+                          { value: 'custom', label: 'Custom Range' },
+                        ] as Array<{ value: DateRangePreset; label: string }>
+                      ).map((opt) => (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() => {
+                            setDraftDateRangePreset(opt.value);
+                            if (opt.value !== 'all') {
+                              setDraftAppointmentDate('');
+                            }
+                            if (opt.value !== 'custom') {
+                              setDraftCustomStartDate('');
+                              setDraftCustomEndDate('');
+                            }
+                          }}
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-semibold border transition-colors cursor-pointer ${
+                            draftDateRangePreset === opt.value
+                              ? 'bg-blue-600 text-white border-blue-600'
+                              : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                    {draftDateRangePreset === 'custom' && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                        <div className="space-y-1">
+                          <label className="block text-[11px] font-semibold text-slate-600">
+                            Start Date
+                          </label>
+                          <input
+                            type="date"
+                            value={draftCustomStartDate}
+                            onChange={(e) => setDraftCustomStartDate(e.target.value)}
+                            aria-label="Custom Start Date"
+                            className="w-full h-9 px-3 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="block text-[11px] font-semibold text-slate-600">
+                            End Date
+                          </label>
+                          <input
+                            type="date"
+                            value={draftCustomEndDate}
+                            onChange={(e) => setDraftCustomEndDate(e.target.value)}
+                            aria-label="Custom End Date"
+                            className="w-full h-9 px-3 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums"
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
                     <label className="block text-xs font-bold text-slate-700">
@@ -470,7 +544,12 @@ export const MasterAdminRegistryTable: React.FC<MasterAdminRegistryTableProps> =
                     <div className="inline-flex items-center gap-1">
                       <button
                         type="button"
-                        onClick={() => setDraftAppointmentDate(todayDate)}
+                        onClick={() => {
+                          setDraftAppointmentDate(todayDate);
+                          setDraftDateRangePreset('all');
+                          setDraftCustomStartDate('');
+                          setDraftCustomEndDate('');
+                        }}
                         className={`px-2 py-0.5 rounded text-[11px] font-semibold transition-colors cursor-pointer ${
                           draftAppointmentDate === todayDate
                             ? 'bg-blue-600 text-white'
@@ -495,7 +574,14 @@ export const MasterAdminRegistryTable: React.FC<MasterAdminRegistryTableProps> =
                   <input
                     type="date"
                     value={draftAppointmentDate}
-                    onChange={(e) => setDraftAppointmentDate(e.target.value)}
+                    onChange={(e) => {
+                      setDraftAppointmentDate(e.target.value);
+                      if (e.target.value) {
+                        setDraftDateRangePreset('all');
+                        setDraftCustomStartDate('');
+                        setDraftCustomEndDate('');
+                      }
+                    }}
                     aria-label="Appointment Date Filter"
                     className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 tabular-nums"
                   />
@@ -567,6 +653,7 @@ export const MasterAdminRegistryTable: React.FC<MasterAdminRegistryTableProps> =
                       options={[
                         { value: 'All', label: 'All Statuses' },
                         ...STATUS_LIST.map((s) => ({ value: s, label: s })),
+                        { value: 'Surgery Lost', label: 'Surgery Lost' },
                         { value: 'Not Arrived', label: 'Not Arrived' },
                       ]}
                     />

@@ -534,6 +534,12 @@ export default function App() {
             ? `?hospitalId=${encodeURIComponent(selectedHospitalId)}`
             : '';
 
+        const statsParams = new URLSearchParams();
+        if (isHospitalDash && selectedHospitalId) {
+          statsParams.set('hospitalId', selectedHospitalId);
+        }
+        statsParams.set('today', getLocalIsoDate());
+
         const [hospRes, deptRes, docRes, patRes, aptRes, statsRes, followUpsRes, staffRes] =
           await Promise.all([
             apiFetch('/api/hospitals', { cache: 'no-store' }),
@@ -541,7 +547,7 @@ export default function App() {
             apiFetch('/api/doctors', { cache: 'no-store' }),
             apiFetch('/api/patients', { cache: 'no-store' }),
             apiFetch(`/api/appointments${hospIdParam}`, { cache: 'no-store' }),
-            apiFetch(`/api/stats${hospIdParam}`, { cache: 'no-store' }),
+            apiFetch(`/api/stats?${statsParams.toString()}`, { cache: 'no-store' }),
             apiFetch(`/api/follow-ups${hospIdParam}`, { cache: 'no-store' }),
             apiFetch('/api/follow-ups/staff', { cache: 'no-store' }),
           ]);

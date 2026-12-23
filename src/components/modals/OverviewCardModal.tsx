@@ -45,6 +45,7 @@ interface OverviewCardModalProps {
   cardTitle: string;
   cardDescription?: string;
   statusHeading?: string;
+  hospitalName?: string;
   records: Appointment[];
   allAppointments: Appointment[];
   patients: Patient[];
@@ -65,6 +66,7 @@ export const OverviewCardModal: React.FC<OverviewCardModalProps> = ({
   cardTitle,
   cardDescription,
   statusHeading,
+  hospitalName,
   records,
   allAppointments,
   patients,
@@ -403,6 +405,15 @@ export const OverviewCardModal: React.FC<OverviewCardModalProps> = ({
                 {cardTitle}
               </h2>
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mt-1 text-xs text-slate-500">
+                {hospitalName && (
+                  <>
+                    <span className="inline-flex items-center gap-1 font-semibold text-slate-800">
+                      <Building2 className="w-3 h-3 text-slate-500 shrink-0" />
+                      <span>{hospitalName}</span>
+                    </span>
+                    <span aria-hidden="true">·</span>
+                  </>
+                )}
                 <span className="inline-flex items-center gap-1 font-semibold text-blue-700">
                   <Lock className="w-3 h-3 shrink-0" />
                   <span>{statusHeading ? `Status: ${statusHeading}` : `Card Filter: ${cardTitle}`}</span>

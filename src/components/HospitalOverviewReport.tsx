@@ -9,6 +9,7 @@ import {
   ShieldCheck,
   Stethoscope,
   UserCheck,
+  UserX,
   XCircle,
 } from 'lucide-react';
 import type {
@@ -34,6 +35,7 @@ import {
   getHospitalCardCounts,
   getLocalIsoDate,
   isExactStatusMetricKey,
+  normalizeIsoDateKey,
   type HospitalQueueCardFilter,
   type TreatmentMetricFilter,
 } from '../utils/hmsLogic';
@@ -145,14 +147,15 @@ export const HospitalOverviewReport: React.FC<HospitalOverviewReportProps> = ({
   }, [hospital.id, hospital.treatments]);
 
   // Strictly scope all calculations and records by hospital.id
+  const targetHospitalId = String(hospital.id || '').trim();
   const hospitalAppointments = useMemo(
-    () => appointments.filter((a) => a.hospitalId === hospital.id),
-    [appointments, hospital.id]
+    () => appointments.filter((a) => String(a.hospitalId || '').trim() === targetHospitalId),
+    [appointments, targetHospitalId]
   );
 
   const hospitalDoctors = useMemo(
-    () => doctors.filter((d) => d.hospitalId === hospital.id),
-    [doctors, hospital.id]
+    () => doctors.filter((d) => String(d.hospitalId || '').trim() === targetHospitalId),
+    [doctors, targetHospitalId]
   );
 
   const resolvedAllAppointments = allAppointmentsContext ?? hospitalAppointments;
@@ -166,7 +169,7 @@ export const HospitalOverviewReport: React.FC<HospitalOverviewReportProps> = ({
   const getCardRecords = useMemo(() => {
     return (key: HospitalQueueCardFilter): Appointment[] => {
       if (key === 'today') {
-        return overviewAppointments.filter((a) => a.appointmentDate === todayDate);
+        return overviewAppointments.filter((a) => normalizeIsoDateKey(a.appointmentDate) === todayDate);
       }
       if (exactStatusMetrics && isExactStatusMetricKey(key)) {
         return filterExactStatusQueue(overviewAppointments, key);
@@ -277,6 +280,20 @@ export const HospitalOverviewReport: React.FC<HospitalOverviewReportProps> = ({
       icon: ShieldCheck,
       theme: 'emerald',
     },
+    ...(exactStatusMetrics
+      ? [
+          {
+            key: 'Surgery Lost' as HospitalQueueCardFilter,
+            label: 'Total Surgery Lost',
+            modalTitle: 'Total Surgery Lost',
+            statusHeading: 'Surgery Lost',
+            description: 'Showing only patients currently in Surgery Lost status',
+            value: exactCardValue('Surgery Lost', cardCounts['Surgery Lost']),
+            icon: UserX,
+            theme: 'red' as KpiTheme,
+          },
+        ]
+      : []),
   ];
 
   const totalCount = overviewAppointments.length;
@@ -747,6 +764,7 @@ export const HospitalOverviewReport: React.FC<HospitalOverviewReportProps> = ({
           cardTitle={selectedCardMeta?.modalTitle || selectedCardMeta?.label || 'Overview Records'}
           cardDescription={selectedCardMeta?.description}
           statusHeading={selectedCardMeta?.statusHeading}
+          hospitalName={hospital.name}
           records={selectedCardRecords}
         allAppointments={resolvedAllAppointments}
         patients={patients}

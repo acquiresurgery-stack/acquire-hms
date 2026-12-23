@@ -3555,7 +3555,7 @@ function normalizeAppointmentStatus(val: unknown): string {
   if (lower === 'no show' || lower === 'no-show') return 'No Show';
   if (lower === 'follow up' || lower === 'follow-up') return 'Follow Up';
   if (lower === 'medication done') return 'Medication Done';
-  if (lower === 'package proposal') return 'Package Proposal';
+  if (lower === 'package proposal' || lower === 'package done') return 'Package Proposal';
   if (lower === 'surgery recommended') return 'Surgery Recommended';
   if (lower === 'surgery scheduled') return 'Surgery Scheduled';
   if (lower === 'follow-up surgery') return 'Follow-Up Surgery';
@@ -3587,8 +3587,10 @@ function resolveMergedAppointmentStatus(hmsRow: any, himasRow: any): string {
     ? normalizeAppointmentStatus(latestHistoryEntry.status)
     : '';
 
-  // 1. Surgery Recommended is fallback-mapped to Follow-Up in himas_appointments.booking_status due to trigger P0001.
-  //    Only preserve Surgery Recommended from himas status_history when hms_appointments hasn't moved to a different stage.
+  // 1. Preserve Surgery Lost and Surgery Recommended from hms_appointments so trigger fallbacks cannot overwrite them.
+  if (hmsStatus === 'Surgery Lost') {
+    return 'Surgery Lost';
+  }
   if (hmsStatus === 'Surgery Recommended') {
     return 'Surgery Recommended';
   }
@@ -4012,12 +4014,8 @@ async function loadMergedPatients(reqHeaders?: any): Promise<any[]> {
   if (!client) return localPatients;
 
   try {
-    const { data, error } = await client
-      .schema('public')
-      .from('hms_patients')
-      .select('*');
-
-    if (error || !Array.isArray(data)) return localPatients;
+    const data = await fetchAllSupabaseRows(client, 'hms_patients');
+    if (!Array.isArray(data)) return localPatients;
 
     const merged = [...localPatients];
     const localById = new Map<string, number>();
@@ -4683,6 +4681,31 @@ async function syncAppointmentToSupabase(apt: any, reqHeaders?: any): Promise<{ 
   }
 }
 
+async function fetchAllSupabaseRows(
+  client: any,
+  tableName: string,
+  pageSize = 1000
+): Promise<any[] | null> {
+  const allRows: any[] = [];
+  let from = 0;
+  while (true) {
+    const res = await client
+      .schema('public')
+      .from(tableName)
+      .select('*')
+      .range(from, from + pageSize - 1);
+    if (res.error || !Array.isArray(res.data)) {
+      return allRows.length > 0 ? allRows : null;
+    }
+    allRows.push(...res.data);
+    if (res.data.length < pageSize) {
+      break;
+    }
+    from += pageSize;
+  }
+  return allRows;
+}
+
 async function loadMergedAppointments(reqHeaders?: any): Promise<any[]> {
   const localApts = ((db.appointments || []) as any[]).map((a) => ({ ...a }));
   await ensureAuthenticatedSupabaseServerClient(reqHeaders);
@@ -4693,20 +4716,14 @@ async function loadMergedAppointments(reqHeaders?: any): Promise<any[]> {
   try {
     let hmsData: any[] | null = null;
     try {
-      const hmsRes = await client.schema('public').from('hms_appointments').select('*');
-      if (!hmsRes.error && Array.isArray(hmsRes.data)) {
-        hmsData = hmsRes.data;
-      }
+      hmsData = await fetchAllSupabaseRows(client, 'hms_appointments');
     } catch {
       hmsData = null;
     }
 
     let himasData: any[] | null = null;
     try {
-      const himasRes = await client.schema('public').from('himas_appointments').select('*');
-      if (!himasRes.error && Array.isArray(himasRes.data)) {
-        himasData = himasRes.data;
-      }
+      himasData = await fetchAllSupabaseRows(client, 'himas_appointments');
     } catch {
       himasData = null;
     }
@@ -4739,6 +4756,15 @@ async function loadMergedAppointments(reqHeaders?: any): Promise<any[]> {
           ? {
               ...row,
               ...himasRow,
+              hospital_id: pickNonEmpty(row.hospital_id, himasRow.hospital_id),
+              appointment_date: pickNonEmpty(row.appointment_date, himasRow.appointment_date),
+              appointment_time: pickNonEmpty(row.appointment_time, himasRow.appointment_time),
+              booking_date: pickNonEmpty(row.booking_date, himasRow.booking_date),
+              booking_source: pickNonEmpty(row.booking_source, himasRow.booking_source),
+              doctor_name: pickNonEmpty(row.doctor_name, himasRow.doctor_name),
+              department: pickNonEmpty(row.department, himasRow.department),
+              patient_name: pickNonEmpty(row.patient_name, himasRow.patient_name),
+              created_at: pickNonEmpty(row.created_at, himasRow.created_at),
               patient_id:
                 himasRow.patient_code ||
                 (!isValidUuid(String(row.patient_id || '')) ? row.patient_id : '') ||
@@ -11280,12 +11306,13 @@ app.get('/api/admin/arrived-patients', requireAuth, async (req: AuthenticatedReq
 // Global Patient Registry / Directory (Admin & Sales read-only across all hospitals; Front Desk & Hospital Admin scoped to own hospital)
 app.get('/api/admin/global-patients', requireAuth, async (req: AuthenticatedRequest, res) => {
   const user = req.authUser!;
-  const { search, hospitalId, appointmentDate, bookingDate, visitType, status, treatment } = req.query;
+  const { search, hospitalId, appointmentDate, bookingDate, startDate, endDate, visitType, status, treatment } = req.query;
+  const requestedHospitalId =
+    hospitalId && hospitalId !== 'All' ? String(hospitalId).trim() : '';
   if (
     isHospitalScopedRole(user.role) &&
-    hospitalId &&
-    hospitalId !== 'All' &&
-    String(hospitalId) !== user.hospitalId
+    requestedHospitalId &&
+    requestedHospitalId !== String(user.hospitalId || '').trim()
   ) {
     return res.status(403).json({ error: 'Cannot view patient registry from another hospital.' });
   }
@@ -11297,22 +11324,22 @@ app.get('/api/admin/global-patients', requireAuth, async (req: AuthenticatedRequ
     loadMergedFollowUps(req.headers),
   ]);
 
+  const scopedHospitalId = isHospitalScopedRole(user.role)
+    ? String(user.hospitalId || '').trim()
+    : requestedHospitalId;
+
   const allApts = (mergedApts as any[]).filter((a) => {
-    if (isHospitalScopedRole(user.role)) {
-      return a.hospitalId === user.hospitalId;
-    }
-    if (hospitalId && hospitalId !== 'All') {
-      return a.hospitalId === String(hospitalId);
+    const aptHospId = String(a.hospitalId || '').trim();
+    if (scopedHospitalId) {
+      return aptHospId === scopedHospitalId;
     }
     return true;
   });
 
   const allPatients = (mergedPatients as any[]).filter((p) => {
-    if (isHospitalScopedRole(user.role)) {
-      return !p.hospitalId || p.hospitalId === user.hospitalId;
-    }
-    if (hospitalId && hospitalId !== 'All') {
-      return !p.hospitalId || p.hospitalId === String(hospitalId);
+    const patHospId = String(p.hospitalId || '').trim();
+    if (scopedHospitalId) {
+      return !patHospId || patHospId === scopedHospitalId;
     }
     return true;
   });
@@ -11461,17 +11488,47 @@ app.get('/api/admin/global-patients', requireAuth, async (req: AuthenticatedRequ
     });
   }
 
+  const normalizeDateKey = (val: unknown): string => {
+    const raw = String(val || '').trim();
+    if (!raw) return '';
+    const isoMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(raw);
+    if (isoMatch) return `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`;
+    const dmyMatch = /^(\d{2})[/-](\d{2})[/-](\d{4})/.exec(raw);
+    if (dmyMatch) return `${dmyMatch[3]}-${dmyMatch[2]}-${dmyMatch[1]}`;
+    const parsed = new Date(raw);
+    if (Number.isNaN(parsed.getTime())) return '';
+    return parsed.toISOString().slice(0, 10);
+  };
+
+  let effectiveRangeStart = startDate ? normalizeDateKey(startDate) : '';
+  let effectiveRangeEnd = endDate ? normalizeDateKey(endDate) : '';
+  if (effectiveRangeStart && effectiveRangeEnd && effectiveRangeStart > effectiveRangeEnd) {
+    [effectiveRangeStart, effectiveRangeEnd] = [effectiveRangeEnd, effectiveRangeStart];
+  }
+
+  const targetAptDateFilter = appointmentDate ? normalizeDateKey(appointmentDate) : '';
+  const targetBookingDateFilter = bookingDate ? normalizeDateKey(bookingDate) : '';
+
   const filtered = rows.filter((row) => {
-    if (appointmentDate && row.appointmentDate !== String(appointmentDate)) {
+    if (effectiveRangeStart || effectiveRangeEnd) {
+      const targetKey = normalizeDateKey(row.appointmentDate || row.bookingDate);
+      if (!targetKey) return false;
+      if (effectiveRangeStart && targetKey < effectiveRangeStart) return false;
+      if (effectiveRangeEnd && targetKey > effectiveRangeEnd) return false;
+    } else if (targetAptDateFilter && normalizeDateKey(row.appointmentDate) !== targetAptDateFilter) {
       return false;
     }
-    if (bookingDate && row.bookingDate !== String(bookingDate)) {
+    if (targetBookingDateFilter && normalizeDateKey(row.bookingDate) !== targetBookingDateFilter) {
       return false;
     }
     if (visitType && visitType !== 'All' && row.visitType !== String(visitType)) {
       return false;
     }
-    if (status && status !== 'All' && row.currentStatus !== String(status)) {
+    if (
+      status &&
+      status !== 'All' &&
+      normalizeAppointmentStatus(row.currentStatus) !== normalizeAppointmentStatus(status)
+    ) {
       return false;
     }
     if (treatment && treatment !== 'All') {
@@ -13686,8 +13743,9 @@ app.post('/api/sales/follow-ups/:appointmentId/complete', requireAuth, async (re
 // Stats endpoint
 app.get('/api/stats', requireAuth, async (req: AuthenticatedRequest, res) => {
   const user = req.authUser!;
-  const { hospitalId } = req.query;
-  if (isHospitalScopedRole(user.role) && hospitalId && String(hospitalId) !== user.hospitalId) {
+  const { hospitalId, today: todayQuery } = req.query;
+  const reqHospId = hospitalId ? String(hospitalId).trim() : '';
+  if (isHospitalScopedRole(user.role) && reqHospId && reqHospId !== String(user.hospitalId || '').trim()) {
     return res.status(403).json({ error: 'Cannot query stats for another hospital.' });
   }
 
@@ -13697,40 +13755,47 @@ app.get('/api/stats', requireAuth, async (req: AuthenticatedRequest, res) => {
   ]);
 
   let apts = (mergedApts as any[]).filter((a) => canUserAccessAppointment(user, a));
-  if (hospitalId && !isHospitalScopedRole(user.role)) {
-    apts = apts.filter(a => a.hospitalId === hospitalId);
+  if (reqHospId && !isHospitalScopedRole(user.role)) {
+    apts = apts.filter(a => String(a.hospitalId || '').trim() === reqHospId);
   }
 
-  const today = new Date().toISOString().split('T')[0];
-  const todayApts = apts.filter(a => a.appointmentDate === today);
+  const today =
+    typeof todayQuery === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(todayQuery.trim())
+      ? todayQuery.trim()
+      : new Date().toISOString().split('T')[0];
+
+  const getNormStatus = (a: any) => normalizeAppointmentStatus(a?.status);
+  const todayApts = apts.filter(a => String(a.appointmentDate || '').trim().slice(0, 10) === today);
   const closedLeads = apts.filter(
-    a => a.leadStatus === 'Closed' || a.status === 'Surgery Completed'
+    a => a.leadStatus === 'Closed' || getNormStatus(a) === 'Surgery Completed'
   ).length;
 
   const stats = {
     totalHospitals: isHospitalScopedRole(user.role) ? 1 : mergedHospitals.length,
     totalAppointments: apts.length,
     todaysAppointments: todayApts.length,
-    scheduled: apts.filter(a => a.status === 'Scheduled').length,
-    arrived: apts.filter(a => a.status === 'Arrived').length,
-    notArrived: apts.filter(a => a.status === 'Not Arrived').length,
-    noShow: apts.filter(a => a.status === 'No Show').length,
+    scheduled: apts.filter(a => getNormStatus(a) === 'Scheduled').length,
+    arrived: apts.filter(a => getNormStatus(a) === 'Arrived').length,
+    notArrived: apts.filter(a => getNormStatus(a) === 'Not Arrived').length,
+    noShow: apts.filter(a => getNormStatus(a) === 'No Show').length,
     pendingConfirmation: apts.filter(
       a =>
-        a.status === 'Scheduled' &&
+        getNormStatus(a) === 'Scheduled' &&
         (!a.confirmationStatus ||
           a.confirmationStatus === 'Pending Confirmation' ||
           a.confirmationStatus === 'Not Confirmed')
     ).length,
-    medicationDone: apts.filter(a => a.status === 'Medication Done').length,
-    packageProposal: apts.filter(a => a.status === 'Package Proposal').length,
-    followUp: apts.filter(a => a.status === 'Follow Up').length,
-    surgeryScheduled: apts.filter(a => a.status === 'Surgery Scheduled').length,
-    followUpSurgery: apts.filter(a => a.status === 'Follow-Up Surgery').length,
-    surgeryCancelled: apts.filter(a => a.status === 'Surgery Cancelled').length,
-    surgeryCompleted: apts.filter(a => a.status === 'Surgery Completed').length,
-    revisit: apts.filter(a => a.status === 'Revisit').length,
-    cancelled: apts.filter(a => a.status === 'Cancelled').length,
+    medicationDone: apts.filter(a => getNormStatus(a) === 'Medication Done').length,
+    surgeryRecommended: apts.filter(a => getNormStatus(a) === 'Surgery Recommended').length,
+    packageProposal: apts.filter(a => getNormStatus(a) === 'Package Proposal').length,
+    followUp: apts.filter(a => getNormStatus(a) === 'Follow Up').length,
+    surgeryScheduled: apts.filter(a => getNormStatus(a) === 'Surgery Scheduled').length,
+    followUpSurgery: apts.filter(a => getNormStatus(a) === 'Follow-Up Surgery').length,
+    surgeryCancelled: apts.filter(a => getNormStatus(a) === 'Surgery Cancelled').length,
+    surgeryLost: apts.filter(a => getNormStatus(a) === 'Surgery Lost').length,
+    surgeryCompleted: apts.filter(a => getNormStatus(a) === 'Surgery Completed').length,
+    revisit: apts.filter(a => getNormStatus(a) === 'Revisit').length,
+    cancelled: apts.filter(a => getNormStatus(a) === 'Cancelled').length,
     closedLeads,
     openLeads: Math.max(0, apts.length - closedLeads),
   };
