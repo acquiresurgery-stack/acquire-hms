@@ -919,7 +919,7 @@ export default function App() {
       notify('info', 'No Records to Export', 'Adjust your filters to include records.');
       return;
     }
-    const csv = formatAppointmentsCSV(rowsToExport, hospitals);
+    const csv = formatAppointmentsCSV(rowsToExport, hospitals, patients);
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');

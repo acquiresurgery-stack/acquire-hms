@@ -3,6 +3,7 @@ import {
   ArrowLeftRight,
   Building2,
   Download,
+  FileSpreadsheet,
   MapPin,
   Phone,
   Printer,
@@ -17,6 +18,13 @@ import type {
   UserAccount,
 } from '../types/hms';
 import { apiFetch } from '../utils/api';
+import {
+  findPatientForAppointment,
+  formatAppointmentsExcelHTML,
+  formatCurrency,
+  getActualAppointmentStatus,
+  resolvePatientTreatmentDisease,
+} from '../utils/hmsLogic';
 import { HospitalOverviewReport } from '../components/HospitalOverviewReport';
 import { SearchableSelect } from '../components/SearchableSelect';
 import { HospitalReportSelectorModal } from '../components/modals/HospitalReportSelectorModal';
@@ -249,6 +257,26 @@ export const MasterAdminReportsView: React.FC<MasterAdminReportsViewProps> = ({
       ? filteredOverviewState.dateRangeLabel
       : undefined;
 
+  const handleExportExcel = useCallback(() => {
+    if (!selectedHospital || exportRecords.length === 0) return;
+    const html = formatAppointmentsExcelHTML(
+      exportRecords,
+      hospitals,
+      hospitalPatients,
+      `${selectedHospital.name} — Report`
+    );
+    const blob = new Blob([html], { type: 'application/vnd.ms-excel;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    const safeHospName = selectedHospital.name.replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_|_$/g, '');
+    link.download = `Acquire_HMS_${safeHospName || 'Report'}_${new Date().toISOString().split('T')[0]}.xls`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  }, [selectedHospital, exportRecords, hospitals, hospitalPatients]);
+
   return (
     <div className="space-y-5">
       {!selectedHospital ? (
@@ -370,6 +398,17 @@ export const MasterAdminReportsView: React.FC<MasterAdminReportsViewProps> = ({
 
               <button
                 type="button"
+                onClick={handleExportExcel}
+                disabled={fetchingReport || exportRecords.length === 0}
+                data-testid="master-admin-export-excel-button"
+                className="h-10 px-3.5 rounded-lg text-xs font-semibold text-teal-700 bg-teal-50 border border-teal-200 hover:bg-teal-100 disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>Export Excel</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => onExportCSV(exportRecords)}
                 disabled={fetchingReport || exportRecords.length === 0}
                 data-testid="master-admin-export-csv-button"
@@ -425,6 +464,56 @@ export const MasterAdminReportsView: React.FC<MasterAdminReportsViewProps> = ({
             onAddPatientNote={onAddPatientNote}
             onFilteredAppointmentsChange={handleFilteredAppointmentsChange}
           />
+
+          {/* Print / PDF Patient Details Table including Treatment / Disease */}
+          {exportRecords.length > 0 && (
+            <section className="hidden print:block pt-4 space-y-2 break-before-page">
+              <div className="flex items-baseline justify-between border-b border-slate-300 pb-1.5">
+                <h3 className="text-sm font-bold text-slate-900">
+                  Patient Report — {selectedHospital.name}
+                </h3>
+                <span className="text-[11px] text-slate-600 tabular-nums">
+                  {exportRecords.length} {exportRecords.length === 1 ? 'record' : 'records'}
+                  {activeDateRangeLabel ? ` · ${activeDateRangeLabel}` : ''}
+                </span>
+              </div>
+              <table className="w-full text-left border-collapse text-[10px]">
+                <thead>
+                  <tr className="bg-slate-100">
+                    <th className="border border-slate-300 px-2 py-1 font-bold">Patient ID</th>
+                    <th className="border border-slate-300 px-2 py-1 font-bold">Patient Name</th>
+                    <th className="border border-slate-300 px-2 py-1 font-bold">Mobile</th>
+                    <th className="border border-slate-300 px-2 py-1 font-bold">Treatment / Disease</th>
+                    <th className="border border-slate-300 px-2 py-1 font-bold">Doctor</th>
+                    <th className="border border-slate-300 px-2 py-1 font-bold">Date</th>
+                    <th className="border border-slate-300 px-2 py-1 font-bold">Status</th>
+                    <th className="border border-slate-300 px-2 py-1 font-bold text-right">Amount</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {exportRecords.map((apt) => {
+                    const matchedPat = findPatientForAppointment(apt, hospitalPatients);
+                    const treatment = resolvePatientTreatmentDisease(apt, matchedPat);
+                    const amount = apt.finalSurgeryAmount ?? apt.packageAmount ?? apt.surgeryBudget;
+                    return (
+                      <tr key={apt.id}>
+                        <td className="border border-slate-300 px-2 py-1 whitespace-nowrap">{apt.patientId || '—'}</td>
+                        <td className="border border-slate-300 px-2 py-1">{apt.patientName || '—'}</td>
+                        <td className="border border-slate-300 px-2 py-1 whitespace-nowrap">{apt.patientMobile || '—'}</td>
+                        <td className="border border-slate-300 px-2 py-1 font-medium">{treatment || '—'}</td>
+                        <td className="border border-slate-300 px-2 py-1">{apt.doctorName || '—'}</td>
+                        <td className="border border-slate-300 px-2 py-1 whitespace-nowrap">{apt.appointmentDate || '—'}</td>
+                        <td className="border border-slate-300 px-2 py-1 whitespace-nowrap">{getActualAppointmentStatus(apt)}</td>
+                        <td className="border border-slate-300 px-2 py-1 text-right whitespace-nowrap">
+                          {amount != null ? formatCurrency(amount) : '—'}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </section>
+          )}
         </div>
       )}
 

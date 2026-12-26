@@ -4763,6 +4763,7 @@ async function loadMergedAppointments(reqHeaders?: any): Promise<any[]> {
               booking_source: pickNonEmpty(row.booking_source, himasRow.booking_source),
               doctor_name: pickNonEmpty(row.doctor_name, himasRow.doctor_name),
               department: pickNonEmpty(row.department, himasRow.department),
+              chief_complaint: pickNonEmpty(row.chief_complaint, himasRow.chief_complaint),
               patient_name: pickNonEmpty(row.patient_name, himasRow.patient_name),
               created_at: pickNonEmpty(row.created_at, himasRow.created_at),
               patient_id:
@@ -13817,19 +13818,31 @@ app.get('/api/reports', requireAuth, requireRoles(['admin', 'hospital_admin']), 
   const start = typeof startDate === 'string' ? startDate.trim() : '';
   const end = typeof endDate === 'string' ? endDate.trim() : '';
 
-  const [allAppointments, allNotes] = await Promise.all([
+  const [allAppointments, allNotes, allPatients] = await Promise.all([
     loadMergedAppointments(req.headers),
     loadMergedPatientNotes(req.headers),
+    loadMergedPatients(req.headers),
   ]);
   let apts: any[] = allAppointments;
   if (effectiveHospitalId) {
-    apts = apts.filter((a) => a.hospitalId === effectiveHospitalId);
+    apts = apts.filter((a) => String(a.hospitalId || '').trim() === effectiveHospitalId);
   }
   if (start) {
     apts = apts.filter((a) => String(a.appointmentDate || '') >= start);
   }
   if (end) {
     apts = apts.filter((a) => String(a.appointmentDate || '') <= end);
+  }
+
+  const patientById = new Map<string, any>();
+  const patientByMobile = new Map<string, any>();
+  for (const pat of allPatients || []) {
+    const pid = String(pat.patientId || '').trim().toLowerCase();
+    const caseNo = String(pat.caseNumber || '').trim().toLowerCase();
+    const mob = normalizePhoneNumber(pat.mobile || '');
+    if (pid) patientById.set(pid, pat);
+    if (caseNo) patientById.set(caseNo, pat);
+    if (mob && !patientByMobile.has(mob)) patientByMobile.set(mob, pat);
   }
 
   const latestNoteByAptId = new Map<string, string>();
@@ -13858,12 +13871,29 @@ app.get('/api/reports', requireAuth, requireRoles(['admin', 'hospital_admin']), 
       latestNoteByPatientId.get(String(apt.patientId || '').trim().toLowerCase()) ||
       latestNoteByMobile.get(String(apt.patientMobile || '').trim().toLowerCase()) ||
       '';
-    if (!aptNoteTs) return apt;
     const existingLatest = String(apt.latestNoteAt || '').trim();
-    if (existingLatest && existingLatest >= aptNoteTs) return apt;
+    const nextLatestNoteAt =
+      aptNoteTs && (!existingLatest || aptNoteTs > existingLatest) ? aptNoteTs : apt.latestNoteAt;
+
+    const currentChief = String(apt.chiefComplaint || '').trim();
+    let nextChief = apt.chiefComplaint;
+    if (!currentChief || currentChief.toLowerCase() === 'other') {
+      const pid = String(apt.patientId || '').trim().toLowerCase();
+      const mob = normalizePhoneNumber(apt.patientMobile || '');
+      const matchedPat = (pid && patientById.get(pid)) || (mob && patientByMobile.get(mob)) || null;
+      const patCond = String(matchedPat?.condition || matchedPat?.medicalHistory || '').trim();
+      if (patCond && patCond.toLowerCase() !== 'other') {
+        nextChief = patCond;
+      }
+    }
+
+    if (nextLatestNoteAt === apt.latestNoteAt && nextChief === apt.chiefComplaint) {
+      return apt;
+    }
     return {
       ...apt,
-      latestNoteAt: aptNoteTs,
+      ...(nextLatestNoteAt !== apt.latestNoteAt ? { latestNoteAt: nextLatestNoteAt } : {}),
+      ...(nextChief !== apt.chiefComplaint ? { chiefComplaint: nextChief } : {}),
     };
   });
 

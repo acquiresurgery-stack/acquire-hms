@@ -1261,74 +1261,146 @@ export function getLeadStatus(apt: Pick<Appointment, 'leadStatus' | 'status'>): 
   return 'Open';
 }
 
+export function resolvePatientTreatmentDisease(
+  apt: Appointment,
+  patient?: Patient | null
+): string {
+  const candidates = [
+    apt.chiefComplaint,
+    patient?.condition,
+    apt.surgeryName,
+    patient?.medicalHistory,
+  ];
+  for (const candidate of candidates) {
+    const clean = String(candidate || '').trim();
+    const lower = clean.toLowerCase();
+    if (clean && lower !== 'other' && lower !== 'unspecified') {
+      return clean;
+    }
+  }
+  for (const candidate of candidates) {
+    const clean = String(candidate || '').trim();
+    if (clean) return clean;
+  }
+  return '';
+}
+
+const REPORT_EXPORT_HEADERS = [
+  'Patient ID',
+  'Patient Name',
+  'Mobile',
+  'Age',
+  'Gender',
+  'Hospital',
+  'Department',
+  'Treatment / Disease',
+  'Doctor',
+  'Date',
+  'Time',
+  'Booking Source',
+  'Status',
+  'Lead Status',
+  'Visit Type',
+  'Confirmation Status',
+  'Confirmed By',
+  'Follow-up Date',
+  'Surgery Name',
+  'Surgery Date',
+  'Surgery Budget',
+  'Final Surgery Amount',
+  'Package Amount',
+  'Package Remarks',
+  'Cancellation Reason',
+  'Not Arrived Reason',
+  'Remarks',
+] as const;
+
+function buildAppointmentExportRowValues(
+  a: Appointment,
+  allAppointments: Appointment[],
+  hospitals: Hospital[],
+  patients: Patient[]
+): string[] {
+  const targetHospId = String(a.hospitalId || '').trim();
+  const hospName =
+    hospitals.find((h) => String(h.id || '').trim() === targetHospId)?.name || 'Unknown';
+  const matchedPat = patients.length > 0 ? findPatientForAppointment(a, patients) : null;
+  const treatmentDisease = resolvePatientTreatmentDisease(a, matchedPat);
+  const effectivePkg = a.packageAmount ?? a.surgeryBudget;
+  return [
+    String(a.patientId ?? ''),
+    String(a.patientName ?? ''),
+    String(a.patientMobile ?? ''),
+    String(a.age ?? ''),
+    String(a.gender ?? ''),
+    hospName,
+    String(a.department ?? ''),
+    treatmentDisease,
+    String(a.doctorName ?? ''),
+    String(a.appointmentDate ?? ''),
+    String(a.appointmentTime ?? ''),
+    String(a.bookingSource ?? ''),
+    getActualAppointmentStatus(a),
+    getLeadStatus(a),
+    getAppointmentVisitType(a, allAppointments, matchedPat),
+    getConfirmationStatus(a),
+    String(a.confirmedBy || ''),
+    String(a.followUpDate ?? ''),
+    String(a.surgeryName ?? ''),
+    String(a.surgeryDate ?? ''),
+    a.surgeryBudget != null ? String(a.surgeryBudget) : '',
+    a.finalSurgeryAmount != null ? String(a.finalSurgeryAmount) : '',
+    effectivePkg != null ? String(effectivePkg) : '',
+    String(a.packageRemarks || ''),
+    String(a.cancellationReason || ''),
+    String(a.notArrivedReason || ''),
+    String(a.remarks ?? ''),
+  ];
+}
+
 export function formatAppointmentsCSV(
   appointments: Appointment[],
-  hospitals: Hospital[]
+  hospitals: Hospital[],
+  patients: Patient[] = []
 ): string {
   const escape = (val: unknown) => `"${String(val ?? '').replace(/"/g, '""')}"`;
-  const headers = [
-    'Patient ID',
-    'Patient Name',
-    'Mobile',
-    'Age',
-    'Gender',
-    'Hospital',
-    'Department',
-    'Doctor',
-    'Date',
-    'Time',
-    'Booking Source',
-    'Status',
-    'Lead Status',
-    'Visit Type',
-    'Confirmation Status',
-    'Confirmed By',
-    'Follow-up Date',
-    'Surgery Name',
-    'Surgery Date',
-    'Surgery Budget',
-    'Final Surgery Amount',
-    'Package Amount',
-    'Package Remarks',
-    'Cancellation Reason',
-    'Not Arrived Reason',
-    'Remarks',
-  ];
+  const rows = appointments.map((a) =>
+    buildAppointmentExportRowValues(a, appointments, hospitals, patients).map(escape).join(',')
+  );
+  return [REPORT_EXPORT_HEADERS.join(','), ...rows].join('\n');
+}
 
-  const rows = appointments.map((a) => {
-    const hospName = hospitals.find((h) => h.id === a.hospitalId)?.name || 'Unknown';
-    const effectivePkg = a.packageAmount ?? a.surgeryBudget;
-    return [
-      escape(a.patientId),
-      escape(a.patientName),
-      escape(a.patientMobile),
-      escape(a.age),
-      escape(a.gender),
-      escape(hospName),
-      escape(a.department),
-      escape(a.doctorName),
-      escape(a.appointmentDate),
-      escape(a.appointmentTime),
-      escape(a.bookingSource),
-      escape(getActualAppointmentStatus(a)),
-      escape(getLeadStatus(a)),
-      escape(getAppointmentVisitType(a, appointments)),
-      escape(getConfirmationStatus(a)),
-      escape(a.confirmedBy || ''),
-      escape(a.followUpDate),
-      escape(a.surgeryName),
-      escape(a.surgeryDate),
-      escape(a.surgeryBudget != null ? a.surgeryBudget : ''),
-      escape(a.finalSurgeryAmount != null ? a.finalSurgeryAmount : ''),
-      escape(effectivePkg != null ? effectivePkg : ''),
-      escape(a.packageRemarks || ''),
-      escape(a.cancellationReason || ''),
-      escape(a.notArrivedReason || ''),
-      escape(a.remarks),
-    ].join(',');
-  });
+export function formatAppointmentsExcelHTML(
+  appointments: Appointment[],
+  hospitals: Hospital[],
+  patients: Patient[] = [],
+  reportTitle = 'HMS Report'
+): string {
+  const escapeHtml = (val: unknown) =>
+    String(val ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
 
-  return [headers.join(','), ...rows].join('\n');
+  const headerCells = REPORT_EXPORT_HEADERS.map(
+    (h) =>
+      `<th style="background:#f1f5f9;font-weight:700;border:1px solid #cbd5e1;padding:6px 8px;text-align:left;white-space:nowrap;">${escapeHtml(h)}</th>`
+  ).join('');
+
+  const bodyRows = appointments
+    .map((a) => {
+      const cells = buildAppointmentExportRowValues(a, appointments, hospitals, patients)
+        .map(
+          (val) =>
+            `<td style="border:1px solid #cbd5e1;padding:5px 8px;vertical-align:top;">${escapeHtml(val)}</td>`
+        )
+        .join('');
+      return `<tr>${cells}</tr>`;
+    })
+    .join('');
+
+  return `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40"><head><meta charset="utf-8" /><title>${escapeHtml(reportTitle)}</title></head><body><table><thead><tr>${headerCells}</tr></thead><tbody>${bodyRows}</tbody></table></body></html>`;
 }
 
 export function getPatientAppointments(
@@ -3259,19 +3331,24 @@ export interface MasterAdminRegistryFilters {
   sortDir?: MasterAdminSortDirection;
 }
 
-function findPatientForAppointment(
+export function findPatientForAppointment(
   apt: Appointment,
   patients: Patient[]
 ): Patient | null {
+  const cleanPid = String(apt.patientId || '').trim();
+  if (cleanPid) {
+    const byId = patients.find(
+      (p) => p.patientId === cleanPid || p.caseNumber === cleanPid
+    );
+    if (byId) return byId;
+  }
   const normMob = normalizeMobileKey(apt.patientMobile);
-  return (
-    patients.find(
-      (p) =>
-        (apt.patientId &&
-          (p.patientId === apt.patientId || p.caseNumber === apt.patientId)) ||
-        (normMob && normalizeMobileKey(p.mobile) === normMob)
-    ) || null
-  );
+  if (normMob) {
+    return (
+      patients.find((p) => normalizeMobileKey(p.mobile) === normMob) || null
+    );
+  }
+  return null;
 }
 
 function resolveCurrentRegistryStatus(
